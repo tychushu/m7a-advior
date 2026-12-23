@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 import re
-from time import sleep
+from time import monotonic, sleep
 
 import numpy as np
 
@@ -10,11 +10,13 @@ from .. import currency_wars_ui as ui
 from .edge_perception import Frame
 from .planner import mergeable
 from .preparation import PreparationViews, switch_panel
-from . import AdvisorError, UnstableFrame, ViewChanged, edge_board, edge_choices, edge_events, edge_items, investment
+from . import AdvisorError, UnstableFrame, ViewChanged, detail, investment, step
+from . import edge_board, edge_choices, edge_events, edge_items
 from .backend import Binding, BoundBackend, economic_receipt
 from .executor import NotSent
 from .perception import repair_experience, verify_hp
 from .snapshot import Snapshot
+from .telemetry import silent
 
 
 def capture() -> Frame:
@@ -219,9 +221,10 @@ class EdgeInput:
 class Interaction:
     """一次有时限的界面操作。只接受本地 Frame 解析出来的位置。"""
 
-    def __init__(self, device, observe, roster, check):
+    def __init__(self, device, observe, roster, check, *, emit=silent, operation="observe"):
         self.device, self.observe, self.roster, self.check = device, observe, roster, check
         self.sent = False
+        self.emit, self.operation = emit, operation
 
     def frame(self):
         self.check()
@@ -231,28 +234,43 @@ class Interaction:
             raise UnstableFrame("Edge 画面尺寸已变化")
         return current
 
-    def wait(self, predicate, *, message="未确认预期页面，请检查当前游戏画面"):
-        for _ in range(24):
+    def wait(self, predicate, *, message="未确认预期页面，请检查当前游戏画面", op=None, slot=""):
+        started = monotonic()
+        operation = op or self.operation
+        for polls in range(1, 25):
             sleep(0.12)
             current = self.frame()
-            if predicate(current):
+            matched = predicate(current)
+            if matched or polls == 24:
+                self.emit("navigation", op=operation, status="verified" if matched else "timeout",
+                          page=current.page.name, stage=current.stage, slot=slot, polls=polls,
+                          elapsed_ms=round((monotonic() - started) * 1000))
+            if matched:
                 return current
-        raise AdvisorError(message)
+        raise AdvisorError(f"{message}（{operation}，最后页面 {current.page.name}，已观察 {polls} 帧）")
+
+    def _send(self, kind, action, *points):
+        self.check()
+        start = monotonic()
+        if kind != "inspect":
+            self.sent = True
+        status = "interrupted"
+        try:
+            action(*points, self.check)
+            status = "sent"
+        finally:
+            self.emit("input", op=self.operation, status=status, trigger=kind,
+                      elapsed_ms=round((monotonic() - start) * 1000))
 
     def inspect(self, point):
         """仅打开或关闭查看面板，不代表出售等业务输入已发出。"""
-        self.check()
-        self.device.click(point, self.check)
+        self._send("inspect", self.device.click, point)
 
     def click(self, point):
-        self.check()
-        self.sent = True
-        self.device.click(point, self.check)
+        self._send("click", self.device.click, point)
 
     def drag(self, start, end):
-        self.check()
-        self.sent = True
-        self.device.drag(start, end, self.check)
+        self._send("drag", self.device.drag, start, end)
 
     def slot(self, frame, key):
         slot = edge_board.available(frame).get(key)
@@ -286,6 +304,7 @@ def _economic(op, before, frame, io):
 
 class EdgeBackend(BoundBackend):
     def __init__(self, device, capture_frame, *, battle_transition=None, combined=False, expected_view=None):
+        self.emit = silent
         self.expected_view = expected_view
         self.battle_transition = battle_transition
         self.device = device
@@ -302,23 +321,31 @@ class EdgeBackend(BoundBackend):
         super().__init__(self.reader, bindings)
         self.views = PreparationViews(self.read) if combined else None
 
+    def configure_inspection(self, emit, cache, save):
+        self.emit = emit
+        self.roster.cache.bind(cache, save)
+
     def planning_view(self, current):
         return self.views.combine(current) if self.views else current
 
     def focus(self, op, current, check):
         if not self.views:
             return current
-        io = Interaction(self.device, self.reader.capture, self.roster, check)
+        io = Interaction(self.device, self.reader.capture, self.roster, check, emit=self.emit)
         return self.views.focus(io, op, current)
 
     def prepare(self, check):
-        io = Interaction(self.device, self.reader.capture, self.roster, check)
+        io = Interaction(self.device, self.reader.capture, self.roster, check, emit=self.emit)
         if isinstance(self.device, EdgeInput):
             self.device.park(check)
             sleep(0.3)
         initial = io.frame()
-        if self.expected_view and (initial.page.name, initial.stage) != self.expected_view:
-            raise ViewChanged("单步准备前页面或节点已变化")
+        if self.expected_view:
+            page, stage = self.expected_view
+            if initial.page in detail.PANELS and initial.page.name == page:
+                initial = detail.close(io, stage, initial, resume=True)
+            if initial.stage != stage or not step.matches_page(page, initial.page.name):
+                raise ViewChanged("单步准备前页面或节点已变化")
         if self.views:
             self.views.catalog = None
             if initial.page == ui.Page.SHOP:
@@ -352,12 +379,12 @@ class EdgeBackend(BoundBackend):
             return before.choices != after.choices or before.choice_counts != after.choice_counts
         if before.page != "SHOP" or after.page != "SHOP" or before.shop == after.shop:
             return False
-        io = Interaction(self.device, self.reader.capture, self.roster, check)
+        io = Interaction(self.device, self.reader.capture, self.roster, check, emit=self.emit)
         frame = io.frame()
         if self.reader.decode(frame) != after:
             raise UnstableFrame("收起商店前商品已变化")
         switch_panel(io.frame, lambda _, point: io.inspect(point), after, shop=False,
-                     validate=lambda fresh: self.reader.decode(fresh) == after)
+                     validate=lambda fresh: self.reader.decode(fresh) == after, emit=self.emit)
         return True
 
     def restore(self, facts):
@@ -365,7 +392,8 @@ class EdgeBackend(BoundBackend):
 
     def _guarded(self, send):
         def dispatch(op, before, check):
-            io = Interaction(self.device, self.reader.capture, self.roster, check)
+            io = Interaction(self.device, self.reader.capture, self.roster, check, emit=self.emit)
+            io.operation = op.code
             io.battle_transition = self.battle_transition
             try:
                 if isinstance(self.device, EdgeInput):

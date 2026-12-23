@@ -30,6 +30,39 @@ M7A_ADVISOR_SOCKET=/path/to/advisor.sock uv run python -m tasks.weekly.currency_
 - 整局的 `ready → starting → playing → settling → scoring → complete` 断点分别表示待开局、已记录开局或续局意图、局内、已确认战果、已离开结算待核对、已结束。结算动画中的胜负先落盘再翻页。节点胜败只供后续决策参考。暂停后废弃旧计划，恢复时从当前画面重建上下文。
 - 出战后等待战斗或结算，按原设置监控自动战斗。若停在出战确认页，只有同局同节点的未决出战请求且未派发过确认时，整局续跑才允许完成确认。独立接管已显示的出战确认时，要求顾问单独授权「确认出战」。未识别选项、仍有未决交易或控件冲突时保留现场。
 
+## R4 断点管理
+
+以下命令只在本机访问指定账本，不启动游戏或顾问。状态目录与账号别名必须和实际运行时一致。先按原配置设置 `M7A_ADVISOR_STATE` 与 `M7A_ADVISOR_SCOPE`。
+
+```sh
+uv run --no-sync python -m tasks.weekly.currency_advisor.ledger status "$M7A_ADVISOR_STATE" "$M7A_ADVISOR_SCOPE"
+```
+
+- `run.series` 是续跑时应填写的 `M7A_ADVISOR_MATCH`。不要把子局号 `run.match` 当作任务组标识。仍在原局时，直接沿用原标识和博弈模式，按需执行 `step` 或 `resume`。不要为升级版本更换标识。
+- `pending` 列出未决交易编号和状态，`interrupted_swap` 表示是否有未完成的换人。存在这两种情况时先按原标识运行 `recover`，需要整局补偿时按原标识续跑。管理命令不会废弃 `planned` 或清除未决锁。
+- `archives` 列出归档编号、原局标识、阶段、节点及 UTC 时间。只读查询不会创建账本。完整交易详情仍可通过 `ledger inspect` 在本机查看。输出含本地标识，分享前请脱敏。
+
+只有确认需要搁置原断点时才执行归档。先停止该账号的执行进程，备份状态目录，核对服务端存档。将下方示例替换为查询得到的两个完整标识。
+
+```sh
+uv run --no-sync python -m tasks.weekly.currency_advisor.ledger archive "$M7A_ADVISOR_STATE" "$M7A_ADVISOR_SCOPE" --series 'series-001' --match 'series-001/原子局号'
+```
+
+归档只移动本地进度，保留历史交易、目标和上下文，清除本局临时扫描缓存。不会放弃或结算服务端存档。归档后原标识被保留。若要接回原局，从查询结果取得未恢复的归档编号，核对同一账号和存档，在没有当前断点时执行以下命令。
+
+```sh
+uv run --no-sync python -m tasks.weekly.currency_advisor.ledger restore "$M7A_ADVISOR_STATE" "$M7A_ADVISOR_SCOPE" --series 'series-001' --match 'series-001/原子局号' --id 1
+```
+
+恢复仅还原本地断点，不重放任何动作。先重新查询核对，再显式运行 `step` 或 `resume`。归档和恢复共用账号写锁，事务失败会回滚，不能覆盖当前断点或重复使用已恢复的编号。R3 账本无需手动改表。归档后请使用 R4 或更高的兼容版本管理该账本。
+
+## R4 角色详情与操作诊断
+
+- 续跑停在明示角色详情时，先核对节点和角色身份。详情关闭在 1920×1080 棋盘内检查两处空白区，优先 (480,260)，备用 (460,522)。只有同一面板持续可见时才补点一次。返回后连续两帧核对页面、节点、余额和人数。出现未知转场或迟到回执时不再补点。接管时看不清节点或角色身份请先人工回到原棋盘。
+- 按账号、子局、节点和原槽位缓存可复核的无装备角色，最长 10 分钟。重新核对肖像摘要、星级、费用和站位。变更的槽位重新开详情，溢出与主角预览不复用。已有报价在出售前仍需逐次复核，报价冲突时本局扫描缓存失效。缓存留在本地，不向顾问发送肖像。
+- 设置 `M7A_ADVISOR_STATS=1` 查看结构化诊断。先查 `navigation` 的 `detail_open/detail_close/shop_open/shop_close`、槽位、节点、最后页面、点击次数和观察帧数，再看 `scan.scanned` 和 `scan.reused`。这两个计数分别表示实际开详情的卡位数与复用数。若未出现 `request`，先排查准备阶段。
+- `input.sent` 只说明设备调用返回。用 `action` 和 `receipt` 的 `tx` 关联本地交易、动作、耗时、轮询次数及最终状态。未核实回执时保留交易锁。统计不包含截图、整屏 OCR、角色名或账号标识。
+
 ## R3 开局目标与受控单步
 
 开局以整局取胜为首要目标。将 [goals.example.json](goals.example.json) 复制到本地，设置 `M7A_ADVISOR_GOALS` 指向副本。默认不指定羁绊组合，在不影响取胜时偏好未解锁的卡牌和投资。按实际图鉴手工填写，例如下方每个子数组代表一组待解锁羁绊。
@@ -49,7 +82,7 @@ M7A_ADVISOR_SOCKET=/path/to/advisor.sock uv run python -m tasks.weekly.currency_
 ```
 
 - 仅允许 `playing` 断点，画面节点须可读并与断点相同。存在未决交易或半完成换人时先用 `recover` 对账。普通 `execute` 仍禁止绕开整局断点。
-- 只处理当前棋盘、商店、备席溢出或选择页。按可见证据开放 `b/s/mv/eq/xp/rf/pick/reroll` 的子集。空计划停手。升级只买一次经验，刷新最多一次，不允许整轮重选、连续动作、出战、跳过、换人或合成。不自动重规划、开局、结算或跨节点继续。详情、选中和确认可包含多个鼠标事件。
+- 只处理当前棋盘、商店、备席溢出或选择页。若停在可核实的同节点角色详情，先尝试关闭并回到棋盘或备席溢出页。按可见证据开放 `b/s/mv/eq/xp/rf/pick/reroll` 的子集。空计划停手。升级只买一次经验，刷新最多一次，不允许整轮重选、连续动作、出战、跳过、换人或合成。不自动重规划、开局、结算或跨节点继续。详情、选中和确认可包含多个鼠标事件。
 - 单步商店只看当前页，发送 `shop_decision`。满备席且无法证明可合成时不开放购买。需要联合棋盘核对时使用 `resume`。单步交易归原子局，整局进度不向前改写。重启进程会重新建立对话。
 
 ## R3 点击、投资与切页

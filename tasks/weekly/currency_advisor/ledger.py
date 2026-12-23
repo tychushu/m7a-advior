@@ -12,7 +12,7 @@ from pathlib import Path
 import stat
 import sqlite3
 
-from . import AdvisorError
+from . import AdvisorError, checkpoints
 from .ports import Record
 
 
@@ -98,7 +98,8 @@ def _json(value: dict) -> str:
 class Ledger:
     """用 with 打开；进程退出或崩溃时操作系统释放账号写锁。"""
 
-    def __init__(self, directory: Path, scope: str):
+    def __init__(self, directory: Path, scope: str, *, maintenance=False):
+        self.maintenance = maintenance
         self.path = _scope_path(directory, scope)
         self._fd = None
         self._db = None
@@ -108,6 +109,8 @@ class Ledger:
         if self._fd is not None:
             raise AdvisorError("交易账本已打开")
         _check_path(self.path)
+        if self.maintenance:
+            _private(self.path / "ledger.sqlite3", directory=False)
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         _private(self.path.parent, directory=True)
         self.path.mkdir(mode=0o700, exist_ok=True)
@@ -120,8 +123,12 @@ class Ledger:
             os.close(fd)
             self._db = sqlite3.connect(db_path, timeout=5, isolation_level=None)
             self._db.row_factory = sqlite3.Row
+            if self.maintenance:
+                # 管理命令不能像游戏重启那样自动处置 planned。
+                return self
             with self._transaction() as db:
                 db.execute("CREATE TABLE IF NOT EXISTS counters (name TEXT PRIMARY KEY, value INTEGER NOT NULL)")
+                db.execute("CREATE TABLE IF NOT EXISTS roster_cache (match TEXT PRIMARY KEY, data TEXT NOT NULL)")
                 db.execute("CREATE TABLE IF NOT EXISTS contexts (match TEXT PRIMARY KEY, data TEXT NOT NULL)")
                 db.execute("CREATE TABLE IF NOT EXISTS run_state (singleton INTEGER PRIMARY KEY CHECK(singleton=1), data TEXT NOT NULL)")
                 db.execute("CREATE TABLE IF NOT EXISTS swap_intent (singleton INTEGER PRIMARY KEY CHECK(singleton=1), data TEXT NOT NULL)")
@@ -176,6 +183,16 @@ class Ledger:
             return db.execute("SELECT value FROM counters WHERE name=?", (name,)).fetchone()[0]
 
     @_safe_errors
+    def load_scan(self, match: str) -> dict:
+        row = self._db.execute("SELECT data FROM roster_cache WHERE match=?", (match,)).fetchone()
+        return json.loads(row[0]) if row else {}
+
+    @_safe_errors
+    def save_scan(self, match: str, data: dict) -> None:
+        with self._transaction() as db:
+            db.execute("INSERT OR REPLACE INTO roster_cache VALUES (?, ?)", (match, _json(data)))
+
+    @_safe_errors
     def load_context(self, match: str) -> dict:
         if self._db is None:
             raise AdvisorError("交易账本尚未打开")
@@ -189,6 +206,15 @@ class Ledger:
         encoded = _json(data)
         with self._transaction() as db:
             db.execute("INSERT OR REPLACE INTO contexts VALUES (?, ?)", (match, encoded))
+
+    @_safe_errors
+    def is_archived(self, series):
+        return checkpoints.archived(self._db, series)
+
+    @_safe_errors
+    def change_checkpoint(self, command, **args):
+        with self._transaction() as db:
+            return checkpoints.change(db, command, **args)
 
     @_safe_errors
     def load_run(self) -> dict | None:
@@ -319,15 +345,38 @@ def _inspect_run(directory: Path, scope: str) -> dict | None:
         return json.loads(row[0]) if row else None
 
 
+@_safe_errors
+def status(directory: Path, scope: str):
+    with _read_only(directory, scope) as db:
+        return checkpoints.status(db)
+
+
 def main():
-    parser = argparse.ArgumentParser(description="只读交易账本诊断")
-    parser.add_argument("command", choices=["inspect"])
-    parser.add_argument("directory", type=Path)
-    parser.add_argument("scope")
+    parser = argparse.ArgumentParser(description="只读查看交易，查询、归档或恢复本地整局断点", allow_abbrev=False)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for command in ("inspect", "status", "archive", "restore"):
+        cmd = commands.add_parser(command, allow_abbrev=False)
+        cmd.add_argument("directory", type=Path)
+        cmd.add_argument("scope")
+        if command in ("archive", "restore"):
+            cmd.add_argument("--series", required=True)
+            cmd.add_argument("--match", required=True)
+        if command == "restore":
+            cmd.add_argument("--id", type=int, required=True)
     args = parser.parse_args()
-    result = {"records": [asdict(record) for record in inspect(args.directory, args.scope)],
-              "interrupted_swap": _inspect_swap(args.directory, args.scope),
-              "run": _inspect_run(args.directory, args.scope)}
+    try:
+        if args.command == "inspect":
+            result = {"records": [asdict(record) for record in inspect(args.directory, args.scope)],
+                      "interrupted_swap": _inspect_swap(args.directory, args.scope),
+                      "run": _inspect_run(args.directory, args.scope)}
+        elif args.command == "status":
+            result = status(args.directory, args.scope)
+        else:
+            with Ledger(args.directory, args.scope, maintenance=True) as journal:
+                result = journal.change_checkpoint(args.command, series=args.series, match=args.match,
+                                                   archive_id=getattr(args, "id", None))
+    except AdvisorError as error:
+        parser.error(str(error))
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 

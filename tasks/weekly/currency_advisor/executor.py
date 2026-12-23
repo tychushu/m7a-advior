@@ -1,13 +1,14 @@
 """执行与对账共享同一回执判据。只有派发入口可以发出输入。"""
 
 from dataclasses import dataclass, replace
-from time import sleep
+from time import monotonic, sleep
 
 from . import AdvisorError, InvalidPlan, StalePlan, UnstableFrame
 from .planner import History, mergeable, price, validate
 from .ports import Backend, Check, Journal, MultiView, Restoration, Selection
 from .protocol import Advice, Op
 from .snapshot import Snapshot
+from .telemetry import silent
 
 
 class NotSent(AdvisorError):
@@ -32,8 +33,9 @@ class Result:
     spent: int = 0
 
 
-def _observe(game, op, before, check, wait, evidence=None):
+def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=None):
     """两次连续一致的业务回执才落定。动画、旧帧或单次 OCR 漏读均不算成功。"""
+    start = monotonic()
     previous = current = None
     for index in range(wait.polls):
         check()
@@ -52,8 +54,12 @@ def _observe(game, op, before, check, wait, evidence=None):
         if outcome == "partial" and op.code not in ("craft", "pick"):
             outcome = "unknown"
         if outcome in ("verified", "no_effect", "partial") and previous == (outcome, current):
+            emit("receipt", op=op.code, tx=tx, status=outcome, polls=index + 1, page=current.page,
+                 stage=current.stage, elapsed_ms=round((monotonic() - start) * 1000))
             return outcome, current
         previous = outcome, current
+    emit("receipt", op=op.code, tx=tx, status="unknown", polls=wait.polls,
+         page=current.page if current else "UNKNOWN", elapsed_ms=round((monotonic() - start) * 1000))
     if current is None:
         raise AdvisorError("未获取稳定回执，已保留交易锁")
     return "unknown", current
@@ -147,13 +153,17 @@ class Executor:
     def _step(self, op, before, turn, budget, reserve):
         self.check()
         facts = before.facts()
+        start = monotonic()
         tx = self.journal.plan(self.match, before.stage, turn, op.wire(), facts)
 
-        self.emit("action", op=op.code, status="planned")
+        self.emit("action", op=op.code, status="planned", tx=tx, turn=turn,
+                  stage=before.stage, page=before.page)
 
         def mark(status, state=None, reason=""):
             self.journal.transition(tx, status, after=state.facts() if state else None, reason=reason)
-            self.emit("action", op=op.code, status=status)
+            self.emit("action", op=op.code, status=status, tx=tx, turn=turn,
+                      stage=before.stage, page=state.page if state else before.page,
+                      elapsed_ms=round((monotonic() - start) * 1000), trigger=reason)
 
         try:
             fresh = self.game.read()
@@ -182,7 +192,7 @@ class Executor:
             mark("unknown", reason="dispatch")
             raise
         try:
-            status, state = _observe(self.game, op, facts, self.check, self.wait, evidence)
+            status, state = _observe(self.game, op, facts, self.check, self.wait, evidence, emit=self.emit, tx=tx)
         except BaseException:
             mark("unknown", reason="observation")
             raise
@@ -192,7 +202,7 @@ class Executor:
             reason = "selection_confirmed"
         mark(status, state, reason)
         if status == "unknown":
-            raise AdvisorError("动作回执不明，已锁定输入，请先对账")
+            raise AdvisorError(f"动作回执不明，已锁定输入，请先对账（交易 {tx}，动作 {op.code}，最后页面 {state.page}）")
         return Result(status, state, price(op, before) if status == "verified" else 0)
 
     def restore_swap(self):

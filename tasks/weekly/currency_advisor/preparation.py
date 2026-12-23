@@ -1,11 +1,12 @@
 """整局备战的跨页读取。只切换已核实的面板，不决定任何资源动作。"""
 
 from dataclasses import replace
-from time import sleep
+from time import monotonic, sleep
 
 from .. import currency_wars_ui as ui
 from . import AdvisorError, UnstableFrame, ViewChanged
 from .planner import mergeable
+from .telemetry import silent
 
 
 def _same_node(a, b):
@@ -14,7 +15,7 @@ def _same_node(a, b):
                     ((a.capacity, b.capacity), (a.level, b.level), (a.hp, b.hp))))
 
 
-def switch_panel(capture, tap, current, *, shop, validate=None):
+def switch_panel(capture, tap, current, *, shop, validate=None, emit=silent):
     """只对持续不变的原面板补点一次。任何过渡帧均取消补点资格。"""
     source, target = (ui.Page.BOARD, ui.Page.SHOP) if shop else (ui.Page.SHOP, ui.Page.BOARD)
     overflow = not shop and current.page == ui.Page.BENCH_FULL
@@ -39,33 +40,49 @@ def switch_panel(capture, tap, current, *, shop, validate=None):
         if stable(frame, source):
             return ui.point(frame.find(label, area=ui.BOARD_SHOP))
 
+    start = monotonic()
+    attempts = polls = 0
+
+    def trace(status):
+        emit("navigation", op="shop_open" if shop else "shop_close", status=status,
+             stage=stage, page=frame.page.name, attempts=attempts, polls=polls,
+             elapsed_ms=round((monotonic() - start) * 1000))
+
     frame = capture()
     point = button(frame)
     if not point or (validate and not validate(frame)):
+        trace("changed")
         raise ViewChanged("切换商店前原页面、商品或按钮已改变")
     original = frame
     retry = True
     hits = 0
     for attempt in (1, 2):
         if attempt == 2:
+            polls += 1
             frame = capture()
             if stable(frame, target):
                 sleep(0.12)
+                polls += 1
                 frame = capture()
                 if stable(frame, target):
+                    trace("verified")
                     return frame
                 break
             if button(frame) != point or (validate and not validate(frame)):
                 break
             if not shop and hasattr(frame, "shop_catalog_changed") and frame.shop_catalog_changed(original):
                 break
+        attempts += 1
+        trace("click")
         tap(frame, point)
         for _ in range(12):
             sleep(0.20)
+            polls += 1
             frame = capture()
             if stable(frame, target):
                 hits += 1
                 if hits == 2:
+                    trace("verified")
                     return frame
             else:
                 hits = 0
@@ -73,9 +90,11 @@ def switch_panel(capture, tap, current, *, shop, validate=None):
                     or (not shop and hasattr(frame, "shop_catalog_changed") and frame.shop_catalog_changed(original))):
                 retry = False
             if (frame.stage and frame.stage != stage) or frame.page not in (source, target, ui.Page.UNKNOWN):
+                trace("changed")
                 raise AdvisorError(f"切换商店时已离开原备战页面（{frame.page.name}），停止补点")
         if not retry:
             break
+    trace("unconfirmed")
     raise AdvisorError(f"商店切换未确认，预期 {target.name}，最后看到 {frame.page.name}，已停止输入")
 
 
@@ -91,7 +110,7 @@ def _switch(io, current, read, *, shop):
         visible = Snapshot.from_frame(frame, allow_empty_shop=True)
         return visible.shop == current.shop and visible.refresh_cost == current.refresh_cost
 
-    switch_panel(io.frame, lambda _, point: io.inspect(point), current, shop=shop, validate=matches)
+    switch_panel(io.frame, lambda _, point: io.inspect(point), current, shop=shop, validate=matches, emit=io.emit)
     fresh = read()
     if fresh.page != page.name or not _same_node(current, fresh):
         raise ViewChanged("商店和棋盘不属于同一备战状态")

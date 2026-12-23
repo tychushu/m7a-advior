@@ -1,6 +1,7 @@
 """棋盘的主动详情读取、被动肖像核对和单次动作。只在显式 prepare 时翻看详情。"""
 
 from dataclasses import replace
+from time import monotonic
 
 import cv2
 import numpy as np
@@ -10,15 +11,14 @@ from ..currency_wars_strategy import SPECIAL
 from . import UnstableFrame, ViewChanged
 from .backend import move_receipt
 from .executor import NotSent
+from .detail import BOARDS, close as close_detail, detail_page
 from .perception import normalize_name
 from .snapshot import Piece
+from .scan_cache import ScanCache
 
 
 def position(slot):
     return {"front": "F", "back": "R", "bench": "B"}[slot.zone] + str(slot.index + 1)
-
-
-BOARDS = (ui.Page.BOARD, ui.Page.BENCH_FULL)
 
 
 def available(frame):
@@ -81,21 +81,6 @@ def _quote(detail, name):
     return detail.sell_price or None
 
 
-def detail_page(frame):
-    """只在明确打开详情之后识别阶段文字被遮挡的面板。"""
-    if frame.page != ui.Page.UNKNOWN or frame.stage is not None:
-        return frame.page
-    partner = (frame.has("特殊角色携带的装备无法拆除", area=(1390, 648, 1790, 706), contains=True)
-               or frame.has("前台", "后台", "前后台", area=ui.PARTNER_DETAIL_ROLE)
-               and frame.value(ui.EMPLOYEE_NAME, ui.PARTNER_DETAIL_NAME) and frame.texts(ui.PARTNER_DETAIL_TEXT))
-    if partner:
-        return ui.Page.PARTNER_DETAIL
-    if (frame.find("出售", area=ui.DETAIL_SELL) and frame.has("详情", area=(1400, 879, 1598, 958))
-            and frame.employee_name(local=True)):
-        return ui.Page.DETAIL
-    return frame.page
-
-
 def _detail(io, frame, slot):
     stage = frame.stage
     fresh = io.frame()
@@ -103,19 +88,11 @@ def _detail(io, frame, slot):
             or fresh.capacity != frame.capacity or available(fresh).get(position(slot)) != slot
             or not fresh.slot_portrait_matches(slot.point, frame.slot_mark(slot.point))):
         raise ViewChanged("打开详情前目标或棋盘已变化")
+    key = position(slot)
+    io.emit("navigation", op="detail_open", slot=key, stage=stage, page=fresh.page.name, status="click")
     io.inspect(slot.point)
-    return io.wait(lambda f: f.stage in (None, stage) and detail_page(f) in (ui.Page.DETAIL, ui.Page.PARTNER_DETAIL))
-
-
-def _close(io, stage):
-    io.inspect((12, 12))
-    first = io.wait(lambda f: f.page in BOARDS and f.stage == stage and not f.shop_open and not f.preparation_banner)
-    page, gold, capacity = first.page, first.gold, first.capacity
-    fresh = io.frame()
-    if (fresh.page != page or fresh.stage != stage or fresh.shop_open or fresh.preparation_banner
-            or fresh.gold != gold or fresh.capacity != capacity):
-        raise UnstableFrame("关闭详情后棋盘尚未稳定")
-    return fresh
+    return io.wait(lambda f: f.stage in (None, stage) and detail_page(f) in (ui.Page.DETAIL, ui.Page.PARTNER_DETAIL),
+                   message=f"未确认打开角色详情（{key}）", op="detail_open", slot=key)
 
 
 class Roster:
@@ -125,6 +102,7 @@ class Roster:
         self.stage = None
         self.overflow = False
         self.entries = {}
+        self.cache = ScanCache()
 
     def restore(self, facts):
         self.stage = facts["stage"]
@@ -145,16 +123,20 @@ class Roster:
         overflow = initial_page == ui.Page.BENCH_FULL
         if overflow and (initial.gold is None or not initial.capacity):
             raise UnstableFrame("备席溢出时无法核实余额或部署人数")
-        slots = available(initial)
+        started = monotonic()
+        scanned = reused = 0
+        cacheable = not overflow and not front_only and not initial.halo_preview()
+        slots = current_slots = available(initial)
+        frame = initial
         for key, original in slots.items():
             if overflow and original.zone != "bench":
                 continue
             if not original.occupied or (front_only and original.zone != "front"):
                 continue
-            frame = io.frame()
+            io.check()
             if frame.page != initial_page:
                 raise ViewChanged("打开详情前棋盘已变化")
-            slot = available(frame).get(key)
+            slot = current_slots.get(key)
             if (frame.stage != initial.stage or frame.capacity != initial.capacity or frame.gold != initial.gold
                     or slot != original or not frame.slot_portrait_matches(slot.point, initial.slot_mark(slot.point))):
                 raise UnstableFrame("读取详情期间棋盘已变化")
@@ -163,6 +145,13 @@ class Roster:
             stars = frame.card_stars(slot, separate_glow=True)
             if not token or not stars:
                 continue
+            cached = self.cache.lookup(frame, slot, key, token, stars) if cacheable else None
+            if cached:
+                self.entries[key] = cached, mark
+                reused += 1
+                continue
+            scanned += 1
+            cost = frame.card_cost(slot)
             detail = _detail(io, frame, slot)
             try:
                 if detail_page(detail) != ui.Page.DETAIL or detail.employee_deployment_locked():
@@ -177,14 +166,21 @@ class Roster:
                 gear = frame.card_equipment(slot)
                 equipment = tuple(v or "未知成品" for v in detail.equipped_names())
                 sale = _quote(detail, name) if key.startswith("B") and gear == 0 else None
-                unit = Piece(key, name, stars, gear, roles, sale, equipment, frame.card_cost(slot), token)
+                unit = Piece(key, name, stars, gear, roles, sale, equipment, cost, token)
             finally:
-                closed = _close(io, self.stage)
-            if closed.page != initial_page:
-                raise ViewChanged("关闭详情时备战状态已变化")
-            if not closed.slot_portrait_matches(slot.point, mark):
-                raise UnstableFrame("关闭详情后目标已变化")
+                frame = close_detail(io, self.stage, detail, slot=key)
+                current_slots = available(frame)
+                if (frame.page != initial_page or frame.gold != initial.gold or frame.capacity != initial.capacity
+                        or current_slots.get(key) != original):
+                    raise ViewChanged("关闭详情时备战状态已变化")
+                if not frame.slot_portrait_matches(slot.point, mark):
+                    raise UnstableFrame("关闭详情后目标已变化")
             self.entries[key] = unit, mark
+        io.check()
+        if cacheable:
+            self.cache.update(self.stage, initial_page.name, self.entries, reused)
+        io.emit("scan", page=initial_page.name, stage=self.stage, scanned=scanned, reused=reused,
+                elapsed_ms=round((monotonic() - started) * 1000))
 
     def identify(self, frame, slot):
         if not slot.occupied or self.stage != frame.stage:
@@ -276,8 +272,9 @@ def send(op, before, frame, io):
     button = sell_button(detail)
     fresh = io.frame()
     if not button or button != sell_button(fresh):
+        io.roster.cache.invalidate()
         if fresh.stage in (None, before.stage) and detail_page(fresh) in (ui.Page.DETAIL, ui.Page.PARTNER_DETAIL):
-            _close(io, before.stage)
+            close_detail(io, before.stage, fresh, slot=key)
         raise NotSent("出售前姓名、装备或报价已变化")
     io.click(button)
 

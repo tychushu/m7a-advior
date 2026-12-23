@@ -11,7 +11,7 @@ from .control import as_control
 from .context import board_context
 from .executor import Executor, Result, Wait, record_rejection, recover
 from .planner import History, validate
-from .ports import Advisor, Backend, Continuation, Control, Journal, MultiView, Preparation
+from .ports import Advisor, Backend, Continuation, Control, Inspection, Journal, MultiView, Preparation, ScanStore
 from .protocol import Advice
 from .provider import LocalAdvisor
 from .session import Lease, Session
@@ -58,6 +58,12 @@ class Runtime:
         if self.session.objectives and "objectives" not in self.session.context:
             self.session.context["objectives"] = self.session.objectives
             journal.save_context(match, self.session.context)
+        if isinstance(game, Inspection):
+            if isinstance(journal, ScanStore):
+                game.configure_inspection(self.session.emit, journal.load_scan(match),
+                                          lambda data: journal.save_scan(match, data))
+            else:
+                game.configure_inspection(self.session.emit, {}, None)
         self.session.save_effects = lambda effects: self.remember(effects=effects)
         self._lock = Lock()
         self._generation = control.control_epoch
@@ -178,7 +184,8 @@ class Runtime:
         if expected_view is not None:
             page, stage = expected_view
             preview = page == "HALO" and state.choice_kind == "主角人选"
-            if (state.page != page and not preview) or (stage and state.stage != stage):
+            matches = controlled.matches_page(page, state.page) if self.session.single_step else state.page == page
+            if (not matches and not preview) or (stage and state.stage != stage):
                 raise ViewChanged("准备期间节点或页面已变化")
         if seen is not None:
             if any(old.stage != state.stage for old in seen):

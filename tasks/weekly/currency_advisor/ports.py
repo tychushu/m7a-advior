@@ -80,6 +80,17 @@ class Record:
     reason: str
 
 
+@runtime_checkable
+class Inspection(Protocol):
+    def configure_inspection(self, emit: Callable, cache: dict, save: Callable | None) -> None: ...
+
+
+@runtime_checkable
+class ScanStore(Protocol):
+    def load_scan(self, match: str) -> dict: ...
+    def save_scan(self, match: str, data: dict) -> None: ...
+
+
 class Journal(Protocol):
     def next_turn(self) -> int: ...
     def next_epoch(self) -> int: ...

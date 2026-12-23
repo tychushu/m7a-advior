@@ -124,7 +124,7 @@ def run(control, log, limit=None, *, owner=None, takeover=True, weekly=False, lo
 
 def _step(saved, journal, control, log, limit, advisor, kb, stats):
     from ..currency_wars import cfg
-    from . import step
+    from . import detail, step
     from .edge_input import input_guard
 
     step.check_run(saved, cfg.currencywars_type, journal)
@@ -134,9 +134,10 @@ def _step(saved, journal, control, log, limit, advisor, kb, stats):
         lease.check()
         frame = adapter.capture()
         lease.check()
-        if frame.page.name not in step.PAGES or frame.stage != saved.stage:
+        page = frame.page.name
+        if frame.stage != saved.stage or (page not in step.PAGES and frame.page not in detail.PANELS):
             raise AdvisorError("单步页面或节点与断点不符，未派发输入")
-        view = (frame.page.name, saved.stage)
+        view = (page, saved.stage)
         game = adapter.edge_backend(expected_view=view)
         runtime = Runtime(game, advisor, control, journal, saved.match, kb=kb, emit=stats,
                           single_step=True, **settings)
@@ -159,6 +160,7 @@ def _run_match(owner, control, log, limit, journal, series, kind, plans, advisor
     lease = Lease.acquire(control, limit if limit is not None else float("inf"))
     for attempt in range(3):
         driver = EdgeMatch(lease)
+        driver.emit = stats
 
         def factory(match):
             backend = adapter.edge_backend(

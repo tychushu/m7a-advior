@@ -9,6 +9,12 @@ PAGES = {"BOARD", "SHOP", "BENCH_FULL", "CHOICE"}
 ACTIONS = {"b", "s", "mv", "eq", "xp", "rf", "pick", "reroll"}
 
 
+def matches_page(expected, actual):
+    if expected in ("DETAIL", "PARTNER_DETAIL"):
+        return actual in ("BOARD", "BENCH_FULL")
+    return expected == actual
+
+
 def check_run(saved, mode, journal):
     if (not saved or saved.phase != "playing" or saved.mode != mode or mode not in ("normal", "overclock")
             or not re.fullmatch(r"[1-9][0-9]*-[1-9][0-9]*", saved.stage or "")):

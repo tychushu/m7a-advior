@@ -137,7 +137,7 @@ class Screen:
             del self.units[self.selected]
             self.gold += self.sell_price
             self.page = ui.Page.BOARD
-        elif point == (12, 12):
+        elif point == (480, 260):
             assert self.page == ui.Page.DETAIL
             self.page = ui.Page.BOARD
         elif point == CONFIRM:
@@ -185,6 +185,7 @@ def run(screen, db, *ops):
 @pytest.fixture
 def game(tmp_path, monkeypatch):
     monkeypatch.setattr("tasks.weekly.currency_advisor.adapter.sleep", lambda _: None)
+    monkeypatch.setattr("tasks.weekly.currency_advisor.detail.sleep", lambda _: None)
     with Ledger(tmp_path / "state", "game") as db:
         yield Screen(), db
 
@@ -417,7 +418,7 @@ def test_real_cdp_sequence_scans_and_moves_once(game):
     provider = LocalAdvisor(lambda q: {"t": q.turn, "ms": 0, "rg": 0, "ops": [{"mv": ["F1", "B2"]}]})
     result = Runtime(backend, provider, PauseController(), db, "match", wait=Wait(0, 0, 3)).step()
     assert result.status == "verified"
-    assert presses == [CELLS["F1"], (12, 12), CELLS["B1"], (12, 12), CELLS["F1"]]
+    assert presses == [CELLS["F1"], (480, 260), CELLS["B1"], (480, 260), CELLS["F1"]]
     assert screen.events[-1] == (CELLS["F1"], CELLS["B2"])
     assert sum(e["type"] == "mouseReleased" for e in events) == len(presses)
 
@@ -505,7 +506,7 @@ def overflow(screen, *, refill=False, disconnect=False):
 
     def click(point, check):
         original(point, check)
-        if point == (12, 12):
+        if point == (480, 260):
             screen.page = ui.Page.BENCH_FULL
         if point == SELL:
             if refill:
@@ -837,3 +838,167 @@ def test_r3_close_shop_preserves_overflow_page(monkeypatch):
 
     after = preparation.switch_panel(capture, lambda _, point: events.append(point), capture(), shop=False)
     assert events == [(1623, 982)] and not after.shop_open and after.page == ui.Page.BENCH_FULL
+
+
+@pytest.mark.parametrize("scenario", ["success", "retry", "late", "changed", "unknown", "timeout", "blocked"])
+def test_r4_detail_recovery_uses_only_stable_panel(game, scenario):
+    from tasks.weekly.currency_advisor import detail
+    from tasks.weekly.currency_advisor.adapter import Interaction
+    from tasks.weekly.currency_advisor.telemetry import Stats
+    import json
+
+    screen, _ = game
+    screen.page, screen.selected = ui.Page.DETAIL, "B1"
+    screen.texts = lambda area: (ui.Label("障碍", (480, 260)),) if scenario == "blocked" else ()
+    hits, lines = [], []
+    reads = 0
+
+    def capture():
+        nonlocal reads
+        reads += 1
+        if scenario == "late" and reads == 8:
+            screen.page = ui.Page.BOARD
+        if scenario == "changed" and reads == 4:
+            screen.stage = "1-3"
+        if scenario == "unknown" and reads == 4:
+            screen.page = ui.Page.UNKNOWN
+        if scenario == "unknown" and reads == 5:
+            screen.page = ui.Page.DETAIL
+        return screen
+
+    def click(point, check):
+        hits.append(point)
+        if scenario == "success" or (scenario == "retry" and len(hits) == 2):
+            screen.page = ui.Page.BOARD
+
+    screen.click = click
+    io = Interaction(screen, capture, None, lambda: None, emit=Stats(lines.append))
+    if scenario in ("success", "retry", "late"):
+        assert detail.close(io, "1-2", screen, resume=True).page == ui.Page.BOARD
+    else:
+        with pytest.raises(AdvisorError, match="最后页面"):
+            detail.close(io, "1-2", screen, resume=True)
+    expected = 2 if scenario in ("retry", "timeout") else 0 if scenario == "blocked" else 1
+    assert hits == list(detail.DISMISS[:expected]) and reads <= 15
+    summary = json.loads(lines[-1])
+    assert summary["op"] == "detail_close" and summary["attempts"] == expected
+    assert summary["page"] == screen.page.name and "乙" not in str(lines)
+
+
+def test_step_closes_residual_detail_before_fresh_scan(game):
+    screen, db = game
+    screen.page, screen.selected = ui.Page.DETAIL, "B1"
+    backend = EdgeBackend(screen, lambda: screen, expected_view=("DETAIL", screen.stage))
+    provider = LocalAdvisor(lambda q: dict(t=q.turn, ms=0, rg=0, ops=[]))
+    runtime = Runtime(backend, provider, PauseController(), db, "match", single_step=True)
+    assert runtime.step(expected_view=("DETAIL", screen.stage)).status == "skipped"
+    assert screen.events[0] == (480, 260) and screen.page == ui.Page.BOARD
+    assert not db.history("match", screen.stage)
+
+
+def test_step_cannot_close_detail_on_different_stage(game):
+    screen, _ = game
+    screen.page, screen.selected = ui.Page.DETAIL, "B1"
+    backend = EdgeBackend(screen, lambda: screen, expected_view=("DETAIL", "2-1"))
+    with pytest.raises(AdvisorError):
+        backend.prepare(lambda: None)
+    assert not screen.events
+
+
+@pytest.mark.parametrize("change", ["identical", "new_stage", "expired", "stars", "portrait", "equipment", "cost"])
+def test_r4_scan_reuses_verified_slots_across_step_processes(game, change, monkeypatch):
+    import json
+    from tasks.weekly.currency_advisor import scan_cache
+    from tasks.weekly.currency_advisor.telemetry import Stats
+
+    screen, db = game
+    run(screen, db).step()
+    assert len(screen.events) == 4
+    screen.events.clear()
+    if change == "new_stage":
+        screen.stage = "2-1"
+    elif change == "expired":
+        monkeypatch.setattr(scan_cache, "time", lambda: db.load_scan("match")["time"] + 601)
+    elif change == "stars":
+        screen.card_stars = lambda slot, **kwargs: 2 if slot.zone == "bench" else 1
+    elif change == "portrait":
+        screen.marks["乙"] = np.random.default_rng(101).integers(0, 255, (61, 60, 3), dtype=np.uint8)
+    elif change == "equipment":
+        screen.worn["乙"].append("装备")
+    elif change == "cost":
+        screen.card_cost = lambda slot: 3 if slot.zone == "bench" else 1
+    lines = []
+    runtime = Runtime(EdgeBackend(screen, lambda: screen), LocalAdvisor(
+        lambda q: dict(t=q.turn, ms=0, rg=0, ops=[])), PauseController(), db, "match", emit=Stats(lines.append))
+    assert runtime.step().status == "skipped"
+    expected = 0 if change == "identical" else 2 if change in ("new_stage", "expired") else 1
+    assert len(screen.events) == 2 * expected
+    if expected == 1:
+        assert screen.events[0] == CELLS["B1"]
+    metrics = next(item for item in map(json.loads, lines) if item["event"] == "scan")
+    assert (metrics["scanned"], metrics["reused"]) == (expected, 2 - expected)
+    assert "roster_cache" not in db.load_context("match")
+
+
+def test_r4_cached_sale_rechecks_live_price(game):
+    screen, db = game
+    run(screen, db).step()
+    screen.sell_price += 1
+    with pytest.raises(AdvisorError):
+        run(screen, db, {"s": 1}).step()
+    assert SELL not in screen.events and not db.pending()
+
+
+@pytest.mark.parametrize("panel", [ui.Page.DETAIL, ui.Page.PARTNER_DETAIL])
+def test_r4_masked_stage_retry_after_known_open_only(game, panel):
+    from tasks.weekly.currency_advisor import detail
+    from tasks.weekly.currency_advisor.adapter import Interaction
+
+    screen, _ = game
+    stage = screen.stage
+    screen.page, screen.selected, screen.stage = panel, "B1", None
+    screen.value = lambda *args: "伙伴"
+
+    def click(point, check):
+        screen.events.append(point)
+        if len(screen.events) == 2:
+            screen.stage, screen.page = stage, ui.Page.BOARD
+
+    screen.click = click
+    io = Interaction(screen, lambda: screen, None, lambda: None)
+    with pytest.raises(AdvisorError):
+        detail.close(io, stage, screen, resume=True)
+    assert not screen.events
+    assert detail.close(io, stage, screen, slot="B1").page == ui.Page.BOARD
+    assert screen.events == list(detail.DISMISS)
+
+
+def test_r4_recovered_detail_handles_overflow(game):
+    screen, db = game
+    overflow(screen)
+    screen.page, screen.selected = ui.Page.DETAIL, "B1"
+    view = ("DETAIL", screen.stage)
+    backend = EdgeBackend(screen, lambda: screen, expected_view=view)
+    provider = LocalAdvisor(lambda q: dict(t=q.turn, ms=0, rg=0, ops=[]))
+    runtime = Runtime(backend, provider, PauseController(), db, "match", single_step=True)
+    result = runtime.step(expected_view=view)
+    assert result.state.page == "BENCH_FULL" and screen.page == ui.Page.BENCH_FULL
+    assert SELL not in screen.events and not db.pending()
+
+
+def test_r4_diagnostics_link_transaction_and_receipt(game):
+    import json
+    from tasks.weekly.currency_advisor.telemetry import Stats
+
+    screen, db = game
+    lines = []
+    runtime = Runtime(EdgeBackend(screen, lambda: screen), LocalAdvisor(
+        lambda q: dict(t=q.turn, ms=0, rg=0, ops=[{"s": 1}])), PauseController(), db, "match",
+        wait=Wait(0, 0, 3), emit=Stats(lines.append))
+    assert runtime.step().status == "verified"
+    tx = db.history("match", screen.stage)[0]
+    events = [item for item in map(json.loads, lines) if item.get("tx") == tx.id]
+    assert [item["status"] for item in events if item["event"] == "action"] == ["planned", "attempted", "verified"]
+    receipt, = [item for item in events if item["event"] == "receipt"]
+    assert receipt["polls"] == 2 and receipt["op"] == "s" and receipt["page"] == "BOARD"
+    assert all("乙" not in line and "portrait" not in line and "match" not in line for line in lines)

@@ -5,6 +5,8 @@ from .. import currency_wars_ui as ui
 from ..currency_wars_ui import Page
 from . import AdvisorError, UnstableFrame, adapter, edge_events
 from .match import View
+from . import detail
+from .telemetry import silent
 from .preparation import switch_panel
 from .rewards import OrbRewards
 
@@ -12,7 +14,7 @@ from .rewards import OrbRewards
 class EdgeMatch(cw.CurrencyWars):
     # 原版中只涉及导航或领取的处理器。新增决策页面须由顾问适配后再开放。
     NAVIGATION = frozenset({
-        Page.REVEAL, Page.PREP_COLLAPSED, Page.DETAIL, Page.PARTNER_DETAIL, Page.EQUIPMENT,
+        Page.REVEAL, Page.PREP_COLLAPSED, Page.EQUIPMENT,
         Page.INVENTORY_CRAFT, Page.EMPTY_FRONT, Page.TREASURY, Page.TIMED_SHOP,
         Page.HALO_DETAIL, Page.HALO_TIP, Page.HALO_INFO, Page.BLACK_MARKET, Page.RAIL_SHOP,
     })
@@ -20,6 +22,7 @@ class EdgeMatch(cw.CurrencyWars):
     def __init__(self, lease):
         super().__init__()
         self.lease = lease
+        self.emit = silent
         self.deadline = lease.deadline
         self._next = None
 
@@ -261,7 +264,7 @@ class EdgeMatch(cw.CurrencyWars):
                 self._next = frame
                 return True
         if visit_shop and frame.find("商店", area=ui.BOARD_SHOP):
-            self._next = switch_panel(self._observe, self._tap, frame, shop=True)
+            self._next = switch_panel(self._observe, self._tap, frame, shop=True, emit=self.emit)
             return True
         return False
 
@@ -269,7 +272,7 @@ class EdgeMatch(cw.CurrencyWars):
         stage = self.frame.stage
         frame = self._observe()
         if frame.page == Page.SHOP and frame.stage == stage:
-            frame = switch_panel(self._observe, self._tap, frame, shop=False)
+            frame = switch_panel(self._observe, self._tap, frame, shop=False, emit=self.emit)
         self._next = frame
 
     def advance_page(self, page):
@@ -295,7 +298,10 @@ class EdgeMatch(cw.CurrencyWars):
         elif frame.page in (Page.NODE_RESULT, Page.MATCH_RESULT):
             next_frame = self._result_page(frame)
         elif frame.page == Page.BENCH_FULL and frame.shop_open:
-            next_frame = switch_panel(self._observe, self._tap, frame, shop=False)
+            next_frame = switch_panel(self._observe, self._tap, frame, shop=False, emit=self.emit)
+        elif frame.page in detail.PANELS:
+            io = adapter.Interaction(self._input(), self._observe, None, self.lease.check, emit=self.emit)
+            next_frame = detail.close(io, frame.stage, frame, resume=True)
         elif frame.page == Page.HALO_REPLACE:
             next_frame = self._click_to(
                 frame, lambda f: ui.point(f.find("取消", area=(552, 631, 930, 720)))

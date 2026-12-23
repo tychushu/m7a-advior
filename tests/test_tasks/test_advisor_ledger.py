@@ -213,3 +213,92 @@ os._exit(7)
         if proc.poll() is None:
             proc.kill()
             proc.wait()
+
+
+def _live():
+    from dataclasses import asdict
+    from tasks.weekly.currency_advisor.match import Progress
+    return asdict(Progress("run", "run/child", "normal", "single", phase="playing", stage="1-1"))
+
+
+def test_r4_archive_atomic_roundtrip_preserves_records_and_context(tmp_path):
+    from tasks.weekly.currency_advisor.ledger import status
+    from tasks.weekly.currency_advisor.match import active_run
+
+    root = tmp_path / "state"
+    assert status(root, "a")["run"] is None and not root.exists()
+    ids = dict(series="run", match="run/child")
+    with Ledger(root, "a") as db:
+        db.save_run(_live())
+        db.save_context("run/child", {"goal": {"ms": 8}})
+        db.save_scan("run/child", {"stage": "1-1"})
+        tx = db.plan("run/child", "1-1", db.next_turn(), {"pick": 2}, {"secret": "not in status"})
+        db.transition(tx, "attempted")
+        db.transition(tx, "verified")
+        with pytest.raises(AdvisorError):
+            db.change_checkpoint("archive", series="run", match="not-this-one")
+        assert db.load_run() == _live()
+        archive_id = db.change_checkpoint("archive", **ids)["archive_id"]
+        assert db.load_run() is None and db.load_scan("run/child") == {}
+        assert active_run(db, "new") is None
+        for name in ("run", "run/child"):
+            with pytest.raises(AdvisorError, match="归档"):
+                active_run(db, name)
+        with pytest.raises(AdvisorError, match="正在使用"):
+            with Ledger(root, "a", maintenance=True):
+                pass
+    summary = status(root, "a")
+    assert summary["run"] is None and summary["archives"][0]["id"] == archive_id
+    assert "secret" not in str(summary) and not status(root, "b")["archives"]
+    with Ledger(root, "a", maintenance=True) as db:
+        db.save_run(dict(_live(), series="new", match="new/child"))
+        with pytest.raises(AdvisorError, match="不能覆盖"):
+            db.change_checkpoint("restore", archive_id=archive_id, **ids)
+        assert db.load_run()["match"] == "new/child"
+        db.change_checkpoint("archive", series="new", match="new/child")
+        with pytest.raises(AdvisorError):
+            db.change_checkpoint("restore", archive_id=archive_id + 1, **ids)
+        db.change_checkpoint("restore", archive_id=archive_id, **ids)
+        assert db.load_run() == _live()
+        assert db.history("run/child", "1-1")[0].status == "verified"
+        assert db.load_context("run/child") == {"goal": {"ms": 8}}
+        db.change_checkpoint("archive", **ids)
+        with pytest.raises(AdvisorError):
+            db.change_checkpoint("restore", archive_id=archive_id, **ids)
+
+
+@pytest.mark.parametrize("blocker", ["planned", "attempted", "unknown", "swap"])
+@pytest.mark.parametrize("command", ["archive", "restore"])
+def test_checkpoint_admin_never_clears_pending_or_swap(tmp_path, blocker, command):
+    from tasks.weekly.currency_advisor.ledger import status
+    root = tmp_path / "state"
+    ids = dict(series="run", match="run/child")
+    with Ledger(root, "a") as db:
+        db.save_run(_live())
+        if command == "restore":
+            ids["archive_id"] = db.change_checkpoint("archive", **ids)["archive_id"]
+        if blocker == "swap":
+            db.begin_swap({"match": "run/child"})
+        else:
+            tx = db.plan("run/child", "1-1", 1, {"s": 1}, {})
+            if blocker != "planned":
+                db.transition(tx, "attempted")
+            if blocker == "unknown":
+                db.transition(tx, "unknown")
+    before = status(root, "a")
+    with Ledger(root, "a", maintenance=True) as db, pytest.raises(AdvisorError, match="未决"):
+        db.change_checkpoint(command, **ids)
+    assert status(root, "a") == before
+
+
+def test_checkpoint_archive_rollback_on_storage_failure(tmp_path):
+    from tasks.weekly.currency_advisor.ledger import status
+
+    root = tmp_path / "state"
+    with Ledger(root, "a") as db:
+        db.save_run(_live())
+        db._db.execute("CREATE TRIGGER stop BEFORE DELETE ON run_state BEGIN SELECT RAISE(ABORT,'test'); END")
+        with pytest.raises(AdvisorError):
+            db.change_checkpoint("archive", series="run", match="run/child")
+    result = status(root, "a")
+    assert not result["archives"] and result["run"] == _live()

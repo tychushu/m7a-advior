@@ -9,6 +9,7 @@ from . import AdvisorError, UnstableFrame, ViewChanged
 from .controller import Runtime
 from .ports import Journal
 from .session import Lease
+from .checkpoints import Progress, parse_run
 from .snapshot import Snapshot
 
 
@@ -42,34 +43,15 @@ class RunJournal(Journal, Protocol):
     def save_run(self, data: dict) -> None: ...
 
 
-@dataclass
-class Progress:
-    series: str
-    match: str
-    mode: str
-    kind: str
-    phase: str = "ready"
-    stage: str = ""
-    shop: str = ""
-    outcome: bool | None = None
-    score: int | None = None
-    completed: int = 0
-    last_node: str = ""
-    confirmation: int | None = None
-
-
 def active_run(journal, series):
     data = journal.load_run()
-    if not data or data["phase"] == "complete":
+    state = parse_run(data) if data is not None else None
+    if not state or state.phase == "complete":
+        if getattr(journal, "is_archived", lambda _: False)(series):
+            raise AdvisorError("此标识已有归档，请先用 ledger status 查询，再恢复原断点或使用新的任务组标识")
         return None
-    if data["series"] != series:
-        raise AdvisorError("该账号仍有其他整局断点，请使用原来的对局标识恢复")
-    state = Progress(**data)
-    if (state.phase not in ("ready", "starting", "playing", "settling", "scoring")
-            or not state.match or state.kind not in ("resume", "single", "loop", "weekly")
-            or (state.phase in ("settling", "scoring")) != (state.outcome is not None)
-            or state.outcome is not None and type(state.outcome) is not bool):
-        raise AdvisorError("整局断点无效，请先核对现场")
+    if state.series != series:
+        raise AdvisorError("该账号仍有其他整局断点，请用 ledger status 查询并沿用原任务组标识 series 作为 M7A_ADVISOR_MATCH")
     return state
 
 

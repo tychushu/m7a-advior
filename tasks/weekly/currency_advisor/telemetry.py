@@ -3,6 +3,11 @@
 from collections import Counter
 import json
 import os
+import re
+
+
+def silent(*args, **kwargs):
+    pass
 
 
 class Stats:
@@ -23,6 +28,13 @@ class Stats:
         fields = {key: value for key, value in values.items()
                   if key in ("elapsed_ms", "sent", "received", "bytes_out", "bytes_in",
                              "op", "status", "scene", "turn", "trigger", "error")}
+        for key in ("attempts", "polls", "scanned", "reused", "tx"):
+            if type(values.get(key)) is int:
+                fields[key] = values[key]
+        for key, pattern in (("page", r"[A-Z_]{2,32}"), ("slot", r"[FRB][1-9][0-9]?"),
+                             ("stage", r"[1-3]-[1-9][0-9]?")):
+            if isinstance(values.get(key), str) and re.fullmatch(pattern, values[key]):
+                fields[key] = values[key]
         counter = "action." + values["status"] if event == "action" else event
         line = {"event": event, **fields, "count": self.counts[counter],
                 "valid_rate": self.counts["valid"] / max(1, self.counts["request"])}
