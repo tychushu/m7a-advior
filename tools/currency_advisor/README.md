@@ -61,6 +61,7 @@ uv run --no-sync python -m tasks.weekly.currency_advisor.ledger restore "$M7A_AD
 - 续跑停在明示角色详情时，先核对节点和角色身份。详情关闭在 1920×1080 棋盘内检查两处空白区，优先 (480,260)，备用 (460,522)。只有同一面板持续可见时才补点一次。返回后连续两帧核对页面、节点、余额和人数。出现未知转场或迟到回执时不再补点。接管时看不清节点或角色身份请先人工回到原棋盘。
 - 按账号、子局、节点和原槽位缓存可复核的无装备角色，最长 10 分钟。重新核对肖像摘要、星级、费用和站位。变更的槽位重新开详情，溢出与主角预览不复用。已有报价在出售前仍需逐次复核，报价冲突时本局扫描缓存失效。缓存留在本地，不向顾问发送肖像。
 - 设置 `M7A_ADVISOR_STATS=1` 查看结构化诊断。先查 `navigation` 的 `detail_open/detail_close/shop_open/shop_close`、槽位、节点、最后页面、点击次数和观察帧数，再看 `scan.scanned` 和 `scan.reused`。这两个计数分别表示实际开详情的卡位数与复用数。若未出现 `request`，先排查准备阶段。
+- 要核对每次备战的交互量，按节点 `stage` 统计 `scene=prep_plan` 的 `request` 条数。外部请求的 `input_chars` 是本次提示字符数，含纠错或核图时各自发送的文本，不含图片和扩展预置指令。
 - `input.sent` 只说明设备调用返回。用 `action` 和 `receipt` 的 `tx` 关联本地交易、动作、耗时、轮询次数及最终状态。未核实回执时保留交易锁。统计不包含截图、整屏 OCR、角色名或账号标识。
 
 ## R3 开局目标与受控单步
@@ -71,7 +72,7 @@ uv run --no-sync python -m tasks.weekly.currency_advisor.ledger restore "$M7A_AD
 {"locked_synergies":[["羁绊甲","羁绊乙"],["羁绊丙","羁绊丁"]],"prefer_new_cards":true,"prefer_new_investments":true}
 ```
 
-文件使用 UTF-8，最多 8 KiB。最多 16 组，每组 1 至 6 个不同名称，每名 1 至 24 字符，组合 JSON 总长不超过 600 字符。重复组合、未知字段或非布尔开关将停止开局。目标保存在原局账本，新局才读取修改。首次 `opening_goal` 只接受预算与空动作。后续顾问从 `context.objectives` 读取目标，`uncollected_columns` 按商店原始列号标记。生命不超过 40 时只保留胜利优先，隐藏图鉴偏好和标记。请同步更新扩展使用的 [advisor.txt](advisor.txt)。
+文件使用 UTF-8，最多 8 KiB。最多 16 组，每组 1 至 6 个不同名称，每名 1 至 24 字符，组合 JSON 总长不超过 600 字符。重复组合、未知字段或非布尔开关将停止开局。目标保存在原局账本，新局才读取修改。外部顾问在第一次实际决策时一并给出本轮预算，从 `context.objectives` 读取目标，`uncollected_columns` 按商店原始列号标记。生命不超过 40 时只保留胜利优先，隐藏图鉴偏好和标记。请同步更新扩展使用的 [advisor.txt](advisor.txt)。
 
 需要复现某一步时，沿用原先的账号别名、任务组标识、状态目录及博弈模式。先核对画面和账号。以下命令会实际操作游戏。
 
@@ -83,7 +84,7 @@ M7A_ADVISOR_SOCKET=/path/to/advisor.sock uv run python -m tasks.weekly.currency_
 
 - 仅允许 `playing` 断点，画面节点须可读并与断点相同。存在未决交易或半完成换人时先用 `recover` 对账。普通 `execute` 仍禁止绕开整局断点。
 - 只处理当前棋盘、商店、备席溢出或选择页。若停在可核实的同节点角色详情，先尝试关闭并回到棋盘或备席溢出页。按可见证据开放 `b/s/mv/eq/xp/rf/pick/reroll` 的子集。空计划停手。升级只买一次经验，刷新最多一次，不允许整轮重选、连续动作、出战、跳过、换人或合成。不自动重规划、开局、结算或跨节点继续。详情、选中和确认可包含多个鼠标事件。
-- 单步商店只看当前页，发送 `shop_decision`。满备席且无法证明可合成时不开放购买。需要联合棋盘核对时使用 `resume`。单步交易归原子局，整局进度不向前改写。重启进程会重新建立对话。
+- 单步商店只看当前页，发送 `shop_decision`。满备席且无法证明可合成时不开放购买。需要联合棋盘核对时使用 `resume`。单步交易归原子局，整局进度不向前改写。重启后向原对话发送完整观测。
 
 ## R3 点击、投资与切页
 
@@ -96,7 +97,9 @@ M7A_ADVISOR_SOCKET=/path/to/advisor.sock uv run python -m tasks.weekly.currency_
 整局入口在商店打开时采集原始列号、星级、费用和刷新额度，再收起商店核对棋盘。首份 `prep_plan` 同时包含两页的可见事实。顾问可以一次安排卖卡、买卡、升级、调位、穿装和出战。执行器按动作切换到对应页面，重新核对节点、余额、商品和角色。仅将实际派发时的单页观测写入交易账本。重新打开商店时商品或报价改变会使原计划失效。买卡后回到棋盘会再读详情，无法识别的新位置不能作为后续目标。
 
 - 通过 [MultiView](../../tasks/weekly/currency_advisor/ports.py) 接入自定义多页后端。`planning_view(current)` 合并观测，`focus(op, current, check)` 切换到可操作的页面并返回新快照。Edge 实现见 [preparation.py](../../tasks/weekly/currency_advisor/preparation.py)。单页后端继续使用 `Backend`。
-- 同一进程同一局默认跨开局、选项和位面复用对话。场景或节点变化时重发完整观测，同节点同场景使用差量。可设置 `M7A_ADVISOR_ROTATE_ON_PLANE=1` 按真实位面切换对话。达到 `M7A_ADVISOR_SESSION_ROUNDS` 后在下一次决策轮换，默认 128 轮，接受 1 到 999。统计事件 `rotate` 可核对轮换请求数。这个设置独立于每节点的决策次数上限。可用 `M7A_ADVISOR_MEMO` 附加最多 240 字符备忘，内容会发给顾问，请勿填写密钥或账号。
+- 启动前在扩展里选定带有目标知识库的 Gemini Notebook 对话，并加载 [advisor.txt](advisor.txt)。所有请求都带 `rotate_session=false`，包括首轮、跨位面、重启续局和核图失败后的纯文本请求。旧的轮数和位面轮换配置不再生效。`session_epoch` 仅用于识别过期请求。外部宿主负责保留对话及 Notebook 关联，断线后请核实关联再续跑。
+- 首次请求、换节点或场景、重新接管时发送完整观测，覆盖上次盘面。同节点同场景使用增量，保留本轮 `allowed`，仅发送有变化的字段和新增回执。商店不变时省略商品，变更时按原始列号整体替换。`null` 清除旧值，空商店用 `[]` 表示。当前棋盘已有的内容不再通过摘要重复发送。可用 `M7A_ADVISOR_MEMO` 附加最多 240 字符备忘，请勿填写密钥或账号。
+- 备战以一次回复安排所有能确定的动作为目标。前台为空时，若出战按钮可见、人口和空位足够且有可部署的前台角色，可在同一计划中先部署再出战。顾问必须显式授权出战，执行前仍核对实际前台和人数。输入前遇到读帧不稳时最多补读一次，必须与计划对应的完整快照一致。刷新、目标变化或回执不明时不能盲目续用后续动作。
 - 局内摘要保留最近确认的节点、等级、生命、金币、羁绊和高费角色统计。普通新增提示 `drops` 排除近期同名购买和已确认的晶矿掉落。整局拾取晶矿时，核对同节点晶矿减少、原备席角色未变、新占用空位和费用，再与详情读取的角色名、卡位、肖像及费用复核。通过后写入 `orb_drops`，最多三次，格式为 `[节点, [[角色名, 费用], ...]]`。中断前尚未完成核对、合并升星或未看到拾取过程的角色不追认来源。
 - 敌方词缀通过职级、棋盘和商店上的显式标签读取，羁绊独立。仅把与已知数量一致的名单写入 `context.effects.affixes`，职级基线在 `rank`。换位面清除上一位面的名单，苍龙濯世只在洗除回执确认后更新。接入视觉回调后，首节点缺词缀时每位面最多调用一次，失败重启也不会重复请求。回调可返回 `敌方词条：坚韧、强袭` 这样的明确文本。未接入时保留未知。
 - 顾问可见的角色数据没有肖像摘要。大阵容使用 `piece_fields` 描述 `pieces` 每行的字段顺序。超过 4000 字符时优先舍弃可选知识摘录，必要事实仍超限时停止发送。
@@ -153,7 +156,7 @@ M7A_GEMINI_ADVISOR=1 M7A_ADVISOR_MODE=probe uv run python -m tasks.weekly.curren
 M7A_GEMINI_ADVISOR=1 M7A_ADVISOR_MODE=readonly M7A_ADVISOR_SOCKET=/path/to/advisor.sock uv run python -m tasks.weekly.currency_advisor currencywarstemp
 ```
 
-在扩展新对话里注入 [advisor.txt](advisor.txt)，将解析后的对象交给 [advice.js](advice.js) 的 `validateAdvice(value, turn, allowed)`。从本次请求的 `state.allowed` 读取允许项，若宿主没有转发该字段，须在扩展侧提供与当前接入能力一致的列表。不传第三个参数仅支持买牌。浏览器侧校验通过后原样返回决策，Python 再核对当前盘面、资源和控制权。当前应用默认纯文本，截图及肖像不进入账本或提示。
+在已关联 Notebook 的对话中使用 [advisor.txt](advisor.txt)，将解析后的对象交给 [advice.js](advice.js) 的 `validateAdvice(value, turn, allowed)`。从本次请求的 `state.allowed` 读取允许项，若宿主没有转发该字段，须在扩展侧提供与当前接入能力一致的列表。不传第三个参数仅支持买牌。浏览器侧校验通过后原样返回决策，Python 再核对当前盘面、资源和控制权。当前应用默认纯文本，截图及肖像不进入账本或提示。
 
 ## 隔离状态与恢复
 
@@ -165,7 +168,7 @@ M7A_GEMINI_ADVISOR=1 M7A_ADVISOR_MODE=readonly M7A_ADVISOR_SOCKET=/path/to/advis
 uv run python -m tasks.weekly.currency_advisor.ledger inspect /absolute/path/to/state my-edge-account
 ```
 
-`opening_goal` 只提供开局预算建议，返回空 ops，ms 和 rg 填预算。
+进程内 `LocalAdvisor` 仍收到 `opening_goal` 回调，只提供开局预算建议，返回空 ops，ms 和 rg 填预算。
 
 **执行会实际消耗游戏资源。** 确认只读联调通过、目标账号和存档正确后，才在单次命令中设置 `M7A_ADVISOR_MODE=execute`。不建议把开关写进全局环境。遇到未决记录时，保持当前对局和对应页面，改用以下恢复命令。恢复无需 Socket。
 
@@ -241,7 +244,7 @@ def process_node(directory, scope, match, read_board, send_move, advisor, contro
 ```
 
 - `Runtime.step()` 处理一轮，`drive(max_plans=N)` 在同节点且盘面确有变化时按需重新规划。每份计划独立授权，刷新后旧购物单立即作废。单节点接管默认一份，整局每节点默认 12 份。可设置 `M7A_ADVISOR_MAX_PLANS=1..12`，同一轮驱动共用一个时限。遇到停滞或未知页面保留现场。
-- 长驻调用方可重复使用同一 Runtime。首次发全量，同节点发差量、最近回执和最新商店。默认达到 `limit` 时轮换对话。调用 `remember(result=..., summary=..., memo=...)` 持久化局内摘要和最近三场战果。直接退出并再次启动 CLI 会创建新对话。
+- 长驻调用方可重复使用同一 Runtime。调用 `remember(result=..., summary=..., memo=...)` 持久化局内摘要和最近三场战果。
 - 原子动作及字段见 [protocol.py](../../tasks/weekly/currency_advisor/protocol.py) 和 [advisor.txt](advisor.txt)。扩展新动作类型时同时更新协议、阶段顺序、预检、JS、共享样例和实际后端绑定。单纯替换已有动作的实现只需要更换 Binding。操作名称不能映射为任意方法名。
 - `M7A_ADVISOR_DRAG_SECONDS` 可指定六个以逗号分隔的秒数，例如 `0.05,0.10,0.08,0.45,0.10,0.10`。依次控制到起点、按住、起拖、移动、终点停留、释放后稳定。只影响显式使用 EdgeInput.drag 的绑定。
 - 知识库检查脚本也支持 `--events` 和 `--encounters`。实际文件缺失时脚本返回失败。
@@ -254,7 +257,7 @@ def process_node(directory, scope, match, read_board, send_move, advisor, contro
 | --- | --- |
 | 宿主通道和协议 | 临时 Unix Socket 分帧、权限、错误码、取消、迟到回复及 Python 与 JS 共享样例 |
 | 感知和动作 | 模拟画面和合成像素，覆盖商店、备席、背包、光环及特殊事件。组合计划按实际页面对账，换货后不得误买 |
-| 上下文与恢复 | 首轮全量、同节点增量、轮换、断点重启、换人补偿、未决锁、周积分复查与暂停失效 |
+| 上下文与恢复 | 首轮全量、同节点增量、跨位面复用对话、断点重启、换人补偿、未决锁、周积分复查与暂停失效 |
 | 外部接口 | 临时 Markdown 校验检索接口。实机仍需核对 OCR 区域、特殊边框、刷新额度、网络延迟和真实回执。未提供的外部资源不计入实机验收 |
 
 ## 离线验收

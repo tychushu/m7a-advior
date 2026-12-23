@@ -198,6 +198,31 @@ def test_sell_then_fight(game):
     assert [r.action for r in db.history("match", screen.stage)] == [{"s": 1}, {"fight": True}]
 
 
+def test_empty_front_deploy_equip_and_fight_in_one_request(game):
+    from tests.test_tasks.test_advisor_runtime import Advisor
+
+    screen, db = game
+    del screen.units["F1"]
+    screen.items = [PARTS[0]]
+    ops = [{"mv": ["B1", "F1"]}, {"eq": [PARTS[0], "F1"]}, {"fight": True}]
+    advisor = Advisor(ops)
+    backend = EdgeBackend(screen, lambda: screen, combined=True)
+    runtime = Runtime(backend, advisor, PauseController(), db, "match", wait=Wait(0, 0, 3))
+    assert runtime.step().status == "verified"
+    message, = advisor.requests
+    assert message["scene"] == "prep_plan" and not message["rotate_session"]
+    assert [r.action for r in db.history("match", screen.stage)] == ops
+    assert screen.worn["乙"] == [PARTS[0]] and screen.page == ui.Page.BATTLE
+
+
+def test_empty_front_cannot_fight_without_deployment(game):
+    screen, db = game
+    del screen.units["F1"]
+    with pytest.raises(InvalidPlan, match="合法出战阵容"):
+        run(screen, db, {"fight": True}).step()
+    assert ADVANCE not in screen.events and not db.pending()
+
+
 def test_swap_uses_vacant_bench_then_equips_new_target(game):
     screen, db = game
     screen.items.append(PRODUCT)

@@ -33,6 +33,17 @@ class Result:
     spent: int = 0
 
 
+def read_before_input(game, check, wait):
+    """计划已取得但尚未派发时，短暂读帧不稳只补读一次，调用方仍须比对完整快照。"""
+    try:
+        return game.read()
+    except UnstableFrame:
+        check()
+        sleep(wait.interval)
+        check()
+        return game.read()
+
+
 def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=None):
     """两次连续一致的业务回执才落定。动画、旧帧或单次 OCR 漏读均不算成功。"""
     start = monotonic()
@@ -166,7 +177,7 @@ class Executor:
                       elapsed_ms=round((monotonic() - start) * 1000), trigger=reason)
 
         try:
-            fresh = self.game.read()
+            fresh = read_before_input(self.game, self.check, self.wait)
             if fresh != before:
                 if op.code == "mv" and op.arg[1] in {p.slot for p in fresh.pieces}:
                     raise InvalidPlan("mv", "target_occupied", op)

@@ -96,7 +96,7 @@ def test_readonly_round_trip(monkeypatch, readonly):
     health, req = messages
     assert health == {"kind": "advisor_health"}
     assert req["protocol"] == "v4" and req["kind"] == "advise" and req["scene"] == "shop_decision"
-    assert req["image_b64"] is None and req["session_epoch"] == 0 and req["rotate_session"] is True
+    assert req["image_b64"] is None and req["session_epoch"] == 0 and req["rotate_session"] is False
     assert 0 < req["timeout_sec"] <= 45 and 1 <= len(req["req_id"]) <= 64
     assert "private" not in str(req) and "UID" not in str(req)
     assert 1 <= len(req["prompt"]) <= 4000
@@ -118,7 +118,7 @@ def test_board_only_uses_visible_slots(monkeypatch, readonly):
         assert readonly.start(resume=True)
     assert messages[1]["scene"] == "prep_plan"
     data = json.loads(messages[1]["prompt"].split("\n")[-1])
-    assert data["shop"] is None and data["occupied"] == [["front", 2, 2, 1]]
+    assert "shop" not in data and data["occupied"] == [["front", 2, 2, 1]]
     assert "portrait" not in str(messages)
     frame.slot_portrait_matches = lambda *_: False
     assert not Snapshot.from_frame(frame).same_positions(frame, frame)

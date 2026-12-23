@@ -72,6 +72,8 @@ class Snapshot:
 
     def public_facts(self) -> dict:
         facts = self.facts()
+        # 商品版本由原始列、名称、星级和价格拼成，只在本地防止重复购买。
+        facts.pop("shop_version")
         facts.pop("bench_marks", None)
         facts.pop("investment_results", None)
         for unit in facts["pieces"]:
@@ -82,7 +84,10 @@ class Snapshot:
             zones = {"front": "F", "back": "R", "bench": "B"}
             facts["occupied"] = [row for row in facts["occupied"] or ()
                                  if zones.get(row[0], "") + str(row[1]) not in known]
-        return facts
+        # 零金币、免费报价和已售空的商店都是有效观测。差量由 Session 补齐清除标记。
+        return {key: value for key, value in facts.items()
+                if key == "allowed" or (value is not None and value is not False and value != ""
+                                        and (value != [] or key == "shop"))}
 
     def facts(self) -> dict:
         """与 SQLite JSON 读回的结构一致，空值也保留以表达字段删除。"""

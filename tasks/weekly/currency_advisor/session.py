@@ -10,6 +10,7 @@ from typing import Callable
 from . import AdvisorError, InvalidPlan, StalePlan
 from . import affixes
 from .control import as_control
+from .context import board_summary
 from .knowledge import KnowledgeSource, retrieve
 from .perception import VisionGate, choice_annotations
 from .ports import Advisor, Control
@@ -46,7 +47,6 @@ class Session:
     advisor: Advisor | LocalAdvisor
     next_turn: Callable[[], int]
     epoch: int
-    limit: int = 128
     memo: str = ""
     emit: Callable = field(default_factory=Stats)
     kb: KnowledgeSource | None = None
@@ -57,18 +57,14 @@ class Session:
     receipts: list = field(default_factory=list)
     gate: VisionGate = field(default_factory=VisionGate)
     objectives: dict | None = None
-    rotate_on_plane: bool = False
     single_step: bool = False
-    _plane: str = field(default="", init=False)
     _refresh: bool = field(default=False, init=False)
     _previous: dict | None = field(default=None, init=False)
-    _rounds: int = field(default=0, init=False)
+    _previous_turn: int = field(default=0, init=False)
     _previous_scene: str = field(default="", init=False)
 
     def reset(self):
         self._previous = None
-        self._rounds = 0
-        self._plane = ""
 
     def refresh(self):
         self._refresh = True
@@ -97,10 +93,11 @@ class Session:
         if not isinstance(health, dict) or health.get("ok") is not True or health.get("ready") is not True or health.get("pending") is not False:
             raise AdvisorError("顾问尚未就绪或仍在处理其他请求")
 
-    def _send(self, message, deadline, lease):
+    def _send(self, message, deadline, lease, stage):
         start = monotonic()
         request_epoch = message["session_epoch"]
-        self.emit("request", scene=message["scene"], turn=message["turn"])
+        self.emit("request", scene=message["scene"], turn=message["turn"], stage=stage,
+                  input_chars=len(message["prompt"]))
         try:
             response = self.advisor.exchange(message, deadline=deadline, check=lease.check)
             lease.check()
@@ -148,17 +145,16 @@ class Session:
         stage = snapshot.stage or ""
         plane = stage.partition("-")[0]
         prev = self._previous
-        numeric = plane.isdecimal() and stage.partition("-")[2].isdecimal()
-        crossed = numeric and bool(self._plane) and self._plane != plane
-        if numeric:
-            self._plane = plane
-        rotate = not prev or self._rounds >= self.limit or (self.rotate_on_plane and crossed)
         if self.redacted_image and self.gate.image_available(plane, stage):
             facts["allowed"].append("image")
-        facts["choices"] = [choice_annotations(s, snapshot.hp or 0) for s in snapshot.choices]
+        if snapshot.choices:
+            facts["choices"] = [choice_annotations(s, snapshot.hp or 0) for s in snapshot.choices]
         if self.receipts:
             facts["receipts"] = self.receipts
-        if context := self._context(snapshot):
+        context = self._context(snapshot)
+        if "summary" in context and context["summary"] == board_summary(snapshot):
+            del context["summary"]
+        if context:
             facts["context"] = context
         excerpts, missing = retrieve(self.kb, snapshot)
         if excerpts:
@@ -203,16 +199,19 @@ class Session:
             skip = "disabled" if not self.vision else "not_requested" if not reason else (
                 "limited" if reason in self.gate.REASONS else "not_allowed")
             self.emit("vision_skip", trigger=skip)
-        if (not rotate and not self._refresh and stage and prev["stage"] == stage
+        if (prev and not self._refresh and stage and prev.get("stage") == stage
                 and self._previous_scene == scene):
             data = {key: facts.get(key) for key in sorted(facts.keys() | prev.keys())
-                    if key in ("shop", "allowed") or facts.get(key) != prev.get(key)}
+                    if key == "allowed" or facts.get(key) != prev.get(key)}
+            # 回执是事件，连续决策只发送上次计划以来的记录，不重发历史窗口。
+            if "receipts" in data:
+                data["receipts"] = [r for r in self.receipts if r[0] >= self._previous_turn]
             data["delta"] = True
             self.emit("delta")
         else:
             data = dict(facts)
             self.emit("full")
-        return facts, data, rotate, image
+        return facts, data, image
 
     def decide(self, snapshot: Snapshot, lease: Lease, *, scene=None, reason="", validate=None,
                timeout=45.0) -> tuple[int, Advice]:
@@ -228,7 +227,7 @@ class Session:
             excerpts, _ = retrieve(self.kb, snapshot)
             facts, image = None, None
         else:
-            facts, data, rotate, image = self._compose(snapshot, reason, scene)
+            facts, data, image = self._compose(snapshot, reason, scene)
         # 未确认对话是否已前进时，下一轮必须重建完整上下文。
         self._previous = None
         correction = ""
@@ -246,13 +245,9 @@ class Session:
                 value = self.advisor.decide(query)
             else:
                 message = request(snapshot, turn=turn, epoch=self.epoch, timeout=deadline - monotonic(),
-                                  scene=scene, state=data, rotate=rotate, correction=correction, image_b64=image)
-                if rotate:
-                    self._rounds = 0
-                    self.emit("rotate", scene=scene, turn=turn)
-                self._rounds += 1
+                                  scene=scene, state=data, correction=correction, image_b64=image)
                 try:
-                    value = self._send(message, deadline, lease)
+                    value = self._send(message, deadline, lease, stage)
                 except StalePlan:
                     raise
                 except AdvisorError:
@@ -261,10 +256,9 @@ class Session:
                     self.gate.image_failed(plane, stage)
                     self.emit("image_failed")
                     facts["allowed"] = [a for a in facts["allowed"] if a != "image"]
-                    image, rotate, data = None, True, dict(facts)
+                    image, data = None, dict(facts)
                     correction = ""
                     continue
-                rotate = False
                 if isinstance(value, dict) and value.keys() == {"t", "image"} and value["image"] is True:
                     if type(value["t"]) is not int or value["t"] != turn:
                         raise StalePlan("已丢弃过期核图请求")
@@ -291,6 +285,7 @@ class Session:
             lease.check()
             self._refresh = False
             self._previous_scene = scene
+            self._previous_turn = turn
             self._previous = facts
             self.emit("valid", turn=turn)
             return turn, plan

@@ -9,7 +9,7 @@ import time
 from . import AdvisorError, InvalidPlan, StalePlan, ViewChanged, affixes, step as controlled
 from .control import as_control
 from .context import board_context
-from .executor import Executor, Result, Wait, record_rejection, recover
+from .executor import Executor, Result, Wait, read_before_input, record_rejection, recover
 from .planner import History, validate
 from .ports import Advisor, Backend, Continuation, Control, Inspection, Journal, MultiView, Preparation, ScanStore
 from .protocol import Advice
@@ -261,7 +261,7 @@ class Runtime:
             self.session.health(lease)
         turn, plan = self.session.decide(state, lease, scene=scene, reason=reason, validate=preflight)
         lease.check()
-        latest = self.game.read()
+        latest = read_before_input(self.game, lease.check, self.wait)
         if latest != physical:
             self.refresh()
             if (plan.ops and plan.ops[0].code == "mv" and latest.stage == physical.stage

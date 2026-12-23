@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from tasks.weekly.currency_advisor import AdvisorError, InvalidPlan, StalePlan
+from tasks.weekly.currency_advisor import AdvisorError, InvalidPlan, StalePlan, UnstableFrame
 from tasks.weekly.currency_advisor.backend import Binding, BoundBackend, economic_receipt, move_receipt
 from tasks.weekly.currency_advisor.controller import Runtime, analyze
 from tasks.weekly.currency_advisor.executor import NotSent, Wait
@@ -187,7 +187,71 @@ def test_bad_plan_has_only_one_field_correction(journal):
         runtime(game, advisor, journal).step()
     first, last = advisor.requests
     assert "shop_version" not in last["prompt"] and last["turn"] > first["turn"]
+    assert not first["rotate_session"] and not last["rotate_session"]
     assert not game.inputs and not journal.pending()
+
+
+@pytest.mark.parametrize("unstable_at", [2, 3])
+def test_transient_read_before_dispatch_keeps_the_plan(journal, unstable_at):
+    game, advisor = Game(), Advisor([{"b": 1}, {"b": 3}])
+    calls = 0
+
+    def read():
+        nonlocal calls
+        calls += 1
+        if calls == unstable_at:
+            raise UnstableFrame("短暂动画")
+        return game.state
+
+    game.read = read
+    assert runtime(game, advisor, journal).step().status == "verified"
+    assert len(advisor.requests) == 1 and game.inputs == [{"b": 1}, {"b": 3}]
+    assert not journal.pending()
+
+
+@pytest.mark.parametrize("unstable_again", [True, False])
+def test_pre_dispatch_reread_is_bounded_and_must_match(journal, unstable_again):
+    game, advisor = Game(), Advisor([{"b": 1}])
+    retry = UnstableFrame() if unstable_again else replace(game.state, gold=9)
+    game.read = Mock(side_effect=[game.state, game.state, UnstableFrame(), retry])
+    with pytest.raises(UnstableFrame if unstable_again else StalePlan):
+        runtime(game, advisor, journal).step()
+    assert game.read.call_count == 4 and not game.inputs and not journal.pending()
+    assert journal.history("match", game.state.stage)[0].status == "rejected"
+
+
+def test_compact_observations_clear_removed_facts_and_restart_in_place(journal):
+    game = Game(page="SHOP", inventory=("小刀",), occupied=(("front", 1, 1, 0), ("bench", 1, 1, 0)),
+                refresh_cost=0, free_refreshes=1, shop_version="本地交易版本")
+    advisor = Advisor([], [], [], [])
+    run = runtime(game, advisor, journal)
+    run.remember(memo="保留目标")
+    run.step()
+    game.state = replace(game.state, inventory=(), shop=(), gold=0, free_refreshes=0)
+    run.step()
+    run.invalidate()
+    run.step()
+    runtime(game, advisor, journal).step()
+    first, delta, takeover, restart = [json.loads(m["prompt"].splitlines()[-1]) for m in advisor.requests]
+    assert first["refresh_cost"] == 0 and first["context"] == {"memo": "保留目标"}
+    assert not {"shop_version", "choices", "combat", "occupied", "bench_marks"} & first.keys()
+    assert delta == dict(delta=True, allowed=list(game.state.allowed), shop=[], gold=0,
+                         free_refreshes=0, inventory=None)
+    assert "delta" not in takeover and takeover == restart and restart["context"]["memo"] == "保留目标"
+    assert not any(m["rotate_session"] for m in advisor.requests)
+    assert len(set(m["session_epoch"] for m in advisor.requests)) == 3
+    assert journal.load_context("match")["summary"]["gold"] == 0
+
+
+def test_delta_only_sends_latest_receipts_and_changed_quotes(journal):
+    game, advisor = Game(), Advisor([{"b": 1}], [{"xp": 4}], [])
+    run = runtime(game, advisor, journal)
+    for _ in range(3):
+        run.step()
+    _, purchase, upgrade = [json.loads(m["prompt"].splitlines()[-1]) for m in advisor.requests]
+    assert [card["column"] for card in purchase["shop"]] == [3]
+    assert [row[1] for row in purchase["receipts"]] == [{"b": 1}]
+    assert "shop" not in upgrade and [row[1] for row in upgrade["receipts"]] == [{"xp": 4}]
 
 
 def test_budget_and_dependency_stop(journal):
@@ -337,6 +401,10 @@ def test_image_failure_text_only_and_telemetry(journal):
     game.state = replace(game.state, gold=8)
     run.step(reason="unknown_popup")
     assert advisor.requests[2]["image_b64"] is None
+    assert not any(m["rotate_session"] for m in advisor.requests)
+    requests = [e for e in map(json.loads, events) if e["event"] == "request"]
+    assert [e["input_chars"] for e in requests] == [len(m["prompt"]) for m in advisor.requests]
+    assert all(e["stage"] == game.state.stage for e in requests)
     assert not any("private" in e or "prompt" in e for e in events)
 
 
@@ -472,10 +540,11 @@ def test_backend_can_supply_a_single_action_without_owning_orchestration(journal
     assert game.inputs == [op]
 
 
-def test_first_prep_compacts_large_roster_and_rotates_with_memo(journal, monkeypatch):
+def test_large_roster_and_legacy_rotation_settings(journal, monkeypatch):
     from tasks.weekly.currency_advisor.entry import _session_settings
 
     monkeypatch.setenv("M7A_ADVISOR_SESSION_ROUNDS", "2")
+    monkeypatch.setenv("M7A_ADVISOR_ROTATE_ON_PLANE", "1")
     monkeypatch.setenv("M7A_ADVISOR_MEMO", "保留备忘")
     game = Game(page="CHOICE", choices=("甲",))
     advisor = Advisor([], [], [])
@@ -495,11 +564,12 @@ def test_first_prep_compacts_large_roster_and_rotates_with_memo(journal, monkeyp
     game.state = replace(game.state, gold=7)
     run.step()
     last = advisor.requests[-1]
-    assert last["rotate_session"] and "保留备忘" in last["prompt"]
-    assert json.loads(last["prompt"].split("\n")[-1])["context"]["results"] == list("负胜胜")
+    assert not any(m["rotate_session"] for m in advisor.requests)
+    assert data["context"]["results"] == list("负胜胜") and "保留备忘" in prompt
+    assert json.loads(last["prompt"].splitlines()[-1]) == {
+        "delta": True, "allowed": list(game.state.allowed), "gold": 7}
     monkeypatch.setenv("M7A_ADVISOR_SESSION_ROUNDS", "0")
-    with pytest.raises(AdvisorError):
-        _session_settings()
+    assert set(_session_settings()) == {"objectives", "memo"}
 
 
 def test_high_cost_alerts_survive_restart_and_exclude_purchases(journal):
@@ -569,12 +639,13 @@ def test_target_occupied_during_advice_is_recorded_before_abort(journal):
     assert not game.inputs and not journal.pending()
 
 
-@pytest.mark.parametrize("by_plane", [True, False])
-def test_r3_opening_choice_and_real_planes_use_same_chat(journal, by_plane):
+def test_opening_choice_and_real_planes_use_same_chat(journal, monkeypatch):
+    from tasks.weekly.currency_advisor.entry import _session_settings
     from tasks.weekly.currency_advisor.session import Lease
 
+    monkeypatch.setenv("M7A_ADVISOR_ROTATE_ON_PLANE", "1")
     advisor = Advisor(*[[] for _ in range(6)])
-    run = runtime(Game(), advisor, journal, rotate_on_plane=by_plane)
+    run = runtime(Game(), advisor, journal, **_session_settings())
     lease = Lease.acquire(run.control, 10)
     for scene, stage in (("opening_goal", None), ("choice_pick", "choice/CHOICE/投资环境"),
                          ("prep_plan", "1-1"), ("choice_pick", "choice/CHOICE/投资策略"),
@@ -582,7 +653,7 @@ def test_r3_opening_choice_and_real_planes_use_same_chat(journal, by_plane):
         if len(advisor.requests) == 5:
             run.refresh()
         run.session.decide(board(stage=stage, allowed=()), lease, scene=scene)
-    assert [m["rotate_session"] for m in advisor.requests] == [True, False, False, False, by_plane, False]
+    assert not any(m["rotate_session"] for m in advisor.requests)
     assert all("delta" not in json.loads(m["prompt"].splitlines()[-1]) for m in advisor.requests)
     assert len({m["session_epoch"] for m in advisor.requests}) == 1
 

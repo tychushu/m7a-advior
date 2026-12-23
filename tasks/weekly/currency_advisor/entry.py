@@ -15,17 +15,11 @@ from .transport import SocketAdvisor
 
 
 def _session_settings(saved=None):
-    rounds = os.getenv("M7A_ADVISOR_SESSION_ROUNDS", "128")
-    if not rounds.isdecimal() or len(rounds) > 3 or not 1 <= int(rounds) <= 999:
-        raise AdvisorError("请将 M7A_ADVISOR_SESSION_ROUNDS 设为 1 到 999 的整数")
     memo = os.getenv("M7A_ADVISOR_MEMO", "").strip()
     if len(memo) > 240:
         raise AdvisorError("顾问备忘最多 240 个字符")
-    rotation = os.getenv("M7A_ADVISOR_ROTATE_ON_PLANE", "0")
-    if rotation not in ("0", "1"):
-        raise AdvisorError("M7A_ADVISOR_ROTATE_ON_PLANE 只接受 0 或 1")
     goals = (saved or {}).get("objectives") or objectives.load(os.getenv("M7A_ADVISOR_GOALS", "").strip())
-    return dict(limit=int(rounds), memo=memo, rotate_on_plane=rotation == "1", objectives=goals)
+    return dict(memo=memo, objectives=goals)
 
 
 def run(control, log, limit=None, *, owner=None, takeover=True, weekly=False, loop=False):

@@ -523,11 +523,30 @@ def test_repeated_loop_on_same_series_does_not_reuse_previous_context(db):
     assert [q.context for q in game.requests if q.scene == "opening_goal"] == [{}, {}]
 
 
-def test_r3_one_conversation_from_opening_through_two_planes(db):
+def test_notebook_must_be_ready_before_takeover_prepares_board(db):
+    game = Game()
+    game.view = BOARD
+    game.prepare_board = Mock()
+    advisor = Mock()
+    advisor.exchange.return_value = dict(ok=True, ready=False, pending=False)
+
+    def factory(match):
+        return Runtime(game, advisor, game.control, db, match)
+
+    flow = MatchFlow(game, db, factory, Lease.acquire(game.control, 20), series="original",
+                     mode="normal", kind="resume")
+    with pytest.raises(AdvisorError, match="顾问尚未就绪"):
+        flow.run()
+    game.prepare_board.assert_not_called()
+    assert "goal" not in db.load_context("original")
+
+
+def test_notebook_starts_with_first_real_choice_and_stays_across_planes(db):
+    import json
     from tests.test_tasks.test_advisor_runtime import Advisor
 
     game = Game()
-    advisor = Advisor([], [{"pick": 2}], [], [{"fight": True}], [], [{"fight": True}])
+    advisor = Advisor([{"pick": 2}], [], [{"fight": True}], [], [{"fight": True}])
 
     def factory(match):
         return Runtime(game, advisor, game.control, db, match, wait=Wait(0, 0, 3))
@@ -535,7 +554,10 @@ def test_r3_one_conversation_from_opening_through_two_planes(db):
     flow = MatchFlow(game, db, factory, Lease.acquire(game.control, 20), series="original",
                      mode="normal", kind="single")
     assert flow.run()
-    assert [m["scene"] for m in advisor.requests] == ["opening_goal", "choice_pick", "shop_decision",
-                                                       "prep_plan", "shop_decision", "prep_plan"]
-    assert [m["rotate_session"] for m in advisor.requests] == [True] + [False] * 5
+    assert [m["scene"] for m in advisor.requests] == ["choice_pick", "shop_decision", "prep_plan",
+                                                      "shop_decision", "prep_plan"]
+    first = json.loads(advisor.requests[0]["prompt"].splitlines()[-1])
+    assert first["context"]["goal"] == {"mode": "normal", "kind": "single"}
+    assert first["choices"] == ["甲", "乙"]
+    assert not any(m["rotate_session"] for m in advisor.requests)
     assert len({m["session_epoch"] for m in advisor.requests}) == 1

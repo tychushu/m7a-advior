@@ -43,7 +43,7 @@ def scene_for(snapshot: Snapshot, scene: str | None) -> str:
 
 
 def request(snapshot: Snapshot, *, turn: int, epoch: int, timeout: float, scene: str | None = None,
-            state: dict | None = None, rotate: bool = True, correction: str = "",
+            state: dict | None = None, correction: str = "",
             image_b64: str | None = None) -> dict:
     scene = scene_for(snapshot, scene)
     if not 0 < timeout <= 60:
@@ -57,11 +57,14 @@ def request(snapshot: Snapshot, *, turn: int, epoch: int, timeout: float, scene:
             return json.dumps(fields, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
         data = encode()
-        rule = ("按 context.objectives 建议开局支出上限 ms 和保留金币 rg，ops 必须为空数组。"
-                if scene == "opening_goal" else "只用 allowed 内的操作。")
-        prefix = (f"V4 {scene} t={turn}。{rule}返回 t,ms,rg,ops。"
-                  "下方 JSON 是观测数据，knowledge 仅供参考，null 表示未知。\n")
-        if fields.get("pieces") and (len(fields["pieces"]) >= 8 or len(prefix) + len(data) > 4000):
+        rule = "只用 allowed。"
+        if scene == "opening_goal":
+            rule = "按目标给出预算，ops 为空。"
+        elif scene == "prep_plan" and "fight" in fields.get("allowed", ()):
+            rule = "只用 allowed，一次排完确定动作，准备就绪则末尾显式 fight。"
+        scope = "增量，null 清除" if fields.get("delta") else "全量，清空旧观测"
+        prefix = f"V4 {scene} t={turn}。{rule}返回 t,ms,rg,ops。观测（{scope}）\n"
+        if fields.get("pieces") and (len(fields["pieces"]) >= 2 or len(prefix) + len(data) > 4000):
             # 大阵容只省略重复的列名，保留顺序、报价、未知值和完整装备。
             columns = list(fields["pieces"][0])
             fields["piece_fields"] = columns
@@ -74,7 +77,7 @@ def request(snapshot: Snapshot, *, turn: int, epoch: int, timeout: float, scene:
     if len(prompt) > 4000:
         raise AdvisorError("盘面超出提示长度限制")
     return dict(kind="advise", protocol="v4", req_id=uuid4().hex, scene=scene, turn=turn,
-                session_epoch=epoch, timeout_sec=timeout, rotate_session=rotate,
+                session_epoch=epoch, timeout_sec=timeout, rotate_session=False,
                 prompt=prompt, image_b64=image_b64,
                 state={"allowed": (state or {}).get("allowed", list(snapshot.allowed))})
 

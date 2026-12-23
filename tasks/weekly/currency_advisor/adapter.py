@@ -120,7 +120,11 @@ def _visible(frame, roster=None):
     state = (roster or edge_board.Roster()).enrich(frame, state)
     if edge_choices.hero_button(frame):
         return edge_choices.hero_candidates(frame, state)
-    if edge_choices.can_fight(frame) and any(p.slot.startswith("F") for p in state.pieces):
+    # 允许把首次部署与出战列入同一计划。预检和实际出战前仍须分别确认前台有人。
+    can_deploy = ("mv" in state.allowed and state.capacity and state.capacity[0] < state.capacity[1]
+                  and any(slot.startswith("F") for slot in state.empty)
+                  and any(p.slot.startswith("B") and "F" in p.roles for p in state.pieces))
+    if edge_choices.can_fight(frame) and (any(p.slot.startswith("F") for p in state.pieces) or can_deploy):
         state = replace(state, allowed=(*state.allowed, "fight"))
     if edge_choices.can_skip(frame):
         state = replace(state, allowed=(*state.allowed, "skip"))

@@ -8,6 +8,7 @@ from uuid import uuid4
 from . import AdvisorError, UnstableFrame, ViewChanged
 from .controller import Runtime
 from .ports import Journal
+from .provider import LocalAdvisor
 from .session import Lease
 from .checkpoints import Progress, parse_run
 from .snapshot import Snapshot
@@ -268,6 +269,10 @@ class MatchFlow:
     def _opening(self, runtime, view):
         session = runtime.session
         session.health(self.lease)
+        # 外部顾问在第一次实际决策时一并给出预算。保留进程内策略的开局回调。
+        if not isinstance(session.advisor, LocalAdvisor):
+            runtime.remember(goal={"mode": self.state.mode, "kind": self.state.kind})
+            return
         scene = Snapshot(view.stage or self.state.stage or None, None, None, None, None, None, None, None, None,
                          traits=(self.state.mode, self.state.kind), page=view.page, allowed=())
         _, goal = session.decide(scene, self.lease, scene="opening_goal")
