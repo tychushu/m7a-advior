@@ -1,0 +1,27 @@
+"""货币战争 V4。包入口不初始化游戏、配置、连接或数据库。"""
+
+
+class AdvisorError(RuntimeError):
+    """只携带可展示的本地原因，不拼接远端原文。"""
+
+
+class InvalidPlan(AdvisorError):
+    """仅这类错误允许一次字段纠错。"""
+
+    def __init__(self, field: str, reason: str, operation=None):
+        self.operation = operation
+        self.field = field
+        self.reason = reason
+        super().__init__(f"{field} {reason}")
+
+
+class StalePlan(AdvisorError):
+    """观察值或控制权已变化，不能重发。"""
+
+
+class ViewChanged(StalePlan):
+    """新画面已使本轮计划失效，尚未派发本轮业务动作。"""
+
+
+class UnstableFrame(AdvisorError):
+    """操作后短暂转场，允许在同一回执窗口内重新取帧。"""

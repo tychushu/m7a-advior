@@ -1,0 +1,69 @@
+from types import SimpleNamespace as NS
+
+import numpy as np
+
+from tasks.weekly.currency_advisor import edge_items
+from tasks.weekly.currency_advisor.protocol import Op
+
+
+def test_shifted_column_requires_recognizable_added_cells():
+    class Frame:
+        def _inventory_cell(self, x, y):
+            return x == 1844 and y in (256, 333)
+
+        def _equipment_icon(self, x, y):
+            return "轮滑鞋" if y == 256 else None
+
+    frame = Frame()
+    assert edge_items._shifted_column(frame, 1844, ()) == ()
+    frame._equipment_icon = lambda x, y: "轮滑鞋"
+    assert len(edge_items._shifted_column(frame, 1844, ())) == 2
+
+
+def test_low_contrast_icon_requires_consistent_votes(monkeypatch):
+    class Frame:
+        a820 = True
+
+        def _equipment_icon(self, x, y):
+            return None
+
+        def crop(self, bounds):
+            data = np.zeros((48, 48, 3), dtype=np.uint8)
+            data[:, ::2] = 20
+            return data
+
+    from tasks.weekly import currency_wars_ui
+    monkeypatch.setattr(currency_wars_ui, "equipment_name", lambda *a, **kw: "轮滑鞋")
+    assert edge_items._icon(Frame(), 100, 100) == "轮滑鞋"
+    results = iter(("轮滑鞋", "折叠小刀", None, None, None))
+    monkeypatch.setattr(currency_wars_ui, "equipment_name", lambda *a, **kw: next(results))
+    assert edge_items._icon(Frame(), 100, 100) is None
+
+
+def test_projector_must_match_actual_kind_and_receipt():
+    before = dict(stage="1-1", page="BOARD", inventory=["投影仪"],
+                  tools=[["投影仪", 2]], tool_details=[["投影仪", "员工投影仪"]],
+                  pieces=[dict(slot="F1", name="角色", stars=1, gear=0)], empty=["B1"])
+    piece = NS(slot="F1", name="角色", stars=2, gear=0)
+    after = NS(stage="1-1", page="BOARD", inventory=("投影仪",), tools=(("投影仪", 1),),
+               tool_details=(("投影仪", "实习生投影仪"),), pieces=(piece,))
+    op = Op("use", ("投影仪", "F1"))
+    assert edge_items.receipt(op, before, after) == "unknown"
+    after.tool_details = (("投影仪", "员工投影仪"),)
+    assert edge_items.receipt(op, before, after) == "verified"
+    assert not edge_items._same_tool(("实习生投影仪", (1, 2), 2), "投影仪",
+                                     NS(tools=before["tools"], tool_details=before["tool_details"]))
+
+
+def test_blank_background_is_not_unknown_equipment():
+    frame = NS(a820=True, _inventory_column=lambda x: [(x, 248), (x, 325)],
+               _equipment_icon=lambda x, y: None)
+
+    def crop(area):
+        image = np.zeros((44, 44, 3), dtype=np.uint8)
+        if area[1] > 270:
+            image[:, ::2] = 12
+        return image
+
+    frame.crop = crop
+    assert edge_items.inventory(frame) == (((1844, 325), None),)

@@ -1,0 +1,12 @@
+[
+  [true,  {"t":7,"ms":4,"rg":5,"ops":[]}],
+  [true,  {"t":7,"ms":5,"rg":4,"ops":[{"b":3},{"b":1}]}],
+  [false, {"t":6,"ms":5,"rg":4,"ops":[]}],
+  [false, {"t":7,"ms":-1,"rg":4,"ops":[]}],
+  [false, {"t":7,"ms":4,"rg":true,"ops":[]}],
+  [false, {"t":7,"ms":4,"rg":5,"ops":[{"b":0}]}],
+  [false, {"t":7,"ms":4,"rg":5,"ops":[{"b":"3"}]}],
+  [false, {"t":7,"ms":5,"rg":4,"ops":[{"b":1},{"b":1}]}],
+  [false, {"t":7,"ms":4,"rg":5,"ops":[{"s":1}]}],
+  [false, {"t":7,"ms":4,"rg":5,"ops":[],"extra":true}]
+]

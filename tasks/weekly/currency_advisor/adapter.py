@@ -1,0 +1,415 @@
+"""M7A Edge 适配。抓帧不依赖输入，写能力通过 edge_backend 显式创建。"""
+
+from dataclasses import replace
+import re
+from time import sleep
+
+import numpy as np
+
+from .. import currency_wars_ui as ui
+from .edge_perception import Frame
+from .planner import mergeable
+from .preparation import PreparationViews, switch_panel
+from . import AdvisorError, UnstableFrame, ViewChanged, edge_board, edge_choices, edge_events, edge_items, investment
+from .backend import Binding, BoundBackend, economic_receipt
+from .executor import NotSent
+from .perception import repair_experience, verify_hp
+from .snapshot import Snapshot
+
+
+def capture() -> Frame:
+    from module.game import cloud_game
+    from module.ocr import ocr
+
+    # 常规 take_screenshot 会在付费时长耗尽时关闭游戏。只借用底层浏览器截图能力。
+    raw = cloud_game._take_browser_screenshot()
+    if not raw:
+        raise UnstableFrame("未读取到当前 Edge 云游戏画面")
+    image = cloud_game._decode_screenshot(raw).convert("RGB")
+    frame = Frame.from_ocr(image, ocr.recognize_multi_lines(np.asarray(image)) or ())
+    # 开启 S2 额外装备模板和特殊选项的识别，策略仍由顾问提供。
+    frame.a820 = True
+    return frame
+
+
+def readonly_capture():
+    """特殊选项沿用执行端的可见名称和排序，不构造设备，也不展开详情。"""
+    frame = capture()
+    if (frame.page == ui.Page.CHOICE and frame.choice not in ("投资环境", *ui.INVESTMENT_CHOICES)
+            or frame.page in (ui.Page.TEA, ui.Page.CONFIRM_FIGHT)
+            or frame.page in edge_events.PAGES):
+        state = edge_choices.read_choice(frame)
+        if not state or not state.allowed:
+            raise UnstableFrame("当前没有可核实的选项")
+        return state
+    return frame
+
+
+def read_visible(frame, roster=None):
+    state = _visible(frame, roster)
+    labels = investment.result_labels(frame)
+    return replace(state, investment_results=labels) if labels else state
+
+
+def _visible(frame, roster=None):
+    """仅从当前可见控件生成可执行能力，不为隐藏或无法复核的控件生成坐标。"""
+
+    if frame.image.size != (1920, 1080):
+        raise AdvisorError("可写模式需要 1920×1080 的 Edge 游戏画面")
+    if frame.page == ui.Page.BENCH_FULL:
+        if frame.shop_open:
+            return Snapshot(frame.stage, None, None, None, None, None, None, None, None,
+                            page="BENCH_FULL", allowed=())
+        if frame.preparation_banner or not frame.stage or frame.gold is None or not frame.capacity:
+            raise UnstableFrame("请等待备战席溢出页面稳定并收起商店")
+        xp = frame.experience_cost
+        can_buy = (xp and frame.level and frame.level < 10 and frame.experience
+                   and frame.find("购买经验", area=ui.BOARD_XP))
+        state = Snapshot(frame.stage, frame.gold, frame.squad_health, frame.level, frame.experience,
+                         frame.capacity, None, None, None, page="BENCH_FULL",
+                         allowed=("xp",) if can_buy else (), xp_cost=xp)
+        return (roster or edge_board.Roster()).enrich(frame, state)
+    choice = edge_choices.read_choice(frame)
+    if choice is not None:
+        if frame.page == ui.Page.HALO:
+            target = roster.halo_target(frame) if roster else ""
+            allowed = tuple(a for a in choice.allowed if a != "pick" or target)
+            choice = replace(choice, halo_target=target, allowed=allowed,
+                             stage=frame.stage or (roster.stage if roster else None) or choice.stage,
+                             pieces=tuple(u for u, _ in roster.entries.values() if u.slot == target) if roster else ())
+        return choice
+    state = Snapshot.from_frame(frame, allow_empty_shop=True)
+    hp = state.hp
+    if hp is None or hp < 10:
+        left, top, right, bottom = ui.BOARD_HP
+        hp = verify_hp(hp, frame.number((left - 35, top, right, bottom), 150, local=True))
+    state = replace(state, hp=hp, page=frame.page.name)
+    if state.shop is not None:
+        empty = tuple(f"B{s.index + 1}" for s in frame.bench_slots() if not s.occupied and not s.blocked
+                      and s.point not in getattr(frame, "locked_bench_slots", ()))
+        sold = tuple(i + 1 for i in range(5) if frame.shop_slot_empty(i))
+        known = {c.column for c in state.shop}
+        if known.intersection(sold) or len(known) + len(sold) != 5:
+            raise UnstableFrame("有商品列无法确认，已停止操作")
+        counts = {int(m[1]) for label in frame.texts(ui.SHOP_REFRESH)
+                  if (m := re.fullmatch(r"免费刷新[（(]?(\d{1,2})次?[)）]?", label.text))}
+        free = getattr(frame, "shop_free_refreshes", next(iter(counts)) if len(counts) == 1 else None)
+        if free is None and state.refresh_cost and state.refresh_cost > 0:
+            free = 0
+        pieces = ()
+        if roster and roster.entries and roster.stage == state.stage:
+            slots = frame.slots() or frame.bench_slots()
+            pieces = tuple(u for slot in slots if not slot.blocked
+                           and slot.point not in getattr(frame, "locked_bench_slots", ())
+                           and (u := roster.identify(frame, slot)))
+        # 只有明确显示次数时，才能核对免费刷新是否已经生效。
+        actions = []
+        if state.shop and (empty or any(mergeable(pieces, c) for c in state.shop)):
+            actions.append("b")
+        if state.refresh_cost or (state.refresh_cost == 0 and free):
+            actions.append("rf")
+        version = "|".join(f"{c.column}/{c.name}/{c.stars}/{c.cost}" for c in state.shop)
+        return replace(state, empty=empty, pieces=pieces, sold_out=sold, allowed=tuple(actions),
+                       shop_version=version or "empty", free_refreshes=free)
+    exp = state.exp or repair_experience(frame.read_local(ui.BOARD_EXP, recognition_only=True) or "")
+    actions = ("xp",) if state.level and state.level < 10 and exp and frame.experience_cost else ()
+    state = replace(state, exp=exp, traits=getattr(frame, "board_traits", ()),
+                    xp_cost=frame.experience_cost, allowed=actions)
+    state = (roster or edge_board.Roster()).enrich(frame, state)
+    if edge_choices.hero_button(frame):
+        return edge_choices.hero_candidates(frame, state)
+    if edge_choices.can_fight(frame) and any(p.slot.startswith("F") for p in state.pieces):
+        state = replace(state, allowed=(*state.allowed, "fight"))
+    if edge_choices.can_skip(frame):
+        state = replace(state, allowed=(*state.allowed, "skip"))
+    return edge_items.enrich(frame, state)
+
+
+class EdgeReader:
+    """多帧核验。以实际图像摘要去重，不向顾问或账本暴露帧。"""
+
+    def __init__(self, capture_frame=None, decode=None):
+        self.capture = capture_frame or capture
+        self.decode = decode or read_visible
+
+    def __call__(self):
+        from hashlib import blake2s
+
+        from .perception import vote_numeric
+
+        samples = []
+        for _ in range(3):
+            frame = self.capture()
+            state = self.decode(frame)
+            signature = blake2s(frame.image.tobytes(), digest_size=12).digest()
+            samples.append((signature, state))
+        numeric = ("gold", "hp", "level", "refresh_cost")
+        latest = samples[-1][1]
+        votes = {key: vote_numeric((sig, getattr(state, key)) for sig, state in samples) for key in numeric}
+        if any(replace(state, **votes) != replace(latest, **votes) for _, state in samples):
+            raise UnstableFrame("盘面正在变化，请等待界面稳定")
+        if any(votes[k] != getattr(latest, k) for k in numeric):
+            raise UnstableFrame("最新帧与多帧读数不符")
+        return latest
+
+
+class EdgeInput:
+    """只接受本地解析出的 1080p 逻辑坐标。动作绑定可复用点击、拖动和输入守卫。"""
+
+    def __init__(self, device, timing=None, *, viewport=None, click_seconds=(0.08, 0.10, 0.08)):
+        from .edge_input import DragTiming
+
+        self.device = device
+        self.viewport = viewport
+        self.click_seconds = click_seconds
+        self.timing = timing or DragTiming(0.05, 0.10, 0.08, 0.45, 0.10, 0.10)
+
+    def park(self, check):
+        from .edge_input import input_guard
+
+        with input_guard(check):
+            check()
+            if self.viewport:
+                self.viewport()
+                check()
+            if self.device.mouse_move(12, 12) is False:
+                raise AdvisorError("指针未能移出卡牌区域")
+
+    def drag(self, src, dst, check):
+        from .edge_input import drag_timing
+        from .edge_input import input_guard
+
+        self.park(check)
+        with drag_timing(self.timing), input_guard(check):
+            check()
+            try:
+                if self.device.mouse_drag(*src, *dst) is False:
+                    raise AdvisorError("拖动未确认")
+            finally:
+                check()
+                self.device.mouse_move(12, 12)
+
+    def click(self, point, check, *, hold=0):
+        from .edge_input import input_guard
+
+        if not (0 <= point[0] < 1920 and 0 <= point[1] < 1080):
+            raise AdvisorError("点击坐标超出游戏画面")
+        dwell, press, settle = self.click_seconds
+        self.park(check)
+        with input_guard(check):
+            check()
+            if self.device.mouse_move(*point) is False:
+                raise AdvisorError("指针未能移动到点击目标")
+            sleep(dwell)
+            check()
+            if not self.device.mouse_down(*point):
+                raise AdvisorError("点击按下未确认")
+            try:
+                sleep(max(hold, press))
+            finally:
+                # 控制权变化时也必须释放已经按下的按键。
+                released = self.device.mouse_up()
+            check()
+            if not released:
+                raise AdvisorError("点击释放未确认")
+            sleep(settle)
+            self.park(check)
+
+
+class Interaction:
+    """一次有时限的界面操作。只接受本地 Frame 解析出来的位置。"""
+
+    def __init__(self, device, observe, roster, check):
+        self.device, self.observe, self.roster, self.check = device, observe, roster, check
+        self.sent = False
+
+    def frame(self):
+        self.check()
+        current = self.observe()
+        self.check()
+        if current.image.size != (1920, 1080):
+            raise UnstableFrame("Edge 画面尺寸已变化")
+        return current
+
+    def wait(self, predicate, *, message="未确认预期页面，请检查当前游戏画面"):
+        for _ in range(24):
+            sleep(0.12)
+            current = self.frame()
+            if predicate(current):
+                return current
+        raise AdvisorError(message)
+
+    def inspect(self, point):
+        """仅打开或关闭查看面板，不代表出售等业务输入已发出。"""
+        self.check()
+        self.device.click(point, self.check)
+
+    def click(self, point):
+        self.check()
+        self.sent = True
+        self.device.click(point, self.check)
+
+    def drag(self, start, end):
+        self.check()
+        self.sent = True
+        self.device.drag(start, end, self.check)
+
+    def slot(self, frame, key):
+        slot = edge_board.available(frame).get(key)
+        if not slot:
+            raise AdvisorError("目标卡位不可用")
+        return slot
+
+    def ensure_target(self, frame, key, before):
+        self.check()
+        target = self.slot(frame, key)
+        prior = next((u for u in before.pieces if u.slot == key), None)
+        if (not prior or frame.stage != before.stage or frame.capacity != before.capacity
+                or self.roster.identify(frame, target) != prior):
+            raise AdvisorError("操作前目标身份或装备已变化")
+        return target
+
+
+def _economic(op, before, frame, io):
+
+    if op.code == "b":
+        point = next((o.point for o in frame.offers if o.column + 1 == op.arg), None)
+    elif op.code == "rf":
+        button = getattr(frame, "refresh_button", None) or frame.find(*ui.SHOP_REFRESH_LABELS, area=ui.SHOP_REFRESH)
+        point = ui.point(button)
+    else:
+        point = ui.point(frame.find("购买经验", area=ui.BOARD_XP))
+    if not point:
+        raise NotSent("未确认目标控件")
+    io.click(point)
+
+
+class EdgeBackend(BoundBackend):
+    def __init__(self, device, capture_frame, *, battle_transition=None, combined=False, expected_view=None):
+        self.expected_view = expected_view
+        self.battle_transition = battle_transition
+        self.device = device
+        self.roster = edge_board.Roster()
+        self.reader = EdgeReader(capture_frame, lambda frame: read_visible(frame, self.roster))
+        bindings = {}
+        for codes, send, receipt in (
+            (("b", "xp", "rf"), _economic, economic_receipt),
+            (("s", "mv"), edge_board.send, edge_board.receipt),
+            (("eq", "craft", "use"), edge_items.send, edge_items.receipt),
+            (("pick", "reroll", "fight", "skip"), edge_choices.send, edge_choices.receipt),
+        ):
+            bindings.update(dict.fromkeys(codes, Binding(self._guarded(send), receipt)))
+        super().__init__(self.reader, bindings)
+        self.views = PreparationViews(self.read) if combined else None
+
+    def planning_view(self, current):
+        return self.views.combine(current) if self.views else current
+
+    def focus(self, op, current, check):
+        if not self.views:
+            return current
+        io = Interaction(self.device, self.reader.capture, self.roster, check)
+        return self.views.focus(io, op, current)
+
+    def prepare(self, check):
+        io = Interaction(self.device, self.reader.capture, self.roster, check)
+        if isinstance(self.device, EdgeInput):
+            self.device.park(check)
+            sleep(0.3)
+        initial = io.frame()
+        if self.expected_view and (initial.page.name, initial.stage) != self.expected_view:
+            raise ViewChanged("单步准备前页面或节点已变化")
+        if self.views:
+            self.views.catalog = None
+            if initial.page == ui.Page.SHOP:
+                self.views.scan(io)
+                return
+        if initial.page == ui.Page.HALO:
+            button = initial.find("返回备战界面", area=ui.TEA_RETURN)
+            if button:
+                io.click(button.point)
+                preview = io.wait(lambda f: f.page == ui.Page.BOARD and f.halo_preview() and not f.preparation_banner)
+                self.roster.scan(io, preview, front_only=True)
+                if initial.halo_target_present():
+                    fresh = io.frame()
+                    if fresh.page != ui.Page.BOARD or fresh.stage != preview.stage or not fresh.halo_preview():
+                        raise UnstableFrame("主角预览棋盘已变化")
+                    button = edge_choices.hero_button(fresh)
+                    if not button:
+                        raise UnstableFrame("未确认返回主角选择的按钮")
+                    io.click(button.point)
+                    io.wait(lambda f: f.page == ui.Page.HALO)
+                return
+        self.roster.scan(io, initial)
+
+    def advance(self, before, after, check):
+        """只有多计划驱动在同一节点内才会调用。下一阶段需重新取得顾问授权。"""
+        if before.stage != after.stage:
+            return False
+        if before.choice_kind == "主角人选" and after.halo_target:
+            return True
+        if before.choices and before.choice_kind == after.choice_kind:
+            return before.choices != after.choices or before.choice_counts != after.choice_counts
+        if before.page != "SHOP" or after.page != "SHOP" or before.shop == after.shop:
+            return False
+        io = Interaction(self.device, self.reader.capture, self.roster, check)
+        frame = io.frame()
+        if self.reader.decode(frame) != after:
+            raise UnstableFrame("收起商店前商品已变化")
+        switch_panel(io.frame, lambda _, point: io.inspect(point), after, shop=False,
+                     validate=lambda fresh: self.reader.decode(fresh) == after)
+        return True
+
+    def restore(self, facts):
+        self.roster.restore(facts)
+
+    def _guarded(self, send):
+        def dispatch(op, before, check):
+            io = Interaction(self.device, self.reader.capture, self.roster, check)
+            io.battle_transition = self.battle_transition
+            try:
+                if isinstance(self.device, EdgeInput):
+                    self.device.park(check)
+                frame = io.frame()
+                if self.reader.decode(frame) != before:
+                    raise NotSent("派发前画面已变化")
+                return send(op, before, frame, io)
+            except NotSent as exc:
+                if io.sent:
+                    raise AdvisorError("操作已开始，需核对当前页面") from exc
+                raise
+            except (UnstableFrame, ViewChanged) as exc:
+                if not io.sent:
+                    raise NotSent("派发前画面不稳定") from exc
+                raise
+        return dispatch
+
+
+def edge_input():
+    from .edge_input import CdpInput, DragTiming
+    from module.game import cloud_game
+    from module.logger import log
+    import os
+
+    timing = os.environ.get("M7A_ADVISOR_DRAG_SECONDS")
+    if timing:
+        try:
+            seconds = [float(value) for value in timing.split(",")]
+        except ValueError:
+            raise AdvisorError("拖拽时序只接受用逗号分隔的数值") from None
+        if len(seconds) != 6 or any(not 0 <= value <= 5 for value in seconds):
+            raise AdvisorError("拖拽时序需要六个 0 到 5 秒的数值")
+        timing = DragTiming(*seconds)
+    try:
+        click = tuple(float(s) for s in os.getenv("M7A_ADVISOR_CLICK_SECONDS", "0.08,0.10,0.08").split(","))
+        if len(click) != 3 or any(not 0.02 <= value <= 1 for value in click):
+            raise ValueError
+    except ValueError:
+        raise AdvisorError("点击时序需要三个 0.02 到 1 秒的数值，分别为悬停、按住和释放后等待") from None
+    device = CdpInput(cloud_game, log)
+    return EdgeInput(device, timing, viewport=device.check_viewport, click_seconds=click)
+
+
+def edge_backend(capture_frame=None, *, battle_transition=None, expected_view=None):
+    return EdgeBackend(edge_input(), capture_frame or capture, battle_transition=battle_transition,
+                       combined=battle_transition is not None, expected_view=expected_view)

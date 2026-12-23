@@ -1,0 +1,224 @@
+"""不启动游戏、顾问服务或真实知识库，验证可替换的实机接口。"""
+
+from dataclasses import replace
+import json
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from tasks.weekly.currency_advisor import AdvisorError, UnstableFrame, adapter, entry
+from tasks.weekly.currency_advisor.edge_choices import read_choice, receipt, send
+from tasks.weekly.currency_advisor.edge_match import EdgeMatch
+from tasks.weekly.currency_advisor.knowledge import configured_source, retrieve
+from tasks.weekly.currency_advisor.probe import probe
+from tasks.weekly.currency_advisor.protocol import Op, request
+from tasks.weekly.currency_advisor.provider import LocalAdvisor
+from tasks.weekly.currency_advisor.session import Lease, Session
+from tasks.weekly.currency_advisor.snapshot import Card, Snapshot
+from tasks.weekly.currency_wars_ui import Label, Page
+from utils.pause import PauseController
+
+
+@pytest.fixture
+def source(tmp_path):
+    (tmp_path / "starrail_cw_notebook_kb.md").write_text(
+        "## **开拓者**\n角色资料\n## 乙\n效果（未解锁图鉴）\n## 无关条目\n不应发送", encoding="utf-8")
+    (tmp_path / "s2add.md").write_text(
+        "|名称|说明|\n|---|---|\n|丙|来自补充库|\n|冶金炉|消耗品|", encoding="utf-8")
+    return configured_source({"M7A_ADVISOR_KB_DIR": str(tmp_path)})
+
+
+def test_external_source_opt_in_and_conflicts(tmp_path):
+    assert configured_source({}) is None
+    with pytest.raises(ValueError, match="同时"):
+        configured_source({"M7A_ADVISOR_EVENTS_KB": "x"})
+    one, two = tmp_path / "one", tmp_path / "two"
+    one.write_text("## 甲\n一\n## 甲\n二", encoding="utf-8")
+    two.write_text("## 乙\n内容", encoding="utf-8")
+    env = {"M7A_ADVISOR_EVENTS_KB": str(one), "M7A_ADVISOR_ENCOUNTERS_KB": str(two)}
+    with pytest.raises(ValueError, match="重名"):
+        configured_source(env)
+    with pytest.raises(ValueError, match="同一文件"):
+        configured_source({**env, "M7A_ADVISOR_ENCOUNTERS_KB": str(one)})
+
+
+def test_remote_and_local_use_only_matching_excerpts(source):
+    state = Snapshot("1-2", 10, 32, 3, None, None, None, (Card(1, "键山雏", 1, 1),), None,
+                     page="CHOICE", choices=("乙（未解锁图鉴） + 丙", "乙 / 附加说明"), inventory=("重铸器",),
+                     allowed=("pick",))
+    excerpts, missing = retrieve(source, state)
+    assert not missing
+    assert excerpts == {"开拓者": "角色资料", "乙": "效果", "丙": "来自补充库", "冶金炉": "消耗品"}
+    assert retrieve(source, replace(state, choices=("丙·特权",)))[1]
+    choose = Mock(return_value=dict(t=1, ms=0, rg=0, ops=[]))
+    lease = Lease.acquire(PauseController(), 5)
+    Session(LocalAdvisor(choose), lambda: 1, 1, kb=source).decide(state, lease)
+    assert choose.call_args.args[0].knowledge == excerpts
+    client = Mock()
+    client.exchange.return_value = dict(ok=True, decision=choose.return_value)
+    Session(client, lambda: 1, 1, kb=source).decide(state, lease)
+    prompt = client.exchange.call_args.args[0]["prompt"]
+    assert json.loads(prompt.split("\n")[-1])["knowledge"] == excerpts
+    assert "未解锁图鉴" not in prompt and "无关条目" not in prompt
+
+
+def test_optional_knowledge_never_crowds_out_board():
+    state = Snapshot("1-2", 10, 32, 3, None, None, None, None, None)
+    data = dict(knowledge={"条目": "长文本" * 1000}, allowed=["b"], stage="1-2", summary="数据" * 1000)
+    msg = request(state, turn=1, epoch=1, timeout=10, state=data)
+    facts = json.loads(msg["prompt"].split("\n")[-1])
+    assert facts == dict(data, knowledge=None)
+    assert len(msg["prompt"]) <= 4000
+
+
+def frame(page, **fields):
+    return SimpleNamespace(page=page, stage="1-3", image=SimpleNamespace(size=(1920, 1080), tobytes=lambda: b""),
+                           **fields)
+
+
+def test_probe_retries_and_never_opens_input_or_advisor(monkeypatch, source):
+    choice = frame(Page.CHOICE, choice="4费聘用书", recruitment_cards=[Label("丙", (500, 399))],
+                   gold=10, squad_health=75)
+    capture = Mock(side_effect=[frame(Page.DISCONNECTED), choice, choice, choice])
+    monkeypatch.setenv("M7A_ADVISOR_MODE", "probe")
+    monkeypatch.setenv("M7A_ADVISOR_KB_DIR", str(source.sources[0].parent))
+    monkeypatch.setattr(adapter, "capture", capture)
+    for obj, name in ((entry, "SocketAdvisor"), (entry, "Ledger"), (adapter, "edge_backend")):
+        monkeypatch.setattr(obj, name, Mock(side_effect=AssertionError))
+    log = Mock()
+    assert entry.run(PauseController(), log)
+    assert capture.call_count == 4
+    summary = log.info.call_args.args[0]
+    assert "知识命中 1" in summary and "CHOICE" in summary and "丙" not in summary
+
+
+def test_probe_exhausts_bad_frames():
+    capture = Mock(return_value=frame(Page.CONFLICT))
+    with pytest.raises(UnstableFrame):
+        probe(capture, PauseController())
+    assert capture.call_count == 3
+
+
+@pytest.mark.parametrize("title", ["选择主角", "请选择主角", "3费聘用书", "选择主角光环", "主角光环", "遭遇节点"])
+def test_extra_choice_uses_visible_card(title):
+    one, two = Label("普通遭遇", (545, 375)), Label("乙", (920, 375))
+    initial = frame(Page.CHOICE, choice=title, recruitment_cards=(one, two), halo_title_label=lambda i: (one, two)[i],
+                    encounter_levels=(), gold=8, squad_health=90, choice_confirm=lambda: None,
+                    encounter_refresh_count=0, find=lambda *names, **kw: one if one.text in names else None)
+    state = read_choice(initial)
+    assert state.allowed == ("pick",)
+    successor = frame(Page.BATTLE)
+    io = Mock()
+    io.wait.side_effect = lambda predicate: successor if predicate(successor) else pytest.fail("未确认转场")
+    send(Op("pick", 1), state, initial, io)
+    io.click.assert_called_once_with(one.point)
+    assert receipt(Op("pick", 1), state.facts(), read_choice(successor)) == "verified"
+
+
+def test_halo_replace_is_never_accepted_as_pick():
+    prompt = frame(Page.HALO_REPLACE, find=lambda *names, **kw: Label("取消", (720, 680)) if "取消" in names else None)
+    after = read_choice(prompt)
+    assert receipt(Op("pick", 1), {"page": "HALO"}, after) == "no_effect"
+    driver = EdgeMatch(Lease.acquire(PauseController(), 5))
+    driver.frame = prompt
+
+    def click(f, button, done, message, **kw):
+        assert button(f) == (720, 680) and kw["attempts"] == 1
+        assert done(frame(Page.HALO)) and not done(frame(Page.BOARD))
+        return frame(Page.HALO)
+
+    driver._click_to = click
+    driver.advance_page("HALO_REPLACE")
+    assert driver._next.page == Page.HALO
+
+
+def test_confirm_fight_only_when_selected():
+    label = Label("确认", (1010, 680))
+    prompt = frame(Page.CONFIRM_FIGHT, find=lambda *names, **kw: label)
+    state = read_choice(prompt)
+    assert state.choices == ("确认出战",)
+    io = Mock()
+    send(Op("pick", 1), state, prompt, io)
+    io.click.assert_called_once_with(label.point)
+    assert receipt(Op("pick", 1), state.facts(), read_choice(frame(Page.BATTLE))) == "verified"
+
+
+def test_partial_event_only_for_new_marks_in_selected_pair():
+    cards = tuple((Label(name, (x, 350)), x) for name, x in (("甲", 500), ("乙", 900), ("丙", 1300)))
+
+    def selection(indices):
+        return read_choice(frame(Page.DANCE, gold=10, squad_health=80, dance_cards=cards,
+                                 employee_event_card_selected=lambda x: x in indices))
+    before = selection(set()).facts()
+    assert receipt(Op("pick", 2), before, selection({500})) == "partial"
+    assert receipt(Op("pick", 2), before, selection({900})) == "unknown"
+    assert receipt(Op("pick", 2), before, selection(set())) == "unknown"
+
+
+def test_action_capture_reconnect_is_bounded(monkeypatch):
+    from tasks.weekly import currency_wars as cw
+    monkeypatch.setattr(cw.time, "sleep", lambda _: None)
+    driver = EdgeMatch(Lease.acquire(PauseController(), 3))
+    capture = Mock(side_effect=[TimeoutError(), frame(Page.DISCONNECTED), frame(Page.BATTLE)])
+    monkeypatch.setattr(adapter, "capture", capture)
+    assert driver.capture_action().page == Page.BATTLE
+    capture.side_effect = None
+    capture.return_value = frame(Page.DISCONNECTED)
+    with pytest.raises(AdvisorError, match="复核"):
+        driver.capture_action()
+    assert capture.call_count == 6
+
+
+def test_event_bench_overflow_must_be_same_stage():
+    after = Snapshot("1-2", 10, 70, 3, None, None, None, None, None, page="BENCH_FULL", allowed=())
+    before = {"page": "RANGER", "stage": "1-2"}
+    assert receipt(Op("pick", 1), before, after) == "verified"
+    assert receipt(Op("pick", 1), before, replace(after, stage="1-3")) == "unknown"
+
+
+def test_ambiguous_complete_pair_is_not_authorized_for_repeat():
+    cards = tuple((Label(name, (x, 350)), x) for name, x in (("甲", 500), ("乙", 900)))
+    initial = frame(Page.DANCE, gold=10, squad_health=80, dance_cards=cards,
+                    employee_event_card_selected=lambda x: False)
+    before = read_choice(initial)
+    initial.employee_event_card_selected = lambda x: True
+    assert receipt(Op("pick", 1), before.facts(), read_choice(initial)) == "unknown"
+
+
+def test_readonly_special_choice_and_knowledge_share_same_decoding(source, monkeypatch):
+    choice = frame(Page.CHOICE, choice="3费聘用书", recruitment_cards=[Label("丙", (500, 399))],
+                   gold=10, squad_health=75)
+    monkeypatch.setenv("M7A_ADVISOR_MODE", "readonly")
+    monkeypatch.setenv("M7A_ADVISOR_KB_DIR", str(source.sources[0].parent))
+    monkeypatch.setattr(adapter, "capture", lambda: choice)
+    monkeypatch.setattr(adapter, "edge_backend", Mock(side_effect=AssertionError))
+
+    def decide(query):
+        assert query.knowledge == {"丙": "来自补充库"} and query.scene == "choice_pick"
+        return dict(t=query.turn, ms=0, rg=0, ops=[{"pick": 1}])
+
+    monkeypatch.setattr(entry, "SocketAdvisor", lambda _: LocalAdvisor(decide))
+    assert entry.run(PauseController(), Mock())
+
+
+def test_marked_card_recovery_releases_only_unfinished_selection(tmp_path):
+    from tasks.weekly.currency_advisor.controller import Runtime
+    from tasks.weekly.currency_advisor.executor import Wait
+    from tasks.weekly.currency_advisor.ledger import Ledger
+
+    cards = tuple((Label(name, (x, 350)), x) for name, x in (("甲", 500), ("乙", 900), ("丙", 1300)))
+    current = frame(Page.DANCE, gold=10, squad_health=80, dance_cards=cards,
+                    employee_event_card_selected=lambda x: False)
+    initial = read_choice(current)
+    current.employee_event_card_selected = lambda x: x == 500
+    with Ledger(tmp_path / "state", "profile") as journal:
+        tx = journal.plan("match", initial.stage, 1, {"pick": 2}, initial.facts())
+        journal.transition(tx, "attempted")
+        device = Mock()
+        game = adapter.EdgeBackend(device, lambda: current)
+        runtime = Runtime(game, LocalAdvisor(Mock(side_effect=AssertionError)), PauseController(),
+                          journal, "match", wait=Wait(0, 0, 3))
+        assert runtime.recover() == "partial"
+        assert journal.pending() is None and journal.history("match", initial.stage)[0].status == "partial"
+        assert not device.mock_calls

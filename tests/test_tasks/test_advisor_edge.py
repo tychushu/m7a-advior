@@ -1,0 +1,839 @@
+"""模拟 Edge 的画面与鼠标，使用真实适配器、计划编译、回执和持久化。"""
+
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from tasks.weekly import currency_wars_ui as ui
+from tasks.weekly.currency_advisor import AdvisorError, InvalidPlan
+from tasks.weekly.currency_advisor.adapter import EdgeBackend
+from tasks.weekly.currency_advisor.controller import Runtime
+from tasks.weekly.currency_advisor.executor import Wait
+from tasks.weekly.currency_advisor.ledger import Ledger
+from tasks.weekly.currency_advisor.provider import LocalAdvisor
+from utils.pause import PauseController
+
+CELLS = {"F1": (500, 500), "B1": (400, 850), "B2": (550, 850)}
+ITEMS = [(1844, 248), (1844, 325), (1844, 402), (1844, 479)]
+TOOL = (1690, 130)
+SELL = (1770, 903)
+ADVANCE = (1777, 960)
+CONFIRM = (1600, 540)
+PRODUCT = "火力风暴潮"
+PARTS = ["轮滑鞋", "折叠小刀"]
+
+
+class Screen:
+    stage = "1-2"
+    page = ui.Page.BOARD
+    image = SimpleNamespace(size=(1920, 1080), tobytes=lambda: b"image")
+    shop_open = preparation_banner = False
+    locked_bench_slots = frozenset()
+    squad_health = 65
+    gold = 10
+    level = 4
+    experience = (0, 10)
+    experience_cost = None
+    a820 = True
+    sell_price = 2
+    tool = None
+    selected = None
+    ignore_equip = False
+    crash = False
+    refuse = False
+    board_advance = ui.Label("出战", ADVANCE)
+
+    def __init__(self):
+        self.units = {"F1": "甲", "B1": "乙"}
+        self.worn = {"甲": [], "乙": []}
+        self.items = []
+        self.events = []
+        self.marks = {k: np.random.default_rng(i).integers(0, 255, (61, 60, 3), dtype=np.uint8)
+                      for i, k in enumerate(self.worn)}
+
+    @property
+    def capacity(self):
+        return (int("F1" in self.units), 1)
+
+    def slots(self):
+        return tuple(ui.Slot("front" if k.startswith("F") else "bench", int(k[1]) - 1, point, k in self.units)
+                     for k, point in CELLS.items())
+
+    def field_count_matches(self, slots):
+        return True
+
+    def crop(self, area):
+        x, y, right, bottom = area
+        return np.zeros((bottom - y, right - x, 3), dtype=np.uint8)
+
+    def slot_mark(self, point):
+        return self.marks[self.units[self.key(point)]]
+
+    def slot_portrait_matches(self, point, previous):
+        return np.array_equal(previous, self.slot_mark(point))
+
+    def card_equipment(self, slot):
+        return len(self.worn[self.units[self.key(slot.point)]])
+
+    def card_stars(self, slot, **kw):
+        return 1
+
+    def card_cost(self, slot):
+        return 1
+
+    def duplicate_deployment(self):
+        return False
+
+    def halo_preview(self):
+        return False
+
+    def find(self, *labels, area):
+        if "前台" in labels:
+            return ui.Label("前台", (1510, 271))
+        if "出售" in labels:
+            return ui.Label("出售", SELL)
+
+    def employee_deployment_locked(self):
+        return False
+
+    def employee_name(self, **kw):
+        return self.units[self.selected]
+
+    def equipped_names(self):
+        return self.worn[self.employee_name()]
+
+    def equipped_slots(self):
+        return (np.zeros((20, 20, 3)),) * 3
+
+    def _inventory_column(self, x):
+        return ITEMS[:len(self.items)] if x == 1844 else ()
+
+    def _equipment_icon(self, x, y):
+        return self.items[ITEMS.index((x, y))]
+
+    def _toolbar_tool(self, asset):
+        return TOOL if self.tool == asset else None
+
+    def reforge_tool(self):
+        return self._toolbar_tool("s2_furnace.png")
+
+    def _toolbar_charges(self, point):
+        return 1
+
+    @property
+    def inventory_craft_prompt(self):
+        return ((1480, 540), CONFIRM, ui.Equipment(PRODUCT, tuple(PARTS)))
+
+    @staticmethod
+    def key(point):
+        return next(k for k, p in CELLS.items() if p == point)
+
+    def click(self, point, check):
+        check()
+        self.events.append(point)
+        if point == SELL:
+            assert self.page == ui.Page.DETAIL
+            del self.units[self.selected]
+            self.gold += self.sell_price
+            self.page = ui.Page.BOARD
+        elif point == (12, 12):
+            assert self.page == ui.Page.DETAIL
+            self.page = ui.Page.BOARD
+        elif point == CONFIRM:
+            assert self.page == ui.Page.INVENTORY_CRAFT
+            self.items = self.items[2:] + [PRODUCT]
+            self.page = ui.Page.BOARD
+        elif point == ADVANCE:
+            self.page = ui.Page.BATTLE
+        else:
+            self.selected = self.key(point)
+            self.page = ui.Page.DETAIL
+
+    def drag(self, start, end, check):
+        check()
+        self.events.append((start, end))
+        if self.refuse:
+            return
+        if start == TOOL:
+            if self.tool == "s2_furnace.png":
+                self.items[ITEMS.index(end)] = PRODUCT
+            elif "projector" in self.tool:
+                self.units["B2"] = self.units[self.key(end)]
+            else:
+                self.items.extend(self.worn["甲"])
+                self.worn["甲"].clear()
+            self.tool = None
+        elif start in ITEMS:
+            if end in ITEMS:
+                self.page = ui.Page.INVENTORY_CRAFT
+            elif not self.ignore_equip:
+                self.worn[self.units[self.key(end)]].append(self.items.pop(ITEMS.index(start)))
+        else:
+            self.units[self.key(end)] = self.units.pop(self.key(start))
+        if self.crash:
+            raise RuntimeError("模拟断线")
+
+
+def run(screen, db, *ops):
+    def choose(q):
+        return {"t": q.turn, "ms": 0, "rg": 0, "ops": list(ops)}
+    return Runtime(EdgeBackend(screen, lambda: screen), LocalAdvisor(choose), PauseController(),
+                   db, "match", wait=Wait(0, 0, 3))
+
+
+@pytest.fixture
+def game(tmp_path, monkeypatch):
+    monkeypatch.setattr("tasks.weekly.currency_advisor.adapter.sleep", lambda _: None)
+    with Ledger(tmp_path / "state", "game") as db:
+        yield Screen(), db
+
+
+def test_sell_then_fight(game):
+    screen, db = game
+    result = run(screen, db, {"s": 1}, {"fight": True}).step()
+    assert result.status == "verified" and screen.gold == 12
+    assert screen.events.count(SELL) == 1 and screen.events[-1] == ADVANCE
+    assert [r.action for r in db.history("match", screen.stage)] == [{"s": 1}, {"fight": True}]
+
+
+def test_swap_uses_vacant_bench_then_equips_new_target(game):
+    screen, db = game
+    screen.items.append(PRODUCT)
+    result = run(screen, db, {"swap": ["B1", "F1"]}, {"eq": [PRODUCT, "F1"]}).step()
+    assert result.status == "verified"
+    assert screen.units == {"B2": "甲", "F1": "乙"} and screen.worn["乙"] == [PRODUCT]
+    assert screen.events[-3:] == [(CELLS["F1"], CELLS["B2"]), (CELLS["B1"], CELLS["F1"]),
+                                 (ITEMS[0], CELLS["F1"])]
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_craft_is_never_repeated_when_only_equip_failed(game, partial):
+    screen, db = game
+    screen.items = PARTS * 2
+    screen.ignore_equip = partial
+    action = {"craft": [*PARTS, "F1"]}
+    result = run(screen, db, action, {"fight": True}).step()
+    assert result.status == ("partial" if partial else "verified")
+    if partial:
+        assert ADVANCE not in screen.events
+        assert db.history("match", screen.stage)[0].status == "partial"
+        with pytest.raises(InvalidPlan, match="成品已在背包"):
+            run(screen, db, action).step()
+    assert screen.events.count(CONFIRM) == 1
+
+
+@pytest.mark.parametrize("asset,tool", [("s2_wrench.png", "拆装扳手"), ("s2_precision_wrench.png", "精密拆装扳手"),
+                                         ("s2_staff_projector.png", "投影仪"), ("s2_furnace.png", "冶金炉")])
+def test_tool_requires_effect_and_charge(game, asset, tool):
+    screen, db = game
+    screen.tool = asset
+    if "扳手" in tool:
+        screen.worn["甲"] = [PRODUCT]
+    if tool == "冶金炉":
+        screen.items = ["轮滑鞋"]
+    target = "轮滑鞋" if tool == "冶金炉" else "F1"
+    result = run(screen, db, {"use": [tool, target]}).step()
+    assert result.status == "verified" and screen.tool is None
+    assert screen.events[-1][0] == TOOL
+
+
+def test_recovery_rebuilds_identity_without_opening_details(game):
+    screen, db = game
+    screen.crash = True
+    with pytest.raises(RuntimeError, match="断线"):
+        run(screen, db, {"mv": ["F1", "B2"]}).step()
+    events = screen.events.copy()
+    assert db.pending().status == "unknown"
+    with pytest.raises(AdvisorError, match="未决"):
+        run(screen, db, {"fight": True}).step()
+    assert run(screen, db).recover() == "verified"
+    assert screen.events == events
+
+
+def test_same_portrait_position_with_wrong_identity_does_not_release_lock(game):
+    screen, db = game
+    screen.crash = True
+    with pytest.raises(RuntimeError):
+        run(screen, db, {"mv": ["F1", "B2"]}).step()
+    screen.units["B2"] = "乙"
+    assert run(screen, db).recover() == "unknown" and db.pending()
+
+
+def test_cross_zone_scaled_face_is_identified():
+    import cv2
+    from tasks.weekly.currency_advisor.edge_board import Roster
+    from tasks.weekly.currency_advisor.snapshot import Piece
+
+    screen = Screen()
+    roster = Roster()
+    roster.stage = screen.stage
+    mark = screen.marks["乙"]
+    roster.entries = {"B1": (Piece("B1", "乙", 1, 0, "F"), mark)}
+    area = np.zeros((96, 92, 3), dtype=np.uint8)
+    scaled = cv2.resize(mark[1:47, 6:54], None, fx=1.2, fy=1.2)
+    area[10:10 + len(scaled), 16:16 + scaled.shape[1]] = scaled
+    screen.crop = lambda _: area
+    screen.units["F1"] = screen.units.pop("B1")
+    screen.slot_portrait_matches = lambda *args: False
+    assert roster.identify(screen, screen.slots()[0]).name == "乙"
+    area.fill(0)
+    assert roster.identify(screen, screen.slots()[0]) is None
+
+
+def test_unconfirmed_tool_receipt_stops_following_fight(game):
+    screen, db = game
+    screen.tool = "s2_wrench.png"
+    screen.worn["甲"] = [PRODUCT]
+    screen.refuse = True
+    with pytest.raises(AdvisorError, match="回执不明"):
+        run(screen, db, {"use": ["拆装扳手", "F1"]}, {"fight": True}).step()
+    assert db.pending() and ADVANCE not in screen.events
+    assert run(screen, db).recover() == "unknown"
+
+
+def test_confirmed_skip_is_a_real_action_but_empty_plan_is_not(game):
+    screen, db = game
+    screen.board_advance = ui.Label("跳过(1/2)", ADVANCE)
+    assert run(screen, db).step().status == "skipped"
+    assert ADVANCE not in screen.events
+    assert run(screen, db, {"skip": True}).step().status == "verified"
+    assert screen.events.count(ADVANCE) == 1
+
+
+def test_hero_and_effect_require_two_authorizations(game):
+    screen, db = game
+    screen.board_advance = ui.Label("选择主角", ADVANCE)
+    screen.assigned_halo = lambda p: False
+    screen.halo_skip = lambda: None
+    screen.halo_target_face = None
+    screen.halo_target_present = lambda: screen.halo_target_face is not None
+    screen.halo_refresh_status = lambda: None
+    screen.halo_gold = 10
+    screen.halo_title_label = lambda i: ui.Label(("光环甲", "光环乙")[i], ui.HALO_OPTION_POINTS[i])
+    screen.halo_effect_selected = lambda i: screen.selected == i
+    screen.halo_portrait_scores = lambda points, mark: (0.96,) + (0.0,) * (len(points) - 1)
+    find, click = screen.find, screen.click
+    screen.find = lambda *args, area: ui.Label("确认", CONFIRM) if area == ui.HALO_CONFIRM else find(*args, area=area)
+
+    def hero_click(point, check):
+        if point == ADVANCE:
+            screen.page = ui.Page.HALO
+        elif point == CONFIRM:
+            assert screen.selected == 1
+            screen.page = ui.Page.BATTLE
+        elif point in ui.HALO_OPTION_POINTS:
+            screen.selected = ui.HALO_OPTION_POINTS.index(point)
+        else:
+            return click(point, check)
+        screen.events.append(point)
+
+    def drag(start, end, check):
+        assert start == ui.HALO_FRONT[0] and end == ui.HALO_TARGET
+        screen.halo_target_face = screen.marks["甲"]
+
+    screen.click, screen.drag = hero_click, drag
+    questions = []
+
+    def choose(q):
+        questions.append(q.snapshot.choice_kind)
+        return {"t": q.turn, "ms": 0, "rg": 0, "ops": [{"pick": len(questions)}]}
+
+    runtime = run(screen, db)
+    runtime.session.advisor = LocalAdvisor(choose)
+    result = runtime.drive(max_plans=2)
+    assert result.status == "verified"
+    assert questions == ["主角人选", "主角光环"]
+    assert screen.events[-2:] == [ui.HALO_OPTION_POINTS[1], CONFIRM]
+
+
+@pytest.mark.parametrize("action", [{"reroll": "left"}, {"pick": 2}])
+def test_investment_dispatch_and_receipt(game, action):
+    screen, db = game
+    screen.page = ui.Page.CHOICE
+    screen.choice = "投资策略"
+    screen.investment_confirm = lambda **kw: None
+    screen.investment_groups = ((0,), (1, 2))
+    screen.texts = lambda area: (ui.Label("已选择投资策略：乙 + 丙", (600, 500)),) if screen.page == ui.Page.BOARD else ()
+    screen.uncollected_investment_columns = frozenset()
+    screen.investment_card_point = lambda i: (400 + 400 * i, 490)
+    screen.investment_refresh_points = ((400, 750), (1200, 750))
+    screen.investment_titles = lambda: ("丁" if screen.events else "甲", "乙", "丙")
+    screen.investment_refresh_count = lambda p: int(not screen.events and p[0] == 400)
+
+    def click(point, check):
+        screen.events.append(point)
+        if "pick" in action:
+            screen.page = ui.Page.BOARD
+
+    screen.click = click
+    result = run(screen, db, action).step()
+    assert result.status == "verified"
+    assert screen.events == ([(400, 750)] if "reroll" in action else [(800, 490)])
+
+
+def test_craft_crash_reconciles_product_without_new_input(game):
+    screen, db = game
+    screen.items = PARTS.copy()
+    click = screen.click
+
+    def disconnect(point, check):
+        click(point, check)
+        if point == CONFIRM:
+            raise RuntimeError("合成后断线")
+
+    screen.click = disconnect
+    with pytest.raises(RuntimeError):
+        run(screen, db, {"craft": [*PARTS, "F1"]}).step()
+    events = screen.events.copy()
+    assert run(screen, db).recover() == "partial"
+    assert not db.pending() and screen.events == events and screen.items == [PRODUCT]
+
+
+def test_real_cdp_sequence_scans_and_moves_once(game):
+    from unittest.mock import Mock
+
+    from tasks.weekly.currency_advisor.edge_input import CdpInput, DragTiming
+    from tasks.weekly.currency_advisor.adapter import EdgeInput
+
+    screen, db = game
+    events = []
+    presses = []
+
+    def dispatch(command, event):
+        assert command == "Input.dispatchMouseEvent"
+        events.append(event)
+        p = event["x"], event["y"]
+        if event["type"] == "mousePressed":
+            presses.append(p)
+        if event["type"] == "mouseReleased":
+            if presses[-1] == p:
+                screen.click(p, lambda: None)
+            else:
+                screen.drag(presses[-1], p, lambda: None)
+
+    device = CdpInput(SimpleNamespace(driver=True, execute_cdp_cmd=dispatch), Mock())
+    backend = EdgeBackend(EdgeInput(device, DragTiming(0, 0, 0, 0, 0, 0)), lambda: screen)
+    provider = LocalAdvisor(lambda q: {"t": q.turn, "ms": 0, "rg": 0, "ops": [{"mv": ["F1", "B2"]}]})
+    result = Runtime(backend, provider, PauseController(), db, "match", wait=Wait(0, 0, 3)).step()
+    assert result.status == "verified"
+    assert presses == [CELLS["F1"], (12, 12), CELLS["B1"], (12, 12), CELLS["F1"]]
+    assert screen.events[-1] == (CELLS["F1"], CELLS["B2"])
+    assert sum(e["type"] == "mouseReleased" for e in events) == len(presses)
+
+
+def test_shop_closes_only_after_verified_purchase_and_new_plan(game):
+    screen, db = game
+    screen.page = ui.Page.SHOP
+    screen.shop_open = True
+    screen.shop_auto_refreshing = False
+    offer_point, collapse = (800, 310), (1650, 967)
+    screen.offers = (SimpleNamespace(column=1, name="丙", cost=2, stars=1, point=offer_point),)
+    screen.shop_slot_empty = lambda i: not screen.offers or i != 1
+    screen.bench_slots = lambda: (ui.Slot("bench", 1, CELLS["B2"], not screen.offers),)
+    screen.shop_refresh_price = 2
+    screen.texts = lambda area: ()
+    find, click = screen.find, screen.click
+
+    def put(point, check):
+        if point == offer_point:
+            screen.offers = ()
+            screen.gold -= 2
+            screen.units["B2"] = "丙"
+            screen.marks["丙"] = np.random.default_rng(93).integers(0, 255, (61, 60, 3), dtype=np.uint8)
+            screen.worn["丙"] = []
+        elif point == collapse:
+            screen.page = ui.Page.BOARD
+            screen.shop_open = False
+        else:
+            return click(point, check)
+        screen.events.append(point)
+
+    screen.click = put
+    screen.find = lambda *args, area: ui.Label("收起", collapse) if args == ("收起",) else find(*args, area=area)
+    pages = []
+
+    def choose(q):
+        pages.append(q.snapshot.page)
+        if q.snapshot.page == "BOARD":
+            assert any(u.name == "丙" for u in q.snapshot.pieces)
+        return {"t": q.turn, "ms": 2, "rg": 0, "ops": [{"b": 2}] if q.snapshot.page == "SHOP" else []}
+
+    runtime = run(screen, db)
+    runtime.session.advisor = LocalAdvisor(choose)
+    result = runtime.drive(max_plans=2)
+    assert result.status == "skipped" and result.spent == 2
+    assert pages == ["SHOP", "BOARD"]
+    assert screen.events[:2] == [offer_point, collapse]
+
+
+def test_sale_rechecks_identity_on_detail_without_marking_unknown(game):
+    from tasks.weekly.currency_advisor.executor import NotSent
+
+    screen, db = game
+    name = screen.employee_name
+    screen.employee_name = lambda **kw: "丙" if screen.events.count(CELLS["B1"]) > 1 else name(**kw)
+    with pytest.raises(NotSent):
+        run(screen, db, {"s": 1}).step()
+    assert SELL not in screen.events and not db.pending() and screen.page == ui.Page.BOARD
+    assert db.history("match", screen.stage)[0].status == "rejected"
+
+
+def test_fight_recovery_does_not_accept_another_node(game):
+    screen, db = game
+    click = screen.click
+
+    def disconnected(point, check):
+        click(point, check)
+        if point == ADVANCE:
+            raise RuntimeError("出战后断开")
+
+    screen.click = disconnected
+    with pytest.raises(RuntimeError):
+        run(screen, db, {"fight": True}).step()
+    screen.stage = "2-2"
+    assert run(screen, db).recover() == "unknown"
+    screen.stage = "1-2"
+    assert run(screen, db).recover() == "verified"
+    assert screen.events.count(ADVANCE) == 1
+
+
+def overflow(screen, *, refill=False, disconnect=False):
+    screen.page = ui.Page.BENCH_FULL
+    screen.units["B2"] = "甲"
+    original = screen.click
+
+    def click(point, check):
+        original(point, check)
+        if point == (12, 12):
+            screen.page = ui.Page.BENCH_FULL
+        if point == SELL:
+            if refill:
+                screen.units["B1"] = "丙"
+                screen.worn["丙"] = []
+                screen.marks["丙"] = np.random.default_rng(99).integers(0, 255, (61, 60, 3), dtype=np.uint8)
+            if disconnect:
+                raise ConnectionError
+
+    screen.click = click
+
+
+@pytest.mark.parametrize("refill", [True, False])
+def test_overflow_sale_is_a_single_authorized_operation(game, refill):
+    screen, db = game
+    overflow(screen, refill=refill)
+    runtime = run(screen, db, {"s": 1})
+    response = runtime.step()
+    assert response.status == "replan"
+    assert screen.gold == 12 and screen.events.count(SELL) == 1
+    record, = db.history("match", screen.stage)
+    assert record.status == "verified" and record.before["allowed"] == ["s"]
+    assert record.after["page"] == "BOARD"
+    assert "bench_marks" not in response.state.public_facts()
+
+
+def test_overflow_cannot_sell_a_second_unit_or_substitute(game):
+    screen, db = game
+    overflow(screen)
+    with pytest.raises(InvalidPlan):
+        run(screen, db, {"s": 1}, {"s": 2}).step()
+    screen.worn["乙"] = [PRODUCT]
+    with pytest.raises(InvalidPlan):
+        run(screen, db, {"s": 1}).step()
+    assert SELL not in screen.events and db.pending() is None
+
+
+def test_overflow_board_occluded_and_crash_after_sale(game):
+    screen, db = game
+    overflow(screen, disconnect=True, refill=True)
+    screen.field_count_matches = lambda slots: screen.page != ui.Page.BENCH_FULL
+    screen.bench_slots = lambda: tuple(s for s in screen.slots() if s.zone == "bench")
+    with pytest.raises(ConnectionError):
+        run(screen, db, {"s": 1}).step()
+    assert db.pending().status == "unknown"
+    clicks = list(screen.events)
+    assert run(screen, db).recover() == "verified"
+    assert clicks == screen.events and db.pending() is None
+
+
+def test_overflow_wrong_balance_never_unlocks_recovery(game):
+    screen, db = game
+    overflow(screen, disconnect=True)
+    with pytest.raises(ConnectionError):
+        run(screen, db, {"s": 1}).step()
+    screen.gold = 10
+    assert run(screen, db).recover() == "unknown"
+    assert db.pending() and screen.events.count(SELL) == 1
+
+
+def test_masked_partner_is_not_a_sellable_detail():
+    from tasks.weekly.currency_advisor.edge_board import detail_page
+
+    frame = SimpleNamespace(page=ui.Page.UNKNOWN, stage=None, has=lambda *a, **kw: True)
+    assert detail_page(frame) == ui.Page.PARTNER_DETAIL
+    frame.has = lambda *a, **kw: "详情" in a
+    frame.find = lambda *a, **kw: ui.Label("出售", SELL)
+    frame.employee_name = lambda **kw: "乙"
+    assert detail_page(frame) == ui.Page.DETAIL
+    frame.find = lambda *a, **kw: None
+    assert detail_page(frame) == ui.Page.UNKNOWN
+
+
+def test_overflow_xp_rechecks_board_and_stops_at_one_click(game):
+    screen, db = game
+    overflow(screen)
+    screen.experience_cost = 2
+    find, click = screen.find, screen.click
+    xp = ui.Label("购买经验", (115, 935))
+
+    def purchase(point, check):
+        if point == xp.point:
+            screen.events.append(point)
+            screen.page = ui.Page.BOARD
+            screen.gold -= 2
+            screen.level += 1
+        else:
+            click(point, check)
+
+    screen.find = lambda *names, **kw: xp if xp.text in names else find(*names, **kw)
+    screen.click = purchase
+
+    def choose(q):
+        assert q.scene == "roster_adjust" and "xp" in q.snapshot.allowed
+        return dict(t=q.turn, ms=8, rg=1, ops=[{"xp": 7}])
+
+    runtime = Runtime(EdgeBackend(screen, lambda: screen), LocalAdvisor(choose), PauseController(),
+                      db, "match", wait=Wait(0, 0, 3))
+    assert runtime.step().status == "replan"
+    assert screen.events.count(xp.point) == 1 and screen.level == 5
+    assert db.history("match", "1-2")[-1].status == "verified"
+
+
+def test_overflow_deploy_verifies_new_capacity(game):
+    screen, db = game
+    overflow(screen)
+    del screen.units["F1"]
+    drag = screen.drag
+
+    def deploy(start, end, check):
+        drag(start, end, check)
+        screen.page = ui.Page.BOARD
+
+    screen.drag = deploy
+    result = run(screen, db, {"mv": ["B1", "F1"]}).step()
+    assert result.status == "replan" and result.state.capacity == (1, 1)
+    assert screen.units["F1"] == "乙" and db.pending() is None
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_crash_between_swap_steps_can_only_restore_verified_intermediate_board(game, changed):
+    screen, db = game
+    plan = db.plan
+
+    def interrupt(match, stage, turn, action, before):
+        if action == {"mv": ["B1", "F1"]}:
+            raise ConnectionError
+        return plan(match, stage, turn, action, before)
+
+    db.plan = interrupt
+    with pytest.raises(ConnectionError):
+        run(screen, db, {"swap": ["B1", "F1"]}).step()
+    db.plan = plan
+    assert screen.units == {"B2": "甲", "B1": "乙"}
+    clicks = list(screen.events)
+    assert run(screen, db).recover() == "unknown" and screen.events == clicks
+    if changed:
+        screen.gold += 1
+        assert run(screen, db).recover(rollback_swap=True) == "unknown"
+        assert screen.events == clicks and db.interrupted_swap()
+    else:
+        assert run(screen, db).recover(rollback_swap=True) == "rolled_back"
+        assert screen.units == {"F1": "甲", "B1": "乙"} and not db.interrupted_swap()
+        assert screen.events == clicks + [(CELLS["B2"], CELLS["F1"])]
+        assert run(screen, db).recover(rollback_swap=True) == "clear"
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_combined_prep_one_plan_across_panels(game, changed):
+    from tasks.weekly.currency_advisor import ViewChanged
+
+    screen, db = game
+    screen.page, screen.shop_open = ui.Page.SHOP, True
+    screen.items = PARTS.copy()
+    screen.board_traits = ("羁绊甲",)
+    screen.shop_auto_refreshing = False
+    offer_point, toggle = (800, 310), (1650, 967)
+    offer = SimpleNamespace(column=1, name="丙", cost=2, stars=1, point=offer_point)
+    screen.offers = (offer,)
+    screen.shop_slot_empty = lambda i: not screen.offers or i != 1
+    screen.bench_slots = lambda: tuple(s for s in screen.slots() if s.zone == "bench")
+    screen.shop_refresh_price = 2
+    screen.texts = lambda area: ()
+    find, click = screen.find, screen.click
+
+    def put(point, check):
+        if point == offer_point:
+            assert screen.shop_open and "B1" not in screen.units
+            screen.offers = ()
+            screen.gold -= offer.cost
+            screen.units["B1"] = "丙"
+            screen.marks["丙"] = np.random.default_rng(93).integers(0, 255, (61, 60, 3), dtype=np.uint8)
+            screen.worn["丙"] = []
+        elif point == toggle:
+            screen.shop_open = not screen.shop_open
+            screen.page = ui.Page.SHOP if screen.shop_open else ui.Page.BOARD
+            if changed and screen.shop_open:
+                offer.name = "丁"
+        else:
+            return click(point, check)
+        screen.events.append(point)
+
+    screen.click = put
+    screen.find = lambda *args, area: (ui.Label(args[0], toggle) if args in (("收起",), ("商店",))
+                                      else find(*args, area=area))
+    queries = []
+
+    def choose(q):
+        queries.append(q.scene)
+        assert q.snapshot.shop[0].column == 2 and q.snapshot.traits == screen.board_traits
+        assert q.snapshot.recipes and q.snapshot.inventory == tuple(PARTS)
+        assert {p.name for p in q.snapshot.pieces} == {"甲", "乙"}
+        return {"t": q.turn, "ms": 2, "rg": 0,
+                "ops": [{"b": 2}, {"s": 1}, {"eq": [PARTS[0], "F1"]}, {"fight": True}]}
+
+    backend = EdgeBackend(screen, lambda: screen, combined=True)
+    runtime = Runtime(backend, LocalAdvisor(choose), PauseController(), db, "match", wait=Wait(0, 0, 3))
+    if changed:
+        with pytest.raises(ViewChanged):
+            runtime.step(expected_view=("SHOP", screen.stage))
+        assert offer_point not in screen.events and ADVANCE not in screen.events
+        assert not db.pending()
+    else:
+        result = runtime.step(expected_view=("SHOP", screen.stage))
+        assert result.status == "verified" and result.spent == 2
+        assert screen.worn["甲"] == [PARTS[0]] and screen.page == ui.Page.BATTLE
+        assert [r.before["page"] for r in db.history("match", screen.stage)] == ["BOARD", "SHOP", "BOARD", "BOARD"]
+    assert queries == ["prep_plan"]
+
+
+def test_precision_wrench_stays_on_toolbar_and_requires_returned_gear(game):
+    screen, db = game
+    screen.tool = "s2_precision_wrench.png"
+    screen.worn["甲"] = [PRODUCT]
+    screen._toolbar_charges = lambda point: None
+    drag = screen.drag
+
+    def use(start, end, check):
+        drag(start, end, check)
+        screen.tool = "s2_precision_wrench.png"
+
+    screen.drag = use
+    result = run(screen, db, {"use": ["精密拆装扳手", "F1"]}).step()
+    assert result.status == "verified" and screen.items == [PRODUCT]
+    assert result.state.tools == (("精密拆装扳手", -1),)
+
+
+@pytest.mark.parametrize("selection", ["target", "wrong", "unmarked", "preselected", "jump", "flicker", "partial"])
+def test_investment_needs_stable_target_before_confirmation(game, selection):
+    screen, db = game
+    screen.page = ui.Page.CHOICE
+    screen.choice = "投资环境"
+    screen.investment_groups = ((0,), (1,), (2,)) if selection != "partial" else ((0,), (1, 2))
+    screen.investment_refresh_points = ()
+    screen.uncollected_investment_columns = frozenset()
+    screen.investment_card_point = lambda i: (460 + 500 * i, 393)
+    screen.investment_titles = lambda: ("甲", "乙", "丙")
+    screen.investment_confirm = lambda **kw: (ui.Label("确认", CONFIRM)
+                                             if screen.events or selection == "preselected" else None)
+    reads = 0
+
+    def find(*labels, area):
+        nonlocal reads
+        if "已选中" in labels and screen.events:
+            if area[0] == 290:
+                reads += 1
+            marked = {"target": 960, "wrong": 460, "partial": 960, "flicker": 960 if reads == 1 else 0}
+            x = marked.get(selection, 0)
+            if area[0] < x < area[2]:
+                return ui.Label("已选中", (x, 250))
+
+    def click(point, check):
+        screen.events.append(point)
+        if point == CONFIRM or selection == "jump":
+            screen.page = ui.Page.BOARD
+
+    screen.find, screen.click = find, click
+    runtime = run(screen, db, {"pick": 2})
+    if selection == "target":
+        assert runtime.step().status == "verified"
+        assert reads >= 2 and screen.events == [(960, 393), CONFIRM]
+        assert db.history("match", screen.stage)[0].reason == "selection_confirmed"
+        assert db.load_context("match")["investments"] == ["乙"]
+        return
+    with pytest.raises(AdvisorError):
+        runtime.step()
+    assert screen.events == ([] if selection == "preselected" else [(960, 393)])
+    if selection == "preselected":
+        assert not db.pending()
+    else:
+        assert db.pending().status == "unknown"
+        assert runtime.recover() == "unknown"
+        with pytest.raises(AdvisorError, match="交易前不同"):
+            runtime.recover(confirmed_no_effect=db.pending().id)
+        assert screen.events == [(960, 393)]
+    assert "investments" not in db.load_context("match")
+
+
+@pytest.mark.parametrize("shop", [True, False])
+@pytest.mark.parametrize("scenario", ["retry", "late", "transition", "balance", "timeout", "changed_button"])
+def test_shop_switch_retries_only_on_unchanged_source(monkeypatch, shop, scenario):
+    from tasks.weekly.currency_advisor import preparation
+
+    monkeypatch.setattr(preparation, "sleep", lambda _: None)
+    taps = []
+    reads = 0
+    point = (1624, 982)
+
+    def frame(opened, gold=10, moving=False, button=point):
+        return SimpleNamespace(page=ui.Page.SHOP if opened else ui.Page.BOARD, stage="1-1", gold=gold,
+                               shop_open=opened, preparation_banner=moving, shop_auto_refreshing=False,
+                               find=lambda label, area: ui.Label(label, button))
+
+    def capture():
+        nonlocal reads
+        reads += 1
+        if scenario == "retry" and len(taps) == 2 or scenario == "late" and reads >= 14:
+            return frame(shop)
+        if scenario == "transition" and reads == 5:
+            return frame(not shop, moving=True)
+        if scenario == "balance" and reads >= 5:
+            return frame(not shop, gold=9)
+        if scenario == "changed_button" and reads >= 14:
+            return frame(not shop, button=(1600, 975))
+        return frame(not shop)
+
+    def toggle():
+        return preparation.switch_panel(capture, lambda f, p: taps.append(p), frame(not shop), shop=shop)
+
+    if scenario in ("retry", "late"):
+        assert toggle().shop_open == shop
+    else:
+        with pytest.raises(AdvisorError):
+            toggle()
+    assert taps == [point] * (2 if scenario in ("retry", "timeout") else 1)
+
+
+def test_r3_close_shop_preserves_overflow_page(monkeypatch):
+    from tasks.weekly.currency_advisor import preparation
+
+    monkeypatch.setattr(preparation, "sleep", lambda _: None)
+    events = []
+
+    def capture():
+        name = "商店" if events else "收起"
+        return SimpleNamespace(page=ui.Page.BENCH_FULL, shop_open=not events, gold=7, stage="1-1",
+                               shop_auto_refreshing=False, preparation_banner=False,
+                               find=lambda label, area: ui.Label(label, (1623, 982)) if label == name else None)
+
+    after = preparation.switch_panel(capture, lambda _, point: events.append(point), capture(), shop=False)
+    assert events == [(1623, 982)] and not after.shop_open and after.page == ui.Page.BENCH_FULL

@@ -1,0 +1,215 @@
+"""V4 的 S2 画面读取。所有报价和位置均来自当前画面。"""
+
+import re
+from functools import cached_property
+
+import numpy as np
+
+from .. import currency_wars_ui as ui
+from ..currency_wars_strategy import Offer
+from .affixes import parse_affixes
+from .perception import normalize_name
+
+
+def shop_quote(labels, local_price, *, stars):
+    """核对同列姓名与报价。独立报价与整行冲突时保留未知。"""
+    labels = sorted(labels, key=lambda label: label.point[0])
+    text = "".join(label.text for label in labels)
+    price = int(local_price) if re.fullmatch(r"[1-9]\d?", local_price or "") else None
+    legal = {1: range(1, 6), 2: range(3, 16, 3), 3: range(9, 46, 9)}.get(stars, ())
+    if price is not None and price not in legal:
+        return None
+    # 独立数字框优先，整框合并时只识别汉字后紧邻的报价。
+    observed = None
+    if len(labels) > 1 and (match := re.fullmatch(r"[?？]?(\d{1,2})", labels[-1].text)):
+        observed = int(match[1])
+        text = "".join(label.text for label in labels[:-1])
+    elif match := re.search(r"(?<=[\u3400-\u9fff])[A-Za-z?？]?(\d{1,2})$", text):
+        observed = int(match[1])
+        text = text[:match.start()]
+    if stars != 1 and price is None or observed is not None and observed not in legal:
+        return None
+    if observed is not None:
+        if price is not None and price != observed:
+            return None
+        price = observed
+    if price is None:
+        return None
+    # 金币图标偶尔紧贴姓名被读成 h、Y 或数字；只处理紧邻汉字的单字符。
+    text = re.sub(r"(?<=[\u3400-\u9fff])[0-9A-Za-z]$", "", text)
+    name = normalize_name(ui._employee_name(text))
+    if not re.fullmatch(ui.EMPLOYEE_NAME, name):
+        return None
+    return name, price
+
+
+def trait_terms(frame, area, known=()):
+    """只读取明确标注的羁绊名或已知词条，保留原始顺序。"""
+    labels = sorted(frame.texts(area), key=lambda label: (label.point[1], label.point[0]))
+    known = set(known)
+    result = []
+    for label in labels:
+        text = label.text
+        match = re.fullmatch(r"羁绊[：:]\s*([\u3400-\u9fff·]{2,12})", text)
+        name = match[1] if match else text if text in known else None
+        if name and name not in result:
+            result.append(name)
+    return tuple(result)
+
+
+def equipment_count(frame, slot):
+    """按卡下金框宽度读取装备数，宽度不符合单件间距时返回未知。"""
+    x, y = slot.point
+    left = max(0, x - 110)
+    band = frame.crop((left, y + 66, x + 110, y + 100)).astype(np.int16)
+    red, green, blue = band.transpose(2, 0, 1)
+    gold = (red > 165) & (green > 120) & (blue < 125) & (red - blue > 70)
+    groups = []
+    for column in np.flatnonzero(gold.sum(axis=0) >= 2):
+        if groups and column - groups[-1][1] <= 16:
+            groups[-1][1] = column
+        else:
+            groups.append([column, column])
+    center = x + (x - 960) * 0.04 - left
+    matches = [(start, end) for start, end in groups if start - 12 <= center <= end + 12]
+    if not matches:
+        # 特殊改件的边框不一定是金色。只认可居中的完整方框，排除相邻卡和文字。
+        import cv2
+
+        strip = frame.crop((left, y + 53, x + 110, y + 105))
+        edges = np.uint8((strip.max(axis=2) >= 180) & (np.ptp(strip, axis=2) >= 45))
+        contours, _ = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+        boxes = []
+        for contour in contours:
+            bx, by, w, h = cv2.boundingRect(contour)
+            if (32 <= w <= 42 and 32 <= h <= 42 and abs(w - h) <= 4
+                    and cv2.contourArea(contour) >= w * h * 0.80 and 19 <= by + h / 2 <= 32):
+                boxes.append(bx + w / 2)
+        aligned = [n for n in range(1, 4)
+                   if all(any(abs(cx - (center + (i - (n - 1) / 2) * 41.5)) <= 6 for cx in boxes)
+                          for i in range(n))]
+        return max(aligned, default=0)
+    width = matches[0][1] - matches[0][0] + 1
+    candidates = [n for n in range(1, 4) if abs(width - n * 41.5) <= 12]
+    return candidates[0] if len(candidates) == 1 else None
+
+
+class Frame(ui.Frame):
+    """可由 from_ocr 创建；复用原界面定位，避免依赖阵容策略补报价。"""
+
+    def shop_stars(self, x):
+        area = (x + 61, 61, x + 181, 125)
+        if self.find("三星", "3星", "★★★", area=area):
+            return 3
+        if self.find("二星", "2星", "★★", area=area) or self.match("screen/currency_wars/s2_shop_two_star.png", area, 0.72):
+            return 2
+        return 1
+
+    @cached_property
+    def offers(self):
+        offers = []
+        for index in range(5):
+            x = 367 + 269 * index
+            labels = self.texts((x - 10, ui.SHOP_ROW[1], x + 242, ui.SHOP_ROW[3]))
+            if not labels or self.shop_slot_empty(index):
+                continue
+            stars = self.shop_stars(x)
+            price = self.read_local((x + 208, 282, x + 245, 333), recognition_only=True)
+            quote = shop_quote(labels, price, stars=stars)
+            if quote is None:
+                continue
+            name, cost = quote
+            front = (self.crop((x + 212, 79, x + 220, 87)).min(axis=2) > 205).sum() >= 48
+            back = (self.crop((x + 212, 97, x + 220, 105)).min(axis=2) > 205).sum() >= 48
+            offers.append(Offer(name, cost, (x + 106, 194), index, bool(front),
+                                bool(back) if front or back else None, stars))
+        return tuple(offers)
+
+    def card_stars(self, slot, *, separate_glow=True):
+        return super().card_stars(slot, separate_glow=separate_glow)
+
+    def card_equipment(self, slot):
+        return equipment_count(self, slot)
+
+    def employee_name(self, *, local=False):
+        name = super().employee_name(local=local)
+        return normalize_name(name) if name else None
+
+    def trait_terms(self, area, known=()):
+        return trait_terms(self, area, known)
+
+    @cached_property
+    def shop_free_refreshes(self):
+        """只接受按钮区域明确显示的免费刷新次数。"""
+        counts = set()
+        for label in self.texts(ui.SHOP_REFRESH):
+            match = re.fullmatch(r"免费刷新(?:还剩(\d{1,2})次|[（(]?(\d{1,2})次?[）)]?)", label.text)
+            if match:
+                counts.add(int(match[1] or match[2]))
+        return next(iter(counts)) if len(counts) == 1 else None
+
+    @cached_property
+    def refresh_button(self):
+        label = self.find(*ui.SHOP_REFRESH_LABELS, area=ui.SHOP_REFRESH)
+        if label or self.shop_free_refreshes is None:
+            return label
+        return next((l for l in self.texts(ui.SHOP_REFRESH) if l.text.startswith("免费刷新")), None)
+
+    @cached_property
+    def shop_open(self):
+        return self.has("收起", area=ui.BOARD_SHOP) and bool(self.refresh_button or self.shop_auto_refreshing)
+
+    @cached_property
+    def shop_refresh_price(self):
+        if self.refresh_button and self.refresh_button.text.startswith("免费刷新"):
+            return 0 if self.shop_free_refreshes != 0 else None
+        if self.shop_free_refreshes:
+            return None
+        return super().shop_refresh_price
+
+    @cached_property
+    def enemy_affixes(self):
+        if self.page not in (ui.Page.RANK, ui.Page.BOARD, ui.Page.SHOP):
+            return ()
+        area = ui.RANK_EFFECTS if self.page == ui.Page.RANK else ui.WHOLE
+        labels = sorted(self.texts(area), key=lambda label: (label.point[1], label.point[0]))
+        lines = []
+        for label in labels:
+            if re.fullmatch(r"(?:敌人|敌方)(?:词缀|词条)[：:]?", label.text):
+                x, y = label.point
+                # 标题与名单被 OCR 拆框，只接纳同一行、右侧紧邻的唯一文本框。
+                adjacent = [item.text for item in labels if 0 < item.point[0] - x <= 240
+                            and abs(item.point[1] - y) <= 10]
+                if len(adjacent) == 1:
+                    lines.append(label.text.rstrip("：:") + "：" + adjacent[0])
+            else:
+                lines.append(label.text)
+        names = parse_affixes(lines)
+        if self.page == ui.Page.RANK and self.rank_affixes not in (None, len(names)):
+            return ()
+        return names
+
+    @cached_property
+    def board_traits(self):
+        """仅返回棋盘上明确标注的羁绊，未识别时为空。"""
+        if self.page not in (ui.Page.BOARD, ui.Page.SHOP, ui.Page.BENCH_FULL):
+            return ()
+        return self.trait_terms(ui.WHOLE)
+
+    def catalog_marked(self, areas):
+        """仅在给定卡片区域匹配图鉴角标。"""
+        return tuple(i for i, area in enumerate(areas) if self.match("screen/currency_wars/new.png", area))
+
+    @cached_property
+    def uncollected_shop_columns(self):
+        # 只采纳原始商品列内匹配的图鉴标记，列号从 1 开始。
+        areas = tuple((x, 55, x + 242, 280) for x in range(367, 367 + 269 * 5, 269))
+        return tuple(i + 1 for i in self.catalog_marked(areas))
+
+    @cached_property
+    def uncollected_investment_columns(self):
+        if self.paired_investment:
+            areas = tuple((x + 117, 278, x + 176, 343) for x in ui.PAIRED_INVESTMENT_CENTERS)
+        else:
+            areas = tuple((x + 125, 178, x + 265, 294) for x in ui.INVESTMENT_CENTERS)
+        return frozenset(self.catalog_marked(areas))

@@ -1,0 +1,319 @@
+"""M7A 局外与转场接口。复用入口、监战和结算控件，不进入原版阵容与重开流程。"""
+
+from .. import currency_wars as cw
+from .. import currency_wars_ui as ui
+from ..currency_wars_ui import Page
+from . import AdvisorError, UnstableFrame, adapter, edge_events
+from .match import View
+from .preparation import switch_panel
+from .rewards import OrbRewards
+
+
+class EdgeMatch(cw.CurrencyWars):
+    # 原版中只涉及导航或领取的处理器。新增决策页面须由顾问适配后再开放。
+    NAVIGATION = frozenset({
+        Page.REVEAL, Page.PREP_COLLAPSED, Page.DETAIL, Page.PARTNER_DETAIL, Page.EQUIPMENT,
+        Page.INVENTORY_CRAFT, Page.EMPTY_FRONT, Page.TREASURY, Page.TIMED_SHOP,
+        Page.HALO_DETAIL, Page.HALO_TIP, Page.HALO_INFO, Page.BLACK_MARKET, Page.RAIL_SHOP,
+    })
+
+    def __init__(self, lease):
+        super().__init__()
+        self.lease = lease
+        self.deadline = lease.deadline
+        self._next = None
+
+    def reset(self, mode, result, on_result):
+        self._reset_match_state()
+        self.mode = mode
+        self.result = result
+        self.screenshot = self.frame = self._next = self.weekly_score = None
+        self.mode_confirmed = self.in_match = False
+        self._record = on_result
+        self.unidentified_since = None
+        self.rank_facts = {}
+        self.rewards = OrbRewards()
+        self._edge_parked_stage = None
+
+    def _input(self):
+        if getattr(self, "_edge_input", None) is None:
+            self._edge_input = adapter.edge_input()
+        return self._edge_input
+
+    def capture_action(self):
+        # 输入回执轮询也可能是唯一看见胜负动画的地方。
+        for attempt in range(3):
+            self.lease.check()
+            try:
+                frame = adapter.capture()
+            except (ConnectionError, TimeoutError, UnstableFrame):
+                if attempt == 2:
+                    raise
+            else:
+                self.lease.check()
+                if frame.page not in (Page.DISCONNECTED, Page.CONFLICT):
+                    break
+                if attempt == 2:
+                    raise AdvisorError("多次复核仍无法确认连接或页面，已保留现场")
+            cw.time.sleep(0.3)
+        if frame.page == Page.MATCH_RESULT:
+            self._record_match_result(frame)
+        return frame
+
+    def _capture(self):
+        frame = adapter.capture()
+        if frame.image.size != (1920, 1080):
+            raise cw.CurrencyWarsUnavailable("V4 需要 1920×1080 的 Edge 游戏画面")
+        return frame
+
+    def _dispatch_input(self, send, *args, **kwargs):
+        # 键盘导航也要先移开指针，避免上一页的卡面悬停影响下一页。
+        device = self._input()
+        if not isinstance(device, adapter.EdgeInput) or getattr(send, "__self__", None) is not device:
+            device.park(self.lease.check)
+        if isinstance(device, adapter.EdgeInput) and send is cw.auto.press_key:
+            # 公共键盘入口可能在暂停卡点阻塞。用本局设备，在 keyDown 前重新核对代次。
+            send = device.device.press_key
+        result = super()._dispatch_input(send, *args, **kwargs)
+        self.lease.check()
+        return result
+
+    def _check_budget(self):
+        self.lease.check()
+        super()._check_budget()
+        self.lease.check()
+
+    def _on_match_result(self, frame):
+        self._record(self.result)
+
+    def _record_match_result(self, frame):
+        if frame.page == Page.MATCH_RESULT:
+            won = frame.has(*ui.MATCH_WINS, area=ui.RESULT_TITLE) or (
+                self.mode == "normal" and frame.promoted_rank is not None)
+            lost = frame.has(*ui.MATCH_LOSSES, area=ui.RESULT_TITLE)
+            if won and lost or (won or lost) and self.result is not None and bool(won) != self.result:
+                raise cw.CurrencyWarsUnavailable("整局胜负识别冲突，保留结算现场")
+        super()._record_match_result(frame)
+
+    def _tap(self, frame, point, **kwargs):
+        if (frame.page == Page.MATCH_RESULT and self.result is None
+                and point == ui.point(frame.find("返回货币战争", area=(520, 735, 1900, 1055)))):
+            raise cw.CurrencyWarsUnavailable("尚未确认整局胜负，已保留结算页")
+        self._check_budget()
+        if point is None or frame is not self.frame:
+            raise cw.CurrencyWarsActionUnready("当前画面未确认目标，取消输入")
+        if kwargs.get("enable_auto"):
+            if frame.page != Page.BATTLE or not frame.auto_off or point != ui.AUTO_TOGGLE:
+                raise cw.CurrencyWarsActionUnready("当前画面无法确认只开启自动战斗")
+        elif frame.page in (Page.BATTLE, Page.CONFLICT, Page.UNKNOWN):
+            raise cw.CurrencyWarsActionUnready("当前画面不允许发送战前输入")
+        return self._dispatch_input(self._input().click, point, self.lease.check,
+                                    hold=kwargs.get("hold", cw.CLICK_HOLD), mark_sent=kwargs.get("mark_sent"),
+                                    before_input=kwargs.get("before_click"))
+
+    def _drag(self, frame, start, end, *, page=Page.BOARD, mark_sent=None, before_drag=None):
+        self._check_budget()
+        if frame is not self.frame or frame.page != page:
+            raise cw.CurrencyWarsActionUnready("未确认备战棋盘，取消拖动")
+        return self._dispatch_input(self._input().drag, start, end, self.lease.check,
+                                    mark_sent=mark_sent, before_input=before_drag)
+
+    def observe(self):
+        frame, self._next = self._next, None
+        if frame is None:
+            frame = self._observe()
+        if (frame.page in (Page.BOARD, Page.BENCH_FULL) and frame.stage
+                and self._edge_parked_stage != frame.stage):
+            self._input().park(self.lease.check)
+            cw.time.sleep(cw.POINTER_SETTLE_SECONDS)
+            self.lease.check()
+            self._edge_parked_stage = frame.stage
+            frame = self._observe()
+        if frame.page in (Page.UNKNOWN, Page.CONFLICT):
+            if not self.in_match and frame.page == Page.UNKNOWN and (
+                self._at_world_entry(frame) or cw.screen.get_current_screen(autotry=False, max_retries=1)
+                and cw.screen.can_change_from(cw.screen.current_screen, "currency_wars_homepage")
+            ):
+                return View("WORLD", None, active=False)
+            frame = self._expect(lambda f: f.page not in (Page.UNKNOWN, Page.CONFLICT),
+                                 10, "无法确认当前页面，未尝试盲退或重开")
+        active = frame.page in cw.ACTIVE_PAGES
+        if active:
+            self.in_match = True
+        if frame.page == Page.MATCH_RESULT:
+            self._record_match_result(frame)
+        node = ""
+        if frame.page == Page.NODE_RESULT:
+            win = frame.has("挑战成功", area=ui.RESULT_TITLE)
+            loss = frame.has("挑战失败", area=ui.RESULT_TITLE)
+            if win != loss:
+                node = "胜" if win else "败"
+        title = frame.choice if frame.page == Page.CHOICE else frame.reveal_kind if frame.page == Page.REVEAL else ""
+        decision = (frame.page in edge_events.PAGES or frame.page == Page.CONFIRM_FIGHT
+                    or frame.page == Page.BENCH_FULL and not frame.shop_open)
+        return View(frame.page.name, frame.stage, title or "", active, node, decision)
+
+    def _home(self, frame):
+        if self._at_world_entry(frame):
+            def enter(_, *, mark_sent):
+                return self._dispatch_input(cw.auto.press_key, "f", mark_sent=mark_sent)
+            return self._action(frame, lambda f: () if self._at_world_entry(f) else None, enter,
+                                lambda f: f.page == Page.HOME, "未确认进入货币战争", seconds=10, attempts=1)
+        if frame.page == Page.UNKNOWN:
+            cw.screen.change_to("currency_wars_homepage", max_recursion=0, autotry=False)
+            return self._expect(lambda f: f.page == Page.HOME, 12, "未确认货币战争首页")
+        if frame.page not in cw.REWARD_PAGES | {Page.MODES, Page.RANK}:
+            raise AdvisorError("当前页面不允许返回首页，已保留现场")
+        return self._homepage(frame, autotry=False)
+
+    def enter(self, resume_only, before_start):
+        frame = self.frame
+        if resume_only and frame.page == Page.END_MATCH_CONFIRM:
+            frame = self._cancel_end_match(frame)
+            if frame.page in cw.ACTIVE_PAGES:
+                self._next = frame
+                return
+        if frame.page not in (Page.MODES, Page.RANK):
+            frame = self._mode_menu(self._home(frame), resume_match=resume_only)
+            if frame.page in cw.ACTIVE_PAGES:
+                self._next = frame
+                return
+        if frame.page == Page.RANK and resume_only:
+            frame = self._go_back(frame, Page.MODES)
+        if frame.page == Page.MODES and not frame.unfinished_match and not resume_only:
+            frame = self._rank_page(frame)
+        if frame.page == Page.MODES and frame.unfinished_match and not resume_only:
+            raise AdvisorError("发现未完成存档，已保留现场。请使用续局入口接管原局")
+        if frame.page == Page.MODES:
+            # 只续同一模式。即使原版配置选择重开，也不在这里结算未完成存档。
+            def button(f):
+                if f.page == Page.MODES and f.unfinished_match and f.menu_mode == self.mode:
+                    return ui.point(f.find(*ui.CONTINUE_MATCH, area=ui.BOTTOM_RIGHT))
+            if not button(frame):
+                raise AdvisorError("未找到同一模式的存档，未重复开局或放弃存档")
+            message = "未确认恢复原存档"
+        elif frame.page == Page.RANK and frame.rank_mode == self.mode and not resume_only:
+            frame = self._select_rank(frame)
+            if frame.page == Page.RANK and frame.rank_mode == self.mode:
+                self.rank_facts = {key: value for key, value in (
+                    ("tier", frame.rank_tier), ("enemy_rank", frame.enemy_rank),
+                    ("affix_count", frame.rank_affixes)) if value is not None}
+
+                if names := getattr(frame, "enemy_affixes", ()):
+                    self.rank_facts["affixes"] = list(names)
+
+            def button(f):
+                if f.page == Page.RANK and f.rank_mode == self.mode:
+                    return ui.point(f.find("开始对局", area=ui.BOTTOM_RIGHT))
+            if not button(frame):
+                raise AdvisorError("未确认开始对局按钮")
+            message = "尚未确认已开局，请核对存档后续跑"
+        else:
+            raise AdvisorError("博弈模式不符，未启动对局")
+        # 开局意图先于点击落盘。收到回执前退出，下一次只查存档。
+        before_start()
+        self.mode_confirmed = True
+        self._next = self._click_to(frame, button, lambda f: f.page in cw.ACTIVE_PAGES,
+                                    message, seconds=25, attempts=1)
+
+    def battle_transition(self, stage, mark):
+        # 进战加载可能持续数十秒。这里只等已发出的出战回执，不重按出战。
+        frame = self._expect(lambda f: f.page in cw.BATTLE_RESULT_PAGES | {Page.CONFIRM_FIGHT},
+                             45, "出战后未确认进入战斗或结算")
+        if frame.page == Page.CONFIRM_FIGHT:
+            self.confirm_battle(stage, mark)
+
+    def confirm_battle(self, stage, mark):
+        def button(f):
+            if f.page == Page.CONFIRM_FIGHT and f.stage in (None, stage):
+                return ui.point(f.find("确认", area=(780, 605, 1280, 830)))
+
+        if not button(self.frame):
+            raise AdvisorError("未能核对本节点的出战确认按钮")
+        mark()
+        self._click_to(self.frame, button, lambda f: f.page in cw.BATTLE_RESULT_PAGES,
+                       "确认出战后未进入战斗", seconds=45, attempts=1)
+
+    def _free_slot_for_orbs(self, frame, stage):
+        # 原版会在此出售或部署。V4 把仍需腾位的棋盘交给顾问决定。
+        return frame, True
+
+    def prepare_board(self, visit_shop):
+        frame = self.frame
+        if frame.preparation_banner:
+            self._next = self._expect(lambda f: f.page != Page.BOARD or not f.preparation_banner,
+                                      8, "备战动画尚未结束")
+            return True
+        advance = frame.board_advance
+        if frame.halo_preview() or advance and advance.text == "选择主角":
+            return False
+        if advance and advance.text in ("开启宝库", "幕后茶歇", "开始茶歇", "前往茶歇", "前往补给"):
+            self._next = self._advance_board(frame, advance)
+            return True
+        if box := self._box_button(frame):
+            self._next = self._open_box(frame, box)
+            return True
+        if frame.reward_orbs() or frame.stage == "1-1" and frame.capacity and not frame.capacity[0]:
+            before = frame
+            frame = self._gather(frame, track_bench=True)
+            self.rewards.observe(before, frame)
+            if frame.page != Page.BOARD:
+                self._next = frame
+                return True
+        if visit_shop and frame.find("商店", area=ui.BOARD_SHOP):
+            self._next = switch_panel(self._observe, self._tap, frame, shop=True)
+            return True
+        return False
+
+    def close_shop(self):
+        stage = self.frame.stage
+        frame = self._observe()
+        if frame.page == Page.SHOP and frame.stage == stage:
+            frame = switch_panel(self._observe, self._tap, frame, shop=False)
+        self._next = frame
+
+    def advance_page(self, page):
+        before = self.frame
+        try:
+            self._advance(page)
+        except cw.CurrencyWarsRecoverable:
+            # 点击回执超时后只接受明确的新页面，不补点旧按钮。
+            fresh = self._wait(lambda f: f.page in cw.ACTIVE_PAGES | {Page.HOME}
+                               and f.action_context != before.action_context, 6)
+            if fresh is None:
+                raise
+            self._next = fresh
+
+    def _advance(self, page):
+        frame = self.frame
+        if frame.page.name != page:
+            raise AdvisorError("转场前画面发生变化")
+        if frame.page == Page.BATTLE:
+            next_frame = self._watch_battle(frame)
+            if next_frame.page == Page.BATTLE:
+                raise AdvisorError("单场战斗等待超时，已保留当前对局")
+        elif frame.page in (Page.NODE_RESULT, Page.MATCH_RESULT):
+            next_frame = self._result_page(frame)
+        elif frame.page == Page.BENCH_FULL and frame.shop_open:
+            next_frame = switch_panel(self._observe, self._tap, frame, shop=False)
+        elif frame.page == Page.HALO_REPLACE:
+            next_frame = self._click_to(
+                frame, lambda f: ui.point(f.find("取消", area=(552, 631, 930, 720)))
+                if f.page == Page.HALO_REPLACE else None,
+                lambda f: f.page == Page.HALO, "未确认已取消光环替换", seconds=8, attempts=1)
+        elif frame.page in self.NAVIGATION:
+            next_frame = self._play_step(frame)
+        else:
+            raise AdvisorError(f"「{frame.page.value}」尚无可验证的转场，未代选或自动退出")
+        self._next = next_frame
+
+    def weekly(self):
+        frame = self.frame or self._observe()
+        if frame.page not in (Page.HOME, Page.WEEKLY):
+            frame = self._home(frame)
+        _, score, _ = self._check_weekly_reward(frame)
+        current = self._observe()
+        if current.page not in (Page.HOME, Page.WEEKLY):
+            raise AdvisorError("核对周积分后未确认已返回安全页面")
+        self._next = current
+        return score

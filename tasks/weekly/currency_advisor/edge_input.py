@@ -1,0 +1,195 @@
+"""V4 专用输入。标准 CDP 后端保持原样，只有本实例使用分段拖动和控制检查。"""
+
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, fields
+import math
+import time
+from typing import Callable
+
+from module.automation.cdp_input import CdpInput as BaseCdpInput
+from module.automation.input_base import input_deadline_reached
+from utils.pause import pause_ctl
+
+from . import AdvisorError
+
+
+_input_guard = ContextVar("advisor_input_guard", default=None)
+
+
+@contextmanager
+def input_guard(check: Callable[[], None]):
+    """在输入派发前检查当前控制许可。嵌套守卫均须通过。"""
+    previous = _input_guard.get()
+
+    def check_all():
+        if previous is not None:
+            previous()
+        check()
+
+    token = _input_guard.set(check_all)
+    try:
+        yield
+    finally:
+        _input_guard.reset(token)
+
+
+def check_input_guard():
+    if (check := _input_guard.get()) is not None:
+        check()
+
+
+@dataclass(frozen=True)
+class DragTiming:
+    """拖拽六阶段时长，单位秒。"""
+    move_to_start: float = 0.0
+    hold: float = 0.0
+    start_drag: float = 0.0
+    move: float = 0.5
+    end_hold: float = 0.0
+    settle: float = 0.0
+
+    def __post_init__(self):
+        for field in fields(self):
+            value = getattr(self, field.name)
+            if not math.isfinite(value) or value < 0:
+                raise ValueError(f"{field.name} 必须为非负有限数值")
+
+
+_drag_timing = ContextVar("cdp_drag_timing", default=None)
+
+
+class _DragUnavailable(Exception):
+    pass
+
+
+@contextmanager
+def drag_timing(timing: DragTiming):
+    """在当前执行上下文中启用分段拖拽。"""
+    if not isinstance(timing, DragTiming):
+        raise TypeError("timing 必须为 DragTiming")
+    token = _drag_timing.set(timing)
+    try:
+        yield
+    finally:
+        _drag_timing.reset(token)
+
+
+class CdpInput(BaseCdpInput):
+    def _begin_dispatch(self):
+        check_input_guard()
+        return super()._begin_dispatch()
+
+    def press_key(self, key, wait_time=0.2):
+        check_input_guard()
+        self.focus()
+        payload = self._get_key_payload(key, "keyDown")
+        if payload is None or not self._begin_dispatch():
+            return False
+        try:
+            self.cloud_game.execute_cdp_cmd("Input.dispatchKeyEvent", {"type": "keyDown", **payload})
+            time.sleep(wait_time)
+        finally:
+            self._dispatch_key_event(key, "keyUp")
+        check_input_guard()
+        return True
+
+    def check_viewport(self):
+        check_input_guard()
+        metrics = self.cloud_game.execute_cdp_cmd("Page.getLayoutMetrics", {})
+        view = (metrics or {}).get("cssVisualViewport") or {}
+        if (view.get("clientWidth"), view.get("clientHeight"), view.get("scale"),
+                view.get("offsetX"), view.get("offsetY")) != (1920, 1080, 1, 0, 0):
+            raise AdvisorError("当前 Edge 可视区域与 1920×1080 输入坐标不一致，已停止输入")
+
+    def mouse_up(self):
+        # 按键释放后 buttons 必须为零。即使暂停或超时，也要尝试释放。
+        try:
+            self.cloud_game.execute_cdp_cmd("Input.dispatchMouseEvent", {
+                "type": "mouseReleased", "button": "left", "buttons": 0,
+                "x": self.last_x, "y": self.last_y, "clickCount": 1, "pointerType": "mouse",
+            })
+            self.logger.debug(f"鼠标释放 ({self.last_x}, {self.last_y})")
+            return True
+        except Exception:
+            return False
+
+    def mouse_move(self, x, y):
+        check_input_guard()
+        if not self._has_driver() or input_deadline_reached(time.monotonic()):
+            return False
+        self.cloud_game.execute_cdp_cmd("Input.dispatchMouseEvent", {
+            "type": "mouseMoved", "x": x, "y": y, "pointerType": "mouse", "buttons": 0,
+        })
+        self.last_x, self.last_y = x, y
+        self.logger.debug(f"V4 鼠标移动 ({x}, {y})")
+        return True
+
+    def mouse_drag(self, start_x, start_y, end_x, end_y, duration=0.5, end_pause=0.0, repeats=1):
+        timing = _drag_timing.get()
+        if timing is None:
+            return super().mouse_drag(start_x, start_y, end_x, end_y, duration, end_pause, repeats)
+
+        def dispatch(event_type, buttons):
+            self.cloud_game.execute_cdp_cmd("Input.dispatchMouseEvent", {
+                "type": event_type,
+                "button": "left" if buttons or event_type == "mouseReleased" else "none",
+                "buttons": buttons,
+                "x": self.last_x, "y": self.last_y,
+                "modifiers": self.active_modifiers,
+                "clickCount": 1 if event_type != "mouseMoved" else 0,
+                "pointerType": "mouse",
+            })
+
+        try:
+            for _ in range(repeats):
+                self._timed_drag(start_x, start_y, end_x, end_y, timing, dispatch)
+            return True
+        except _DragUnavailable:
+            return False
+
+    def _timed_drag(self, start_x, start_y, end_x, end_y, timing, dispatch):
+        def check():
+            pause_ctl.check_stop()
+            if not self._has_driver() or input_deadline_reached(time.monotonic()):
+                raise _DragUnavailable()
+            check_input_guard()
+
+        def wait(seconds):
+            until = time.monotonic() + seconds
+            while True:
+                check()
+                remaining = until - time.monotonic()
+                if remaining <= 0:
+                    return
+                time.sleep(min(1 / 60, remaining))
+
+        def move(x1, y1, x2, y2, seconds, buttons):
+            started = time.monotonic()
+            while True:
+                check()
+                progress = min(1.0, (time.monotonic() - started) / seconds) if seconds else 1.0
+                self.last_x = round(x1 + (x2 - x1) * progress)
+                self.last_y = round(y1 + (y2 - y1) * progress)
+                dispatch("mouseMoved", buttons)
+                if progress >= 1:
+                    return
+                time.sleep(min(1 / 60, max(0, seconds - (time.monotonic() - started))))
+
+        move(self.last_x, self.last_y, start_x, start_y, timing.move_to_start, 0)
+        if not self._begin_dispatch():
+            raise _DragUnavailable()
+        # 即使按下请求报错，浏览器也可能已经收到，必须尝试释放。
+        try:
+            dispatch("mousePressed", 1)
+            wait(timing.hold)
+            dx, dy = end_x - start_x, end_y - start_y
+            distance = math.hypot(dx, dy)
+            fraction = min(1.0, 8 / distance) if distance else 1.0
+            mid_x, mid_y = start_x + dx * fraction, start_y + dy * fraction
+            move(start_x, start_y, mid_x, mid_y, timing.start_drag, 1)
+            move(mid_x, mid_y, end_x, end_y, timing.move, 1)
+            wait(timing.end_hold)
+        finally:
+            dispatch("mouseReleased", 0)
+        wait(timing.settle)

@@ -1,0 +1,131 @@
+from PIL import Image, ImageDraw
+import pytest
+
+from tasks.weekly.currency_advisor.edge_perception import Frame, shop_quote
+from tasks.weekly.currency_wars_strategy import Slot
+from tasks.weekly.currency_wars_ui import Label, Page
+
+
+def labels(*texts):
+    return tuple(Label(text, (400 + i * 70, 306)) for i, text in enumerate(texts))
+
+
+@pytest.mark.parametrize("texts,price,stars,expected", [
+    (("飞霄", "?3"), None, 1, ("飞霄", 3)),
+    (("飞霄Y3",), None, 1, ("飞霄", 3)),
+    (("刃1", "3"), None, 1, ("刃", 3)),
+    (("银狼LV.999", "3"), None, 1, ("银狼LV.999", 3)),
+    (("干冶·刃", "6"), "6", 2, ("千冶·刃", 6)),
+    (("银狼LV.999",), "9", 2, ("银狼LV.999", 9)),
+    (("飞霄", "3"), "6", 2, None),
+    (("飞霄",), None, 2, None),
+    (("飞霄", "6"), None, 1, None),
+])
+def test_shop_quote_uses_visible_prices(texts, price, stars, expected):
+    assert shop_quote(labels(*texts), price, stars=stars) == expected
+
+
+def test_shop_preserves_visual_column_and_two_star_quote(monkeypatch):
+    image = Image.new("RGB", (1920, 1080), (35, 30, 74))
+    marker = Image.open("assets/images/screen/currency_wars/s2_shop_two_star.png")
+    image.paste(marker, (1262, 69))
+    frame = Frame(image, (Label("那刻夏", (1244, 310)),))
+    monkeypatch.setattr(frame, "read_local", lambda *a, **k: "3")
+    offer, = frame.offers
+    assert (offer.column, offer.name, offer.cost, offer.stars) == (3, "那刻夏", 3, 2)
+    monkeypatch.setattr(frame, "read_local", lambda *a, **k: None)
+    del frame.__dict__["offers"]
+    assert not frame.offers
+
+
+@pytest.mark.parametrize("count", [0, 1, 2, 3])
+def test_equipment_frames_ignore_adjacent_card_and_badge(count):
+    image = Image.new("RGB", (1920, 1080), (35, 30, 74))
+    draw = ImageDraw.Draw(image)
+    x, y = 745, 405
+    for center, n in ((x + (x - 960) * .04, count), (x + 142, 3)):
+        for i in range(n):
+            left = round(center + (i - (n - 1) / 2) * 41.5 - 19)
+            draw.rectangle((left, y + 60, left + 37, y + 95), fill=(150, 40, 60),
+                           outline=(232, 186, 70), width=2)
+            if i == 0:
+                draw.rectangle((left - 2, y + 80, left + 14, y + 99), fill=(20, 20, 30))
+    frame = Frame(image, ())
+    assert frame.card_equipment(Slot("front", 0, (x, y), True)) == count
+
+
+def test_refresh_traits_and_catalog_use_explicit_evidence(monkeypatch):
+    image = Image.new("RGB", (1920, 1080), (35, 30, 74))
+    frame = Frame(image, (Label("免费刷新还剩10次", (1618, 490)), Label("羁绊：连击", (100, 100)),
+                          Label("获得额外连击", (100, 140))))
+    monkeypatch.setitem(frame.__dict__, "page", Page.BOARD)
+    assert frame.shop_free_refreshes == 10
+    assert frame.board_traits == ("连击",)
+    marker = Image.open("assets/images/screen/currency_wars/new.png")
+    image.paste(marker, (1085, 190))
+    assert frame.uncollected_investment_columns == frozenset({1})
+
+
+def test_conflicting_refresh_counts_are_unknown():
+    image = Image.new("RGB", (1920, 1080))
+    frame = Frame(image, (Label("免费刷新还剩2次", (1600, 490)), Label("免费刷新还剩3次", (1610, 510))))
+    assert frame.shop_free_refreshes is None
+
+
+def test_stars_ignore_different_color_glow_and_normalize_known_alias():
+    image = Image.new("RGB", (1920, 1080), (35, 30, 74))
+    draw = ImageDraw.Draw(image)
+    x, y = 745, 405
+    for dx, color in ((-11, (150, 223, 255)), (7, (150, 223, 255)), (24, (250, 211, 120))):
+        draw.polygon([(x + dx, y + 32), (x + dx + 6, y + 38),
+                      (x + dx, y + 44), (x + dx - 6, y + 38)], fill=color)
+    frame = Frame(image, (Label("干冶·刃", (1600, 230)),))
+    assert frame.card_stars(Slot("front", 0, (x, y), True)) == 2
+    assert frame.employee_name() == "千冶·刃"
+
+
+def test_special_equipment_frames_and_combined_free_button():
+    image = Image.new("RGB", (1920, 1080), (35, 30, 74))
+    draw = ImageDraw.Draw(image)
+    for left in (920, 962):
+        draw.rectangle((left, 465, left + 37, 502), outline=(70, 225, 255), width=2)
+    frame = Frame(image, (Label("免费刷新还剩2次", (1618, 490)),))
+    assert frame.card_equipment(Slot("front", 0, (960, 405), True)) == 2
+    assert frame.shop_free_refreshes == 2 and frame.shop_refresh_price == 0
+    assert frame.refresh_button.point == (1618, 490)
+
+
+@pytest.mark.parametrize("stars, cost", [(2, "4"), (3, "11"), (4, "3")])
+def test_shop_rejects_impossible_price_for_stars(stars, cost):
+    assert shop_quote(labels("飞霄"), cost, stars=stars) is None
+
+
+def test_three_star_offer_requires_visible_badge_and_separate_quote(monkeypatch):
+    frame = Frame(Image.new("RGB", (1920, 1080), (40, 55, 80)),
+                  (Label("三星", (475, 89)), Label("飞霄", (360, 310))))
+    monkeypatch.setattr(frame, "read_local", lambda *args, **kwargs: "9")
+    offer, = frame.offers
+    assert (offer.column, offer.stars, offer.cost) == (0, 3, 9)
+
+
+def test_r3_shop_catalog_preserves_visual_column():
+    image = Image.new("RGB", (1920, 1080), (35, 30, 74))
+    marker = Image.open("assets/images/screen/currency_wars/new.png")
+    image.paste(marker, (367 + 269 * 3 + 100, 90))
+    image.paste(marker, (375, 700))
+    assert Frame(image, ()).uncollected_shop_columns == (4,)
+
+
+@pytest.mark.parametrize("marks, expected", [([460], {0}), ([1460], {2}), ([], set())])
+def test_r3_investment_new_edges_are_local_and_bilateral(marks, expected):
+    from tasks.weekly.currency_advisor.investment import _outline
+
+    image = Image.new("RGB", (1920, 1080), (15, 15, 15))
+    before = Frame(image.copy(), ())
+    draw = ImageDraw.Draw(image)
+    for x in marks:
+        for side in (-200, 200):
+            draw.rectangle((x + side, 300, x + side + 4, 780), fill="white")
+    draw.rectangle((760, 300, 780, 780), fill="white")
+    draw.rectangle((1140, 400, 1160, 520), fill="white")
+    assert _outline(before, Frame(image, ())) == expected

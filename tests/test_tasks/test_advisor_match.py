@@ -1,0 +1,541 @@
+"""整局使用真实 Runtime、账本、协议校验与动作回执，仅替换游戏和顾问。"""
+
+from dataclasses import asdict, replace
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from tasks.weekly import currency_wars as cw, currency_wars_ui as ui
+from tasks.weekly.currency_advisor import AdvisorError, StalePlan, adapter, edge_choices
+from tasks.weekly.currency_advisor.controller import Runtime
+from tasks.weekly.currency_advisor.edge_match import EdgeMatch
+from tasks.weekly.currency_advisor.executor import Wait
+from tasks.weekly.currency_advisor.ledger import Ledger
+from tasks.weekly.currency_advisor.match import MatchFlow, Progress, View
+from tasks.weekly.currency_advisor.provider import LocalAdvisor
+from tasks.weekly.currency_advisor.session import Lease
+from tasks.weekly.currency_advisor.snapshot import Card, Piece, Snapshot
+from utils.pause import PauseController
+
+
+HOME = View("HOME", active=False)
+OPENING = View("CHOICE", "1-1", "投资环境")
+BOARD = View("BOARD", "1-1")
+FINAL = View("MATCH_RESULT")
+
+
+class Game:
+    verify = staticmethod(edge_choices.receipt)
+
+    def __init__(self):
+        self.view = HOME
+        self.actions, self.requests, self.matches, self.starts = [], [], [], []
+        self.scores = iter(())
+        self.win = True
+        self.control = PauseController()
+        self.result = self.screenshot = self.weekly_score = self.frame = None
+
+    def reset(self, mode, result, on_result):
+        self.result = result
+        self.on_result = on_result
+
+    def observe(self):
+        self.frame = SimpleNamespace(page=ui.Page[self.view.page])
+        return self.view
+
+    def enter(self, resume, before_start):
+        self.starts.append(resume)
+        before_start()
+        self.view = OPENING
+
+    def prepare_board(self, visit_shop):
+        if visit_shop:
+            self.view = replace(self.view, page="SHOP")
+        return visit_shop
+
+    def close_shop(self):
+        self.view = replace(self.view, page="BOARD")
+
+    def advance_page(self, page):
+        if page == "BATTLE":
+            self.view = View("NODE_RESULT", "1-1", node_result="胜") if self.view.stage == "1-1" else FINAL
+        elif page == "NODE_RESULT":
+            self.view = View("BOARD", "2-1")
+        elif page == "MATCH_RESULT":
+            self.result = self.win
+            self.on_result(self.win)
+            self.view = HOME
+        else:
+            raise AssertionError(page)
+
+    def weekly(self):
+        self.weekly_score = next(self.scores)
+        return self.weekly_score
+
+    def read(self):
+        v = self.view
+        empty = Snapshot(v.stage, 10, 90, 3, None, (1, 3), None, None, None, page=v.page, allowed=())
+        if v.page == "CHOICE":
+            return replace(empty, choice_kind=v.title, choices=("甲", "乙"), allowed=("pick",))
+        if v.page == "SHOP":
+            return replace(empty, shop=(Card(1, "甲", 1, 1),), empty=("B1",), allowed=("b",))
+        if v.page == "BOARD":
+            return replace(empty, pieces=(Piece("F1", "甲", 1, 0, "F"),), allowed=("fight",),
+                           investment_results=("已选择投资环境：乙",))
+        return empty
+
+    def dispatch(self, op, before, check):
+        check()
+        self.actions.append(op.wire())
+        self.view = {"pick": BOARD, "fight": View("BATTLE", before.stage)}[op.code]
+
+    def decide(self, q):
+        self.requests.append(q)
+        ops = {"choice_pick": [{"pick": 2}], "prep_plan": [{"fight": True}]}.get(q.scene, [])
+        return dict(t=q.turn, ms=6, rg=4, ops=ops)
+
+    def flow(self, db, kind="single", **kw):
+        def factory(match):
+            self.matches.append(match)
+            return Runtime(self, LocalAdvisor(self.decide), self.control, db, match, wait=Wait(0, 0, 3))
+
+        return MatchFlow(self, db, factory, Lease.acquire(self.control, 20), series="series",
+                         mode="normal", kind=kind, **kw)
+
+
+@pytest.fixture
+def db(tmp_path):
+    with Ledger(tmp_path / "state", "account") as journal:
+        yield journal
+
+
+@pytest.mark.parametrize("win", [True, False])
+def test_cross_plane_and_settlement(db, win):
+    game = Game()
+    game.win = win
+    assert game.flow(db).run() is win
+    assert game.actions == [{"pick": 2}, {"fight": True}, {"fight": True}]
+    assert [q.scene for q in game.requests] == ["opening_goal", "choice_pick", "shop_decision", "prep_plan",
+                                                "shop_decision", "prep_plan"]
+    assert game.requests[-1].context == dict(goal=dict(mode="normal", ms=6, rg=4), investments=["乙"],
+                                             results=[dict(stage="1-1", outcome="胜")])
+    assert db.load_run()["phase"] == "complete"
+    assert db.load_run()["outcome"] is win
+    assert db.pending() is None
+
+
+def test_start_interrupted_then_resume_only(db):
+    game = Game()
+    enter = game.enter
+
+    def crash(resume, save):
+        save()
+        assert db.load_run()["phase"] == "starting"
+        raise ConnectionError
+
+    game.enter = crash
+    with pytest.raises(ConnectionError):
+        game.flow(db).run()
+    game.enter = enter
+    assert game.flow(db).run()
+    assert game.starts == [True]
+
+
+def test_resume_settled_loss_does_not_start_a_new_game(db):
+    game = Game()
+    game.view = FINAL
+    db.save_run(asdict(Progress("series", "series", "normal", "loop", phase="playing")))
+
+    def crash(page):
+        game.on_result(False)
+        assert db.load_run()["phase"] == "settling"
+        game.view = HOME
+        raise ConnectionError
+
+    game.advance_page = crash
+    with pytest.raises(ConnectionError):
+        game.flow(db, "loop").run()
+    assert game.flow(db, "resume").run() is False
+    assert not game.starts and not game.requests
+    assert db.load_run()["completed"] == 1
+
+
+def test_interrupted_fight_is_reconciled_before_moving(db):
+    game = Game()
+    dispatch = game.dispatch
+
+    def crash(op, before, check):
+        dispatch(op, before, check)
+        if op.code == "fight":
+            raise ConnectionError
+
+    game.dispatch = crash
+    with pytest.raises(ConnectionError):
+        game.flow(db).run()
+    assert db.pending().action == {"fight": True}
+    game.dispatch = dispatch
+    assert game.flow(db, "resume").run()
+    assert game.actions == [{"pick": 2}, {"fight": True}, {"fight": True}]
+    assert sum(q.scene == "opening_goal" for q in game.requests) == 1
+    assert db.pending() is None
+
+
+def test_ambiguous_pending_blocks_everything(db):
+    game = Game()
+    db.save_run(asdict(Progress("series", "series", "normal", "single", phase="playing")))
+    tx = db.plan("series", "1-1", db.next_turn(), {"fight": True}, game.read().facts())
+    db.transition(tx, "attempted")
+    with pytest.raises(AdvisorError, match="未决动作"):
+        game.flow(db).run()
+    assert not game.starts and not game.requests
+    assert db.pending().status == "unknown"
+
+
+@pytest.mark.parametrize("scores, expected, matches", [
+    ([(10, 10)], True, 0), ([(1, 10), (1, 10)], False, 1),
+    ([(0, 10), (5, 10), (10, 10)], True, 2),
+    ([(0, 10), (1, 10), (2, 10), (3, 10)], False, 3),
+    ([(0, 10), None], False, 1),
+])
+def test_weekly_uses_scores_and_isolates_games(db, scores, expected, matches):
+    game = Game()
+    game.win = False
+    game.scores = iter(scores)
+    assert game.flow(db, "weekly").run() is expected
+    assert len(game.starts) == matches
+    if scores[-1] is None:
+        assert db.load_run()["phase"] == "scoring"
+        assert db.load_run()["completed"] == matches - 1
+    else:
+        assert db.load_run()["completed"] == matches
+    assert len(set(game.matches)) == max(1, matches)
+    assert all(not q.context for q in game.requests if q.scene == "opening_goal")
+
+
+def test_weekly_score_retry_no_duplicate_match(db):
+    game = Game()
+    game.scores = iter([(0, 10)])
+    with pytest.raises(StopIteration):
+        game.flow(db, "weekly").run()
+    assert db.load_run()["phase"] == "scoring"
+    game.view = BOARD
+    with pytest.raises(AdvisorError, match="领奖"):
+        game.flow(db, "weekly").run()
+    game.view = HOME
+    game.scores = iter([(10, 10)])
+    assert game.flow(db, "weekly").run()
+    assert game.starts == [False]
+
+
+def test_wrong_kind_series_or_earlier_stage_cannot_dispatch(db):
+    game = Game()
+    saved = Progress("series", "series", "normal", "single", phase="playing", stage="2-1")
+    db.save_run(asdict(saved))
+    game.view = BOARD
+    with pytest.raises(AdvisorError, match="入口"):
+        game.flow(db, "loop")
+    with pytest.raises(AdvisorError, match="早于"):
+        game.flow(db).run()
+    db.save_run(asdict(replace(saved, series="another")))
+    with pytest.raises(AdvisorError, match="标识"):
+        game.flow(db, "resume")
+    assert not game.actions
+
+
+def test_stalled_or_missing_outcome_is_not_a_win(db):
+    game = Game()
+    game.view = FINAL
+    game.advance_page = Mock()
+    with pytest.raises(AdvisorError, match="没有进展"):
+        game.flow(db, "resume").run()
+    assert db.load_run()["outcome"] is None
+    assert game.advance_page.call_count == 6
+
+
+def test_decision_budget_and_changed_view_stop(db):
+    game = Game()
+    with pytest.raises(AdvisorError, match="次数上限"):
+        game.flow(db, node_plans=1).run()
+    assert game.actions == [{"pick": 2}]
+    game.view = BOARD
+    game.read = Mock(return_value=replace(game.read(), stage="1-2"))
+    game.prepare_board = lambda visit_shop: False
+    with pytest.raises(StalePlan):
+        game.flow(db).run()
+    assert game.actions == [{"pick": 2}]
+
+
+def test_edge_only_resumes_matching_save_and_marks_before_click():
+    driver = EdgeMatch(Lease.acquire(PauseController(), 10))
+    driver.reset("normal", None, Mock())
+    driver.frame = SimpleNamespace(page=ui.Page.MODES, unfinished_match=True, menu_mode="overclock",
+                                   find=Mock(return_value=ui.Label("继续", (11, 20))))
+    mark = Mock()
+    with pytest.raises(AdvisorError, match="存档"):
+        driver.enter(True, mark)
+    mark.assert_not_called()
+    driver.frame.menu_mode = "normal"
+
+    def click(frame, button, after, message, **kw):
+        mark.assert_called_once()
+        assert button(frame) == (11, 20) and kw["attempts"] == 1
+        return SimpleNamespace(page=ui.Page.BATTLE)
+
+    driver._click_to = click
+    driver.enter(True, mark)
+    assert driver._next.page == ui.Page.BATTLE
+
+
+@pytest.mark.parametrize("appears_during_rank", [False, True])
+def test_new_entry_preserves_unrelated_unfinished_save(appears_during_rank):
+    driver = EdgeMatch(Lease.acquire(PauseController(), 10))
+    driver.reset("normal", None, Mock())
+    driver.frame = SimpleNamespace(page=ui.Page.MODES, unfinished_match=not appears_during_rank,
+                                   menu_mode="normal", find=Mock(return_value=ui.Label("继续", (11, 20))))
+    driver._rank_page = Mock(return_value=SimpleNamespace(page=ui.Page.MODES, unfinished_match=True,
+                                                          menu_mode="normal", find=driver.frame.find))
+    driver._click_to = Mock()
+    mark = Mock()
+    with pytest.raises(AdvisorError, match="续局"):
+        driver.enter(False, mark)
+    mark.assert_not_called()
+    driver._click_to.assert_not_called()
+    assert driver._rank_page.call_count == int(appears_during_rank)
+
+
+def test_weekly_missing_score_retries_scoring_without_starting_again(db):
+    game = Game()
+    game.scores = iter([(0, 10), None])
+    assert not game.flow(db, "weekly").run()
+    assert db.load_run()["phase"] == "scoring"
+    game.scores = iter([(10, 10)])
+    assert game.flow(db, "weekly").run()
+    assert game.starts == [False]
+    assert db.load_run()["phase"] == "complete" and db.load_run()["completed"] == 1
+
+
+def test_combined_shop_without_actions_preserves_board(db):
+    game = Game()
+    game.view = View("SHOP", "1-1")
+    read = game.read
+    game.read = lambda: replace(read(), occupied=())
+    game.decide = lambda q: dict(t=q.turn, ms=0, rg=0, ops=[])
+    game.close_shop = Mock()
+    with pytest.raises(AdvisorError, match="无可执行指令"):
+        game.flow(db, "resume").run()
+    game.close_shop.assert_not_called()
+
+
+def test_rank_metadata_is_saved_before_start(db):
+    game = Game()
+    enter = game.enter
+
+    def start(resume, mark):
+        game.rank_facts = {"tier": 6, "enemy_rank": 43, "affix_count": 3}
+        enter(resume, mark)
+        assert db.load_context(db.load_run()["match"])["effects"] == {"rank": game.rank_facts}
+
+    game.enter = start
+    assert game.flow(db).run()
+    assert game.requests[-1].context["effects"]["rank"]["affix_count"] == 3
+
+
+def test_edge_capture_uses_v4_frame_and_checks_dimensions(monkeypatch):
+    driver = EdgeMatch(Lease.acquire(PauseController(), 10))
+    frame = SimpleNamespace(image=SimpleNamespace(size=(1920, 1080)), a820=True)
+    monkeypatch.setattr(adapter, "capture", lambda: frame)
+    assert driver._capture() is frame
+    frame.image.size = (1280, 720)
+    with pytest.raises(cw.CurrencyWarsUnavailable):
+        driver._capture()
+
+
+def test_edge_navigation_input_uses_guarded_cdp():
+    driver = EdgeMatch(Lease.acquire(PauseController(), 10))
+    frame = SimpleNamespace(page=ui.Page.BOARD)
+    driver.frame = frame
+    device = SimpleNamespace(click=Mock(), drag=Mock())
+    driver._input = lambda: device
+    driver._dispatch_input = Mock(side_effect=lambda fn, *args, **kw: fn(
+        *args, **({"hold": kw["hold"]} if "hold" in kw else {})))
+    driver._tap(frame, (100, 200))
+    device.click.assert_called_once_with((100, 200), driver.lease.check, hold=cw.CLICK_HOLD)
+    driver._tap(frame, (100, 200), hold=cw.BOX_HOLD)
+    device.click.assert_called_with((100, 200), driver.lease.check, hold=cw.BOX_HOLD)
+    driver._drag(frame, (100, 200), (300, 400))
+    device.drag.assert_called_once_with((100, 200), (300, 400), driver.lease.check)
+    with pytest.raises(cw.CurrencyWarsActionUnready):
+        driver._tap(SimpleNamespace(page=ui.Page.BOARD), (100, 200))
+
+
+def test_edge_navigation_parks_before_keyboard_dispatch():
+    driver = EdgeMatch(Lease.acquire(PauseController(), 10))
+    device = SimpleNamespace(park=Mock())
+    driver._input = lambda: device
+    send = Mock()
+    driver._dispatch_input(send, "esc")
+    device.park.assert_called_once_with(driver.lease.check)
+    send.assert_called_once_with("esc")
+
+
+def test_resume_weekly_continues_original_series_after_scoring(db):
+    game = Game()
+    saved = Progress("series", "child", "normal", "weekly", phase="scoring", outcome=True, score=0)
+    db.save_run(asdict(saved))
+    game.scores = iter([(5, 10), (10, 10)])
+    assert game.flow(db, "resume").run()
+    assert game.starts == [False]
+    assert db.load_run()["completed"] == 2
+
+
+def test_resume_ready_weekly_starts_next_match_and_rejects_unrelated_active(db):
+    game = Game()
+    saved = Progress("series", "child", "normal", "weekly", score=5, completed=1)
+    db.save_run(asdict(saved))
+    game.view = BOARD
+    with pytest.raises(AdvisorError, match="resume"):
+        game.flow(db, "resume").run()
+    assert not game.actions
+    game.view = HOME
+    game.scores = iter([(10, 10)])
+    assert game.flow(db, "resume").run()
+    assert game.starts == [False]
+
+
+def test_edge_result_seen_in_action_capture_and_conflict(monkeypatch):
+    driver = EdgeMatch(Lease.acquire(PauseController(), 10))
+    save = Mock()
+    driver.reset("normal", None, save)
+    frame = SimpleNamespace(page=ui.Page.MATCH_RESULT, image=object(), promoted_rank=None,
+                            has=lambda *names, **kw: names == tuple(ui.MATCH_LOSSES))
+    monkeypatch.setattr(adapter, "capture", lambda: frame)
+    driver.capture_action()
+    save.assert_called_once_with(False)
+    frame.has = lambda *names, **kw: True
+    with pytest.raises(cw.CurrencyWarsUnavailable, match="冲突"):
+        driver.capture_action()
+
+
+def test_new_task_cannot_claim_unrelated_active_match(db):
+    game = Game()
+    game.view = BOARD
+    with pytest.raises(AdvisorError, match="resume"):
+        game.flow(db, "weekly").run()
+    assert db.load_run() is None and not game.actions
+    assert game.flow(db, "resume").run()
+    assert not game.starts
+
+
+@pytest.mark.parametrize("already_sent", [True, False])
+def test_confirmation_only_finishes_unsent_second_step(db, already_sent):
+    game = Game()
+    game.view = BOARD
+    tx = db.plan("series", "1-1", db.next_turn(), {"fight": True}, game.read().facts())
+    db.transition(tx, "attempted")
+    db.save_run(asdict(Progress("series", "series", "normal", "single", phase="playing",
+                                stage="1-1", confirmation=tx if already_sent else None)))
+    game.view = View("CONFIRM_FIGHT")
+
+    def confirm(stage, mark):
+        mark()
+        assert db.load_run()["confirmation"] == tx
+        game.view = View("BATTLE", stage)
+
+    game.confirm_battle = Mock(side_effect=confirm)
+    if already_sent:
+        with pytest.raises(AdvisorError, match="未决动作"):
+            game.flow(db).run()
+        game.confirm_battle.assert_not_called()
+        assert db.pending().id == tx
+    else:
+        assert game.flow(db).run()
+        game.confirm_battle.assert_called_once()
+        assert db.pending() is None
+        assert game.actions == [{"fight": True}]  # 只发出了第二个节点的出战
+
+
+def test_battle_monitor_timeout_and_unknown_outcome_cannot_leave():
+    driver = EdgeMatch(Lease.acquire(PauseController(), 10))
+    driver.reset("normal", None, Mock())
+    driver.frame = SimpleNamespace(page=ui.Page.BATTLE)
+    driver._watch_battle = lambda frame: frame
+    with pytest.raises(AdvisorError, match="战斗等待超时"):
+        driver.advance_page("BATTLE")
+    label = ui.Label("返回货币战争", (1234, 999))
+    driver.frame = SimpleNamespace(page=ui.Page.MATCH_RESULT, find=Mock(return_value=label))
+    with pytest.raises(cw.CurrencyWarsUnavailable, match="尚未确认"):
+        driver._tap(driver.frame, label.point)
+
+
+def test_no_implicit_fight_on_empty_decision(db):
+    game = Game()
+    game.view = BOARD
+    game.decide = lambda q: dict(t=q.turn, ms=0, rg=0, ops=[])
+    with pytest.raises(AdvisorError, match="无可执行指令"):
+        game.flow(db, "resume").run()
+    assert not game.actions
+    assert db.load_run()["phase"] == "playing"
+
+
+def test_takeover_recover_uses_active_child_without_dispatch(monkeypatch, tmp_path):
+    from tasks.weekly.currency_advisor import entry
+
+    game = Game()
+    game.view = BOARD
+    path = tmp_path / "state"
+    with Ledger(path, "user") as db:
+        db.save_run(asdict(Progress("series", "child", "normal", "loop", phase="playing", stage="1-1")))
+        tx = db.plan("child", "1-1", db.next_turn(), {"fight": True}, game.read().facts())
+        db.transition(tx, "attempted")
+    monkeypatch.setenv("M7A_ADVISOR_STATE", str(path))
+    monkeypatch.setenv("M7A_ADVISOR_MATCH", "series")
+    monkeypatch.setenv("M7A_ADVISOR_SCOPE", "user")
+    monkeypatch.setenv("M7A_ADVISOR_MODE", "execute")
+    monkeypatch.setattr(adapter, "edge_backend", lambda: game)
+    with pytest.raises(AdvisorError, match="resume"):
+        entry.run(game.control, Mock())
+    game.view = View("BATTLE", "1-1")
+    monkeypatch.setenv("M7A_ADVISOR_MODE", "recover")
+    assert entry.run(game.control, Mock())
+    assert not game.actions
+    with Ledger(path, "user") as db:
+        assert db.pending() is None and db.load_run()["phase"] == "playing"
+        assert db.history("child", "1-1")[0].status == "verified"
+
+
+def test_weekly_full_and_no_score_do_not_request_advice_or_start(db):
+    game = Game()
+    game.scores = iter([None, (10, 10)])
+    with pytest.raises(AdvisorError, match="周积分"):
+        game.flow(db, "weekly").run()
+    assert game.flow(db, "weekly").run()
+    assert not game.starts and not game.requests
+
+
+def test_repeated_loop_on_same_series_does_not_reuse_previous_context(db):
+    game = Game()
+    game.win = False
+    assert not game.flow(db, "loop").run()
+    game.win = True
+    assert game.flow(db, "loop").run()
+    assert len(set(game.matches)) == 2
+    assert [q.context for q in game.requests if q.scene == "opening_goal"] == [{}, {}]
+
+
+def test_r3_one_conversation_from_opening_through_two_planes(db):
+    from tests.test_tasks.test_advisor_runtime import Advisor
+
+    game = Game()
+    advisor = Advisor([], [{"pick": 2}], [], [{"fight": True}], [], [{"fight": True}])
+
+    def factory(match):
+        return Runtime(game, advisor, game.control, db, match, wait=Wait(0, 0, 3))
+
+    flow = MatchFlow(game, db, factory, Lease.acquire(game.control, 20), series="original",
+                     mode="normal", kind="single")
+    assert flow.run()
+    assert [m["scene"] for m in advisor.requests] == ["opening_goal", "choice_pick", "shop_decision",
+                                                       "prep_plan", "shop_decision", "prep_plan"]
+    assert [m["rotate_session"] for m in advisor.requests] == [True] + [False] * 5
+    assert len({m["session_epoch"] for m in advisor.requests}) == 1

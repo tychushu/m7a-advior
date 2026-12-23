@@ -1,0 +1,708 @@
+"""使用可替换的观察、顾问与派发实现，覆盖 V4 底层契约。"""
+
+from dataclasses import replace
+import json
+from unittest.mock import Mock
+
+import pytest
+
+from tasks.weekly.currency_advisor import AdvisorError, InvalidPlan, StalePlan
+from tasks.weekly.currency_advisor.backend import Binding, BoundBackend, economic_receipt, move_receipt
+from tasks.weekly.currency_advisor.controller import Runtime, analyze
+from tasks.weekly.currency_advisor.executor import NotSent, Wait
+from tasks.weekly.currency_advisor.ledger import Ledger, inspect
+from tasks.weekly.currency_advisor.planner import History, validate
+from tasks.weekly.currency_advisor.protocol import Op, parse_decision
+from tasks.weekly.currency_advisor.provider import LocalAdvisor
+from tasks.weekly.currency_advisor.snapshot import Card, Piece, Snapshot
+from tasks.weekly.currency_advisor.telemetry import Stats
+from utils.pause import PauseController
+
+
+NOW = Wait(0, 0, 3)
+
+
+def board(**changes):
+    return replace(Snapshot("1-2", 10, 65, 3, (0, 4), (1, 1), None,
+                            (Card(1, "甲", 1, 1), Card(3, "乙", 3, 1)), 2,
+                            pieces=(Piece("F1", "丙", 1, 0, "F"), Piece("B1", "丁", 1, 0, "F", 2)),
+                            empty=("B2", "B3"), shop_version="a", xp_cost=2,
+                            allowed=("s", "b", "xp", "mv", "swap", "rf", "eq", "craft", "use",
+                                     "fight", "skip", "pick", "reroll")), **changes)
+
+
+class Advisor:
+    def __init__(self, *plans):
+        self.answers = iter(plans)
+        self.requests = []
+
+    def exchange(self, message, *, deadline, check):
+        check()
+        if message["kind"] == "advisor_health":
+            return {"ok": True, "pending": False, "ready": True}
+        if message["kind"] == "cancel":
+            return {"ok": True, "status": "cancelled"}
+        self.requests.append(message)
+        plan = next(self.answers)
+        if callable(plan):
+            return plan(message)
+        return {"ok": True, "decision": {"t": message["turn"], "ms": 10, "rg": 0, "ops": plan}}
+
+
+class Game:
+    def __init__(self, **kw):
+        self.state = board(**kw)
+        self.inputs = []
+        self.fail = {}
+
+    def read(self):
+        return self.state
+
+    def dispatch(self, op, before, check):
+        check()
+        fault = self.fail.get(len(self.inputs))
+        if fault == "not_sent":
+            self.fail.clear()
+            raise NotSent("未发送")
+        self.inputs.append(op.wire())
+        if fault in ("stop", "stale"):
+            return
+        if op.code == "b":
+            c = next(c for c in before.shop if c.column == op.arg)
+            self.state = replace(before, shop=tuple(x for x in before.shop if x != c),
+                                 sold_out=before.sold_out + (op.arg,), gold=before.gold - c.cost,
+                                 empty=before.empty[1:])
+        elif op.code == "xp":
+            self.state = replace(before, level=before.level + 1, gold=before.gold - 2)
+        elif op.code == "rf":
+            self.state = replace(before, shop=(Card(3, "目标", 2, 1),),
+                                 shop_version="next", gold=before.gold - 2)
+        elif op.code == "mv":
+            src, dst = op.arg
+            self.state = replace(before, pieces=tuple(replace(u, slot=dst) if u.slot == src else u
+                                                       for u in before.pieces),
+                                 empty=tuple(src if p == dst else p for p in before.empty),
+                                 capacity=(before.capacity[0] + (src[0] == "B") - (dst[0] == "B"), 1))
+        else:
+            raise AssertionError(op)
+        if fault == "crash":
+            raise RuntimeError("模拟派发后崩溃")
+
+    def verify(self, op, before, after):
+        if self.fail.get(len(self.inputs)-1) == "stop":
+            return "no_effect"
+        return (move_receipt if op.code == "mv" else economic_receipt)(op, before, after)
+
+
+@pytest.fixture
+def journal(tmp_path):
+    with Ledger(tmp_path / "state", "instance") as db:
+        yield db
+
+
+def runtime(game, advisor, db, **kw):
+    return Runtime(game, advisor, PauseController(), db, "match", wait=NOW, **kw)
+
+
+def test_readonly_snapshot_requires_neither_browser_nor_journal():
+    game = Game()
+    advisor = LocalAdvisor(lambda q: {"t": q.turn, "ms": 3, "rg": 0, "ops": [{"b": 3}]})
+    assert analyze(game.read, PauseController(), advisor=advisor).columns == (3,)
+    changed = iter([game.state, replace(game.state, gold=0)])
+    with pytest.raises(StalePlan):
+        analyze(changed.__next__, PauseController(), advisor=advisor)
+    assert not game.inputs
+
+
+def test_local_strategy_shares_validation_and_cannot_edit_history(journal):
+    game = Game()
+    turns = []
+
+    def choose(query):
+        assert query.scene == "prep_plan" and query.snapshot == game.state
+        assert not hasattr(query, "game") and not hasattr(query, "journal")
+        assert query.context["results"] == ["胜"]
+        query.context["results"].clear()
+        turns.append(query.turn)
+        if query.receipts:
+            query.receipts[-1][1].clear()
+            ops = []
+        elif query.correction:
+            assert query.correction.startswith("ms/rg")
+            ops = [{"b": 3}]
+        else:
+            return {"t": query.turn, "ms": 1, "rg": 0, "ops": [{"b": 3}]}
+        return {"t": query.turn, "ms": 3, "rg": 0, "ops": ops}
+
+    run = runtime(game, LocalAdvisor(choose), journal)
+    run.remember(result="胜")
+    assert run.step().status == "verified"
+    assert run.step().status == "skipped"
+    assert len(turns) == 3 and turns[0] < turns[1] < turns[2]
+    assert game.inputs == [{"b": 3}]
+    assert run.session.receipts[-1][1] == {"b": 3}
+    assert run.session.context["results"] == ["胜"]
+
+
+def test_local_strategy_loses_control_before_return(journal):
+    game = Game(hp=30, choices=("资源（新图鉴）",))
+
+    def choose(query):
+        assert query.scene == "choice_pick" and query.snapshot.choices == ("资源",)
+        run.invalidate()
+        return {"t": query.turn, "ms": 0, "rg": 0, "ops": [{"pick": 1}]}
+
+    run = runtime(game, LocalAdvisor(choose), journal)
+    with pytest.raises(StalePlan):
+        run.step()
+    assert not game.inputs and not journal.pending()
+
+
+def test_order_and_incremental_session(journal):
+    game = Game()
+    advisor = Advisor([{"rf": [4, "目标"]}, {"xp": 5}, {"b": 3}], [], [])
+    run = runtime(game, advisor, journal)
+    result = run.step()
+    assert game.inputs == [{"b": 3}, {"xp": 5}, {"xp": 5}, {"rf": [4, "目标"]}]
+    assert result.status == "replan" and result.spent == 9
+    assert all(r.status == "verified" for r in journal.history("match", "1-2"))
+    assert run.step().status == "skipped"
+    assert run.step().status == "unchanged"
+    message = advisor.requests[-1]
+    assert not message["rotate_session"]
+    delta = json.loads(message["prompt"].split("\n")[-1])
+    assert delta["delta"] and "shop" in delta and "hp" not in delta
+    run.remember(summary="进度", result="胜")
+    game.state = replace(game.state, stage="2-1")
+    run.step()
+    assert not advisor.requests[-1]["rotate_session"]
+    assert "delta" not in json.loads(advisor.requests[-1]["prompt"].split("\n")[-1])
+    assert "进度" in advisor.requests[-1]["prompt"]
+
+
+def test_bad_plan_has_only_one_field_correction(journal):
+    advisor = Advisor([{"b": 2}], [{"b": 2}])
+    game = Game()
+    with pytest.raises(InvalidPlan):
+        runtime(game, advisor, journal).step()
+    first, last = advisor.requests
+    assert "shop_version" not in last["prompt"] and last["turn"] > first["turn"]
+    assert not game.inputs and not journal.pending()
+
+
+def test_budget_and_dependency_stop(journal):
+    game = Game(gold=5)
+    advisor = Advisor([{"xp": 6}, {"rf": [2]}])
+    assert runtime(game, advisor, journal).step().status == "budget"
+    assert game.inputs == [{"xp": 6}, {"xp": 6}]
+
+
+def test_unknown_blocks_and_never_replays(journal):
+    game = Game()
+    game.fail[0] = "stale"
+    run = runtime(game, Advisor([{"b": 1}, {"b": 3}]), journal)
+    with pytest.raises(AdvisorError, match="回执不明"):
+        run.step()
+    with pytest.raises(AdvisorError, match="未决"):
+        run.step()
+    assert run.recover() == "unknown"
+    assert journal.pending().status == "unknown"
+    assert len(game.inputs) == 1
+
+
+def test_restart_recovers_sent_order_without_resending(tmp_path):
+    path = tmp_path / "state"
+    game = Game()
+    game.fail[0] = "crash"
+    with Ledger(path, "account") as db:
+        run = runtime(game, Advisor([{"b": 3}]), db)
+        for result in "胜败胜败":
+            run.remember(result=result)
+        with pytest.raises(RuntimeError):
+            run.step()
+    with Ledger(path, "account") as db:
+        run = runtime(game, Advisor([]), db)
+        assert run.session.context["results"] == list("败胜败")
+        assert run.recover() == "verified"
+        assert not db.pending()
+        assert History.read(db.history("match", "1-2")).bought == {"乙"}
+    assert len(game.inputs) == 1 and inspect(path, "account")[0].status == "verified"
+
+
+@pytest.mark.parametrize("fault,expected", [(None, "verified"), ("not_sent", "rolled_back"),
+                                           ("stop", "rolled_back"), ("stale", "unknown")])
+def test_swap_and_compensation(journal, fault, expected):
+    game = Game()
+    game.fail[1] = fault
+    run = runtime(game, Advisor([{"swap": ["B1", "F1"]}]), journal)
+    if expected == "unknown":
+        with pytest.raises(AdvisorError, match="回执不明"):
+            run.step()
+        assert len(game.inputs) == 2 and journal.interrupted_swap()
+    else:
+        assert run.step().status == expected
+        assert not journal.interrupted_swap()
+        assert next(u.name for u in game.state.pieces if u.slot == "F1") == (
+            "丁" if expected == "verified" else "丙")
+
+
+def test_interrupted_swap_between_steps_is_not_clear(journal):
+    game = Game()
+    initial = game.state
+    journal.begin_swap(dict(match="match", turn=1, before=initial.facts(), stage="1-2",
+                            incoming="B1", outgoing="F1", spare="B2"))
+    game.dispatch(Op("mv", ("F1", "B2")), initial, lambda: None)
+    run = runtime(game, Advisor([]), journal)
+    assert run.recover() == "unknown"
+    with pytest.raises(AdvisorError, match="未决"):
+        run.step()
+    game.state = initial
+    assert run.recover() == "no_effect" and not journal.interrupted_swap()
+    assert len(game.inputs) == 1
+
+
+def test_swap_waits_for_matching_population(journal):
+    game = Game()
+    send = game.dispatch
+
+    def stale_population(op, before, check):
+        send(op, before, check)
+        game.state = replace(game.state, capacity=before.capacity)
+
+    game.dispatch = stale_population
+    run = runtime(game, Advisor([{"swap": ["B1", "F1"]}]), journal)
+    with pytest.raises(AdvisorError, match="回执不明"):
+        run.step()
+    assert run.recover() == "unknown"
+    assert game.inputs == [{"mv": ["F1", "B2"]}]
+
+
+def test_capability_filter_and_custom_binding(journal):
+    game = Game()
+    backend = BoundBackend(game.read, {"b": Binding(game.dispatch, economic_receipt)})
+    assert backend.read().allowed == ("b", "skip")
+    run = runtime(backend, Advisor([{"b": 1}, {"rf": [1]}], []), journal)
+    assert run.step().status == "skipped" and not game.inputs
+
+
+def test_invalidated_during_request(journal):
+    game = Game()
+
+    def takeover(msg):
+        run.invalidate()
+        return {"ok": True, "decision": {"t": msg["turn"], "ms": 5, "rg": 2, "ops": [{"b": 1}]}}
+
+    run = runtime(game, Advisor(takeover), journal)
+    with pytest.raises(StalePlan):
+        run.step()
+    assert not game.inputs
+
+
+def test_multisets_and_equipment_capacity():
+    state = board(inventory=("A", "A", "B"), recipes=(("A", "A", "C"),))
+    raw = dict(t=1, ms=0, rg=0, ops=[{"craft": ["A", "A", "F1"]}, {"eq": ["B", "F1"]}])
+    plan = parse_decision(raw, state, 1)
+    validate(plan, state, History())
+    with pytest.raises(InvalidPlan, match="材料不足"):
+        validate(plan, replace(state, inventory=("A", "B")), History())
+    with pytest.raises(InvalidPlan, match="装备已满"):
+        validate(plan, replace(state, pieces=(Piece("F1", "甲", 1, 2),)), History())
+
+
+def test_no_image_without_whitelist_and_low_hp(journal):
+    game = Game(choices=("投资（未解锁图鉴）",), hp=40)
+    image, vision = Mock(), Mock()
+    advisor = Advisor([])
+    run = runtime(game, advisor, journal, vision=vision, redacted_image=image)
+    run.step(scene="choice_pick")
+    prompt = advisor.requests[0]["prompt"]
+    assert "未解锁图鉴" not in prompt
+    assert advisor.requests[0]["image_b64"] is None
+    image.assert_not_called()
+    vision.assert_not_called()
+
+
+def test_image_failure_text_only_and_telemetry(journal):
+    def reject_image(message):
+        assert message["image_b64"] == "private"
+        raise AdvisorError("拒收")
+
+    game = Game()
+    events = []
+    advisor = Advisor(reject_image, [], [])
+    run = runtime(game, advisor, journal, vision=Mock(side_effect=AdvisorError("失败")),
+                  redacted_image=lambda: "private", emit=Stats(events.append))
+    run.step(reason="unknown_popup")
+    assert advisor.requests[1]["image_b64"] is None
+    game.state = replace(game.state, gold=8)
+    run.step(reason="unknown_popup")
+    assert advisor.requests[2]["image_b64"] is None
+    assert not any("private" in e or "prompt" in e for e in events)
+
+
+def test_manual_no_effect_requires_identity_and_unchanged_facts(journal):
+    game = Game()
+    game.fail[0] = "stale"
+    run = runtime(game, Advisor([{"b": 3}]), journal)
+    with pytest.raises(AdvisorError):
+        run.step()
+    tx = journal.pending().id
+    with pytest.raises(AdvisorError, match="编号"):
+        run.recover(confirmed_no_effect=tx + 1)
+    original = game.state
+    game.state = replace(original, gold=8)
+    with pytest.raises(AdvisorError, match="盘面"):
+        run.recover(confirmed_no_effect=tx)
+    game.state = original
+    assert run.recover(confirmed_no_effect=tx) == "no_effect"
+    assert journal.pending() is None and len(game.inputs) == 1
+
+
+def test_drive_refresh_uses_only_new_catalog(journal):
+    game = Game()
+    advisor = Advisor([{"rf": [1]}], [{"b": 3}])
+    run = runtime(game, advisor, journal)
+    result = run.drive(max_plans=2)
+    assert result.spent == 4 and game.inputs == [{"rf": [1]}, {"b": 3}]
+    data = json.loads(advisor.requests[-1]["prompt"].split("\n")[-1])
+    assert data["delta"] and data["receipts"][-1][2] == "verified"
+    assert data["shop"][0]["name"] == "目标"
+    assert advisor.requests[-1]["turn"] > advisor.requests[0]["turn"]
+
+
+def test_drive_stops_without_progress(journal):
+    game = Game()
+    advisor = Advisor([{"rf": [3, "甲"]}])
+    run = runtime(game, advisor, journal)
+    assert run.drive(max_plans=4).status == "replan"
+    assert not game.inputs and len(advisor.requests) == 1
+
+
+def test_refresh_stops_on_reserve_before_next_free_roll(journal):
+    game = Game()
+    send = game.dispatch
+
+    def free_next(op, before, check):
+        send(op, before, check)
+        game.state = replace(game.state, refresh_cost=0, free_refreshes=1)
+
+    game.dispatch = free_next
+    advisor = LocalAdvisor(lambda q: {"t": q.turn, "ms": 10, "rg": 8, "ops": [{"rf": [4]}]})
+    result = runtime(game, advisor, journal).step()
+    assert result.status == "replan" and result.spent == 2
+    assert game.inputs == [{"rf": [4]}]
+
+
+def test_rejected_moves_suppressed_at_same_board(journal):
+    game = Game()
+    op = {"mv": ["B1", "F1"]}
+    run = runtime(game, Advisor([op], [], [op]), journal)
+    assert run.step().status == "skipped"
+    record, = journal.history("match", "1-2")
+    assert record.status == "rejected" and record.reason == "target_occupied"
+    run.invalidate()
+    with pytest.raises(StalePlan):
+        run.step()
+    assert not game.inputs
+
+
+def test_moved_target_can_receive_equipment_through_bindings(journal):
+    game = Game(inventory=("光能电池",))
+
+    def equip(op, before, check):
+        check()
+        game.inputs.append(op.wire())
+        game.state = replace(before, inventory=(), pieces=tuple(
+            replace(u, gear=1) if u.slot == op.arg[-1] else u for u in before.pieces))
+
+    def verify(op, before, state):
+        target = next(p for p in state.pieces if p.slot == op.arg[-1])
+        return "verified" if target.gear == 1 and not state.inventory else "unknown"
+
+    backend = BoundBackend(game.read, {"mv": Binding(game.dispatch, move_receipt),
+                                      "eq": Binding(equip, verify)})
+    plan = [{"eq": ["光能电池", "F1"]}, {"swap": ["B1", "F1"]}]
+    assert runtime(backend, Advisor(plan), journal).step().status == "verified"
+    assert game.inputs[-1] == plan[0]
+
+
+def test_full_bench_requires_merge_and_no_rebuy():
+    state = board(empty=())
+    plan = parse_decision(dict(t=1, ms=5, rg=0, ops=[{"b": 1}]), state, 1)
+    with pytest.raises(InvalidPlan, match="备席已满"):
+        validate(plan, state, History())
+    merged = replace(state, pieces=(Piece("B1", "甲", 1, 0), Piece("B2", "甲", 1, 0)))
+    validate(plan, merged, History(sold={"甲"}))
+    with pytest.raises(InvalidPlan, match="消费"):
+        validate(plan, merged, History(consumed={("a", 1)}))
+    with pytest.raises(InvalidPlan, match="回买"):
+        validate(plan, board(), History(sold={"甲"}))
+
+
+def test_protected_sale_and_tool_limits():
+    state = board(inventory=("拆装扳手",), bag_space=0)
+    plan = parse_decision(dict(t=1, ms=0, rg=0, ops=[{"s": 1}]), state, 1)
+    with pytest.raises(InvalidPlan, match="卖出"):
+        validate(plan, state, History(bought={"丁"}))
+    state = replace(state, pieces=(Piece("B1", "丁", 1, 1),))
+    with pytest.raises(InvalidPlan, match="卖出"):
+        validate(plan, state, History())
+    plan = parse_decision(dict(t=1, ms=0, rg=0, ops=[{"use": ["拆装扳手", "B1"]}]), state, 1)
+    with pytest.raises(InvalidPlan, match="空位"):
+        validate(plan, state, History())
+
+
+@pytest.mark.parametrize("op", [{"pick": 1}, {"reroll": "all"}, {"fight": True}, {"s": 1},
+                                {"craft": ["A", "A", "F1"]}, {"use": ["投影仪", "B1"]}])
+def test_backend_can_supply_a_single_action_without_owning_orchestration(journal, op):
+    game = Game(choices=("甲",) if "pick" in op or "reroll" in op else (), rerolls=("all",),
+                inventory=("A", "A", "投影仪"), recipes=(("A", "A", "C"),))
+    code = next(iter(op))
+
+    def send(action, state, check):
+        check()
+        game.inputs.append(action.wire())
+        game.state = replace(state, page="completed")
+
+    def receipt(action, before, current):
+        return "verified" if current.page == "completed" else "unknown"
+
+    backend = BoundBackend(game.read, {code: Binding(send, receipt)})
+    assert runtime(backend, Advisor([op]), journal).step().status == "verified"
+    assert game.inputs == [op]
+
+
+def test_first_prep_compacts_large_roster_and_rotates_with_memo(journal, monkeypatch):
+    from tasks.weekly.currency_advisor.entry import _session_settings
+
+    monkeypatch.setenv("M7A_ADVISOR_SESSION_ROUNDS", "2")
+    monkeypatch.setenv("M7A_ADVISOR_MEMO", "保留备忘")
+    game = Game(page="CHOICE", choices=("甲",))
+    advisor = Advisor([], [], [])
+    run = runtime(game, advisor, journal, **_session_settings())
+    run.step()
+    pieces = tuple(Piece(f"B{i}", "员工" + str(i), 2, 3, "FR", equipment=("装备一", "装备二", "装备三"),
+                         cost=4, portrait="local-only") for i in range(1, 19))
+    game.state = board(page="SHOP", pieces=pieces, empty=(), inventory=("散件",) * 12,
+                       recipes=tuple(("甲", "乙", f"成品{i}") for i in range(40)))
+    for name in "胜负胜胜":
+        run.remember(result=name)
+    run.step()
+    prompt = advisor.requests[-1]["prompt"]
+    data = json.loads(prompt.split("\n")[-1])
+    assert "delta" not in data and "piece_fields" in data and len(data["pieces"]) == 18
+    assert len(prompt) <= 4000 and "local-only" not in prompt and len(data["recipes"]) == 40
+    game.state = replace(game.state, gold=7)
+    run.step()
+    last = advisor.requests[-1]
+    assert last["rotate_session"] and "保留备忘" in last["prompt"]
+    assert json.loads(last["prompt"].split("\n")[-1])["context"]["results"] == list("负胜胜")
+    monkeypatch.setenv("M7A_ADVISOR_SESSION_ROUNDS", "0")
+    with pytest.raises(AdvisorError):
+        _session_settings()
+
+
+def test_high_cost_alerts_survive_restart_and_exclude_purchases(journal):
+    game = Game(page="SHOP", occupied=(("front", 1, 1, 0), ("bench", 1, 1, 0)))
+    run = runtime(game, Advisor([{"b": 3}], []), journal)
+    run.step()
+    game.state = replace(game.state, stage="2-1", pieces=game.state.pieces + (
+        Piece("B2", "乙", 1, 0, cost=4), Piece("B3", "新角色", 1, 0, cost=5)),
+        occupied=game.state.occupied + (("bench", 2, 1, 0), ("bench", 3, 1, 0)), empty=())
+    run.step()
+    resumed = runtime(game, Advisor([]), journal)
+    assert resumed.session.context["drops"] == [["2-1", ["新角色"]]]
+    assert resumed.session.context["summary"]["stage"] == "2-1"
+
+
+def test_image_supplier_failure_downgrades_and_telemetry_cannot_break_receipts(journal):
+    def image_request(message):
+        assert "image" in message["state"]["allowed"]
+        return {"ok": True, "decision": {"t": message["turn"], "image": True}}
+
+    game = Game()
+    advisor = Advisor(image_request, [{"b": 1}], [])
+    image = Mock(side_effect=OSError("unavailable"))
+    stats = Stats(Mock(side_effect=OSError("log")))
+    run = runtime(game, advisor, journal, redacted_image=image, emit=stats)
+    assert run.step().status == "verified"
+    run.step()
+    assert image.call_count == 1 and stats.counts["write_failure"] == 1
+    assert all(m["image_b64"] is None and "image" not in m["state"]["allowed"] for m in advisor.requests[1:])
+    for status in ("planned", "attempted", "verified"):
+        assert stats.counts["action." + status] == 1
+
+
+@pytest.mark.parametrize("change_both", [True, False])
+def test_halo_all_rechecks_before_each_free_click(journal, change_both):
+    from tasks.weekly.currency_advisor.edge_choices import receipt
+
+    game = Game(page="HALO", choices=("甲", "乙"), choice_kind="主角光环", halo_target="F1",
+                rerolls=("left", "right", "all"), allowed=("reroll", "pick"),
+                choice_counts=(("reroll:left", 2), ("reroll:right", 2), ("reroll:all", 1)))
+
+    def dispatch(op, before, check):
+        game.inputs.append(op.arg)
+        count = 2 - len(game.inputs)
+        names = ("丙", "丁" if change_both or not count else "乙")
+        game.state = replace(before, choices=names, rerolls=("left", "right") if count else (),
+                             choice_counts=(("reroll:left", count), ("reroll:right", count)) if count else ())
+
+    game.dispatch, game.verify = dispatch, receipt
+    result = runtime(game, Advisor([{"reroll": "all"}]), journal).step()
+    assert result.status == ("replan" if change_both else "verified")
+    assert game.inputs == (["left"] if change_both else ["left", "right"])
+    assert all(r.status == "verified" for r in journal.history("match", game.state.stage))
+
+
+def test_target_occupied_during_advice_is_recorded_before_abort(journal):
+    game = Game()
+
+    def occupy(msg):
+        game.state = replace(game.state, empty=("B3",), pieces=game.state.pieces + (Piece("B2", "戊", 1, 0),))
+        return {"ok": True, "decision": {"t": msg["turn"], "ms": 0, "rg": 0, "ops": [{"mv": ["F1", "B2"]}]}}
+
+    with pytest.raises(StalePlan):
+        runtime(game, Advisor(occupy), journal).step()
+    record, = journal.history("match", game.state.stage)
+    assert (record.status, record.reason) == ("rejected", "target_occupied")
+    assert not game.inputs and not journal.pending()
+
+
+@pytest.mark.parametrize("by_plane", [True, False])
+def test_r3_opening_choice_and_real_planes_use_same_chat(journal, by_plane):
+    from tasks.weekly.currency_advisor.session import Lease
+
+    advisor = Advisor(*[[] for _ in range(6)])
+    run = runtime(Game(), advisor, journal, rotate_on_plane=by_plane)
+    lease = Lease.acquire(run.control, 10)
+    for scene, stage in (("opening_goal", None), ("choice_pick", "choice/CHOICE/投资环境"),
+                         ("prep_plan", "1-1"), ("choice_pick", "choice/CHOICE/投资策略"),
+                         ("prep_plan", "2-1"), ("prep_plan", "2-1")):
+        if len(advisor.requests) == 5:
+            run.refresh()
+        run.session.decide(board(stage=stage, allowed=()), lease, scene=scene)
+    assert [m["rotate_session"] for m in advisor.requests] == [True, False, False, False, by_plane, False]
+    assert all("delta" not in json.loads(m["prompt"].splitlines()[-1]) for m in advisor.requests)
+    assert len({m["session_epoch"] for m in advisor.requests}) == 1
+
+
+@pytest.mark.parametrize("bad", ['[]', '{"locked_synergies":["甲"]}', '{"locked_synergies":[["甲","甲"]]}',
+                                 '{"locked_synergies":[["甲","乙"],["乙","甲"]]}', '{"prefer_new_cards":1}',
+                                 '{"extra":true}', '{"prefer_new_cards":true,"prefer_new_cards":false}'])
+def test_invalid_opening_goals_are_rejected(bad, tmp_path):
+    from tasks.weekly.currency_advisor import objectives
+
+    file = tmp_path / "goals.json"
+    file.write_text(bad)
+    with pytest.raises(AdvisorError):
+        objectives.load(file)
+
+
+def test_objectives_frozen_per_match_and_low_hp_hides_collection(journal, monkeypatch, tmp_path):
+    from tasks.weekly.currency_advisor.entry import _session_settings
+    from tasks.weekly.currency_advisor.session import Lease
+
+    path = tmp_path / "goals.json"
+    path.write_text('{"locked_synergies":[["甲","乙"]],"prefer_new_cards":false}')
+    monkeypatch.setenv("M7A_ADVISOR_GOALS", str(path))
+    advisor = Advisor([])
+    run = runtime(Game(), advisor, journal, **_session_settings())
+    run.session.decide(board(allowed=(), hp=None), Lease.acquire(run.control, 10), scene="opening_goal")
+    params = json.loads(advisor.requests[0]["prompt"].splitlines()[-1])["context"]["objectives"]
+    assert params == {"priority": "victory", "locked_synergies": [["甲", "乙"]],
+                      "prefer_new_cards": False, "prefer_new_investments": True}
+    path.write_text("{}")
+    queries = []
+
+    def choose(q):
+        queries.append(q)
+        return dict(t=q.turn, ops=[], ms=0, rg=0)
+
+    game = Game(hp=40)
+    resumed = runtime(game, LocalAdvisor(choose), journal, **_session_settings(journal.load_context("match")))
+    resumed.step()
+    assert queries[-1].context["objectives"] == {"priority": "victory"}
+    game.state = replace(game.state, hp=41)
+    resumed.step()
+    assert queries[-1].context["objectives"] == params
+    assert _session_settings()["objectives"]["locked_synergies"] == []
+
+
+@pytest.mark.parametrize("ops", [[{"xp": 5}], [{"b": 3}, {"b": 1}], [{"rf": [2]}], [{"fight": True}],
+                                 [{"swap": ["B1", "F1"]}], [{"reroll": "all"}]])
+def test_controlled_step_one_transaction_only(journal, ops):
+    game, advisor = Game(page="BOARD"), Advisor(ops, ops)
+    run = runtime(game, advisor, journal, single_step=True)
+    if ops == [{"xp": 5}]:
+        assert run.step(expected_view=("BOARD", "1-2")).status == "verified"
+        assert game.inputs == ops and game.state.level == 4
+        assert len(journal.history("match", "1-2")) == 1
+        assert json.loads(advisor.requests[0]["prompt"].splitlines()[-1])["context"]["single_step"]
+    else:
+        with pytest.raises(AdvisorError):
+            run.step(expected_view=("BOARD", "1-2"))
+        assert game.inputs == []
+    with pytest.raises(AdvisorError):
+        run.drive(max_plans=1)
+
+
+@pytest.mark.parametrize("case", ["shop", "no_run", "settling", "mode", "stage", "pending", "swap", "series", "execute"])
+def test_step_entry_borrows_original_match_without_advancing(tmp_path, monkeypatch, case):
+    from dataclasses import asdict
+    from types import SimpleNamespace
+    from tasks.weekly import currency_wars as cw
+    from tasks.weekly.currency_advisor import entry, executor
+    from tasks.weekly.currency_advisor.match import Progress
+    from tasks.weekly.currency_wars_ui import Page
+
+    state = tmp_path / "db"
+    monkeypatch.setattr(cw, "cfg", SimpleNamespace(currencywars_type="normal"))
+    for key, val in dict(MODE="execute" if case == "execute" else "step", STATE=str(state), SCOPE="test",
+                         MATCH="other" if case == "series" else "series", MAX_PLANS="12").items():
+        monkeypatch.setenv("M7A_ADVISOR_" + key, val)
+    saved = asdict(Progress("series", "series/child", "normal", "single", phase="playing", stage="1-2"))
+    if case == "settling":
+        saved.update(phase="settling", outcome=False)
+    if case == "mode":
+        saved.update(mode="overclock")
+    game = Game(page="SHOP", allowed=("b",))
+    with Ledger(state, "test") as db:
+        if case != "no_run":
+            db.save_run(saved)
+        if case == "pending":
+            tx = db.plan("series/child", "1-2", 1, {"b": 1}, game.state.facts())
+            db.transition(tx, "attempted")
+        if case == "swap":
+            db.begin_swap({"match": "series/child"})
+    advisor = Advisor([{"b": 3}])
+    monkeypatch.setattr(entry, "SocketAdvisor", lambda path: advisor)
+    monkeypatch.setattr(executor, "sleep", lambda seconds: None)
+    monkeypatch.setattr(entry.adapter, "capture", lambda: SimpleNamespace(
+        page=Page.SHOP, stage="2-1" if case == "stage" else "1-2"))
+    monkeypatch.setattr(entry.adapter, "edge_backend", lambda **kwargs: game)
+    if case == "shop":
+        assert entry.run(PauseController(), Mock(), takeover=True)
+        assert game.inputs == [{"b": 3}]
+        assert [q["scene"] for q in advisor.requests] == ["shop_decision"]
+    else:
+        with pytest.raises(AdvisorError):
+            entry.run(PauseController(), Mock(), takeover=True)
+        assert not game.inputs and not advisor.requests
+    with Ledger(state, "test") as db:
+        assert db.load_run() == (None if case == "no_run" else saved)
+        if case == "shop":
+            assert db.history("series/child", "1-2")[0].status == "verified"
+            assert not db.history("series", "1-2")
+
+
+def test_low_hp_clears_shop_marks_in_delta(journal):
+    game = Game(uncollected_columns=(3,))
+    advisor = Advisor([], [])
+    run = runtime(game, advisor, journal)
+    run.step()
+    game.state = replace(game.state, hp=40)
+    run.step()
+    first, second = [json.loads(m["prompt"].splitlines()[-1]) for m in advisor.requests]
+    assert first["uncollected_columns"] == [3]
+    assert second["delta"] and second["uncollected_columns"] is None

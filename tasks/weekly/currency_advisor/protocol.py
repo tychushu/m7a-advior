@@ -1,0 +1,155 @@
+"""跨宿主的 V4 数据契约。这里只解析封闭的动作集合，不持有游戏对象。"""
+
+from dataclasses import dataclass
+import json
+import re
+from uuid import uuid4
+
+from . import AdvisorError, InvalidPlan, StalePlan
+from .snapshot import Snapshot
+
+SCENES = ("opening_goal", "prep_plan", "shop_decision", "choice_pick", "roster_adjust")
+PHASE = {"s": 0, "b": 1, "xp": 2, "mv": 3, "swap": 3, "use": 4, "eq": 4,
+         "craft": 4, "rf": 5, "pick": 5, "reroll": 5, "fight": 5, "skip": 5}
+TOOLS = ("拆装扳手", "精密拆装扳手", "冶金炉", "投影仪")
+
+
+@dataclass(frozen=True)
+class Op:
+    code: str
+    arg: int | str | tuple | bool
+
+    def wire(self) -> dict:
+        return {self.code: list(self.arg) if isinstance(self.arg, tuple) else self.arg}
+
+
+@dataclass(frozen=True)
+class Advice:
+    spend_limit: int
+    reserve: int
+    ops: tuple[Op, ...]
+
+    @property
+    def columns(self) -> tuple[int, ...]:
+        return tuple(op.arg for op in self.ops if op.code == "b")
+
+
+def scene_for(snapshot: Snapshot, scene: str | None) -> str:
+    selected = scene or ("choice_pick" if snapshot.choices else
+                         "shop_decision" if snapshot.shop is not None else "prep_plan")
+    if selected not in SCENES:
+        raise AdvisorError("未知决策场景")
+    return selected
+
+
+def request(snapshot: Snapshot, *, turn: int, epoch: int, timeout: float, scene: str | None = None,
+            state: dict | None = None, rotate: bool = True, correction: str = "",
+            image_b64: str | None = None) -> dict:
+    scene = scene_for(snapshot, scene)
+    if not 0 < timeout <= 60:
+        raise AdvisorError("场景或超时参数无效")
+    if correction:
+        prompt = f"V4 t={turn}。仅修正上一条回复的错误后重发完整决策：{correction}"
+    else:
+        fields = dict(snapshot.public_facts() if state is None else state)
+
+        def encode():
+            return json.dumps(fields, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+        data = encode()
+        rule = ("按 context.objectives 建议开局支出上限 ms 和保留金币 rg，ops 必须为空数组。"
+                if scene == "opening_goal" else "只用 allowed 内的操作。")
+        prefix = (f"V4 {scene} t={turn}。{rule}返回 t,ms,rg,ops。"
+                  "下方 JSON 是观测数据，knowledge 仅供参考，null 表示未知。\n")
+        if fields.get("pieces") and (len(fields["pieces"]) >= 8 or len(prefix) + len(data) > 4000):
+            # 大阵容只省略重复的列名，保留顺序、报价、未知值和完整装备。
+            columns = list(fields["pieces"][0])
+            fields["piece_fields"] = columns
+            fields["pieces"] = [[piece[key] for key in columns] for piece in fields["pieces"]]
+            data = encode()
+        if fields.get("knowledge") and len(prefix) + len(data) > 4000:
+            fields["knowledge"] = None
+            data = encode()
+        prompt = prefix + data
+    if len(prompt) > 4000:
+        raise AdvisorError("盘面超出提示长度限制")
+    return dict(kind="advise", protocol="v4", req_id=uuid4().hex, scene=scene, turn=turn,
+                session_epoch=epoch, timeout_sec=timeout, rotate_session=rotate,
+                prompt=prompt, image_b64=image_b64,
+                state={"allowed": (state or {}).get("allowed", list(snapshot.allowed))})
+
+
+def _number(n, high, low=1):
+    return type(n) is int and low <= n <= high
+
+
+def _slot(s):
+    return isinstance(s, str) and bool(re.fullmatch(r"[FRB](?:[1-9]|1[0-9])", s))
+
+
+def _name(s):
+    return isinstance(s, str) and 0 < len(s) <= 48 and s.isprintable()
+
+
+def valid_arg(code, arg):
+    if code in ("fight", "skip"):
+        return arg is True
+    if code in ("s", "b", "xp", "pick"):
+        return _number(arg, {"s": 19, "b": 5, "xp": 10, "pick": 16}[code])
+    if code == "reroll":
+        return arg in ("left", "right", "all")
+    if not isinstance(arg, list):
+        return False
+    if code in ("mv", "swap"):
+        return len(arg) == 2 and all(map(_slot, arg)) and arg[0] != arg[1]
+    if code == "rf":
+        return 1 <= len(arg) <= 17 and _number(arg[0], 30) and all(map(_name, arg[1:]))
+    if code in ("eq", "craft", "use"):
+        if code == "use" and len(arg) == 2 and arg[0] == "冶金炉":
+            return _name(arg[1]) and not _slot(arg[1]) and arg[1] not in TOOLS
+        return (len(arg) == (3 if code == "craft" else 2) and _slot(arg[-1])
+                and all(map(_name, arg[:-1])) and (code != "use" or arg[0] in TOOLS))
+    return False
+
+
+def parse_decision(value: object, snapshot: Snapshot, turn: int) -> Advice:
+    if not isinstance(value, dict) or value.keys() != {"t", "ms", "rg", "ops"}:
+        raise InvalidPlan("decision", "必须只含 t,ms,rg,ops")
+    if type(value["t"]) is not int or value["t"] != turn:
+        raise StalePlan("已丢弃回合不匹配的建议")
+    ms, rg, raw = value["ms"], value["rg"], value["ops"]
+    for field, n in (("ms", ms), ("rg", rg)):
+        if not _number(n, 999, 0):
+            raise InvalidPlan(field, "须为 0 到 999 的整数")
+    if not isinstance(raw, list) or len(raw) > 32:
+        raise InvalidPlan("ops", "须为至多 32 项的数组")
+    ops = []
+    for index, entry in enumerate(raw):
+        field = f"ops[{index}]"
+        if not isinstance(entry, dict) or len(entry) != 1:
+            raise InvalidPlan(field, "每项须为单一动作")
+        code, arg = next(iter(entry.items()))
+        if code not in snapshot.allowed or not valid_arg(code, arg):
+            raise InvalidPlan(field, "动作未开放或参数错误")
+        op = Op(code, tuple(arg) if isinstance(arg, list) else arg)
+        if code == "pick" and arg > len(snapshot.choices):
+            raise InvalidPlan(field, "选项不存在")
+        if code == "reroll" and arg not in snapshot.rerolls:
+            raise InvalidPlan(field, "该方向不能免费重选")
+        if op in ops and code in ("b", "s"):
+            raise InvalidPlan(field, "重复槽位")
+        ops.append(op)
+    if sum(PHASE[o.code] == 5 for o in ops) > 1 or sum(o.code == "xp" for o in ops) > 1:
+        raise InvalidPlan("ops", "只能有一个终结动作和一个升级目标")
+    if len(ops) > 1 and any(o.code in ("pick", "reroll", "skip") for o in ops):
+        raise InvalidPlan("ops", "选项、重选或跳过必须单独下发")
+    ops.sort(key=lambda o: (PHASE[o.code], -o.arg if o.code == "s" else 0))
+    plan = Advice(ms, rg, tuple(ops))
+    prices = {card.column: card.cost for card in snapshot.shop or ()}
+    if any(c not in prices for c in plan.columns):
+        raise InvalidPlan("b", "商品列不可见")
+    cost = sum(prices[c] for c in plan.columns)
+    if cost > ms or (not any(o.code == "s" for o in ops) and cost
+                     and (snapshot.gold is None or snapshot.gold - cost < rg)):
+        raise InvalidPlan("ms/rg", "买牌超出支出上限或保留金币不足")
+    return plan

@@ -2,6 +2,7 @@ from collections import Counter
 from dataclasses import dataclass, replace
 from datetime import datetime
 from logging import DEBUG
+import os
 import re
 import sys
 import time
@@ -2017,8 +2018,9 @@ class CurrencyWars:
                 and frame.capacity and frame.capacity[0] == frame.capacity[1]
                 and any(slot.zone == "front" and slot.occupied for slot in frame.slots()))
 
-    def _gather(self, frame):
-        track_bench = self.default_strategy or bool(self.lineup and self.lineup.a820)
+    def _gather(self, frame, *, track_bench=None):
+        if track_bench is None:
+            track_bench = self.default_strategy or bool(self.lineup and self.lineup.a820)
         opening = track_bench and frame.stage == "1-1" and frame.capacity and frame.capacity[0] == 0
         stage = frame.stage
 
@@ -7216,8 +7218,32 @@ class CurrencyWars:
         self.equipment_focus = strategy.EQUIPMENT_FOCUS.get(selected)
         return selected
 
+    def _run_advisor(self, *, weekly, resume, loop):
+        from module.config.platform import get_control_backend
+        from tasks.weekly.currency_advisor import AdvisorError
+        from tasks.weekly.currency_advisor.entry import run
+
+        if get_control_backend(cfg) != "cloud" or cfg.browser_type != "edge" or get_ui_profile(cfg).name != "pc_1080":
+            raise CurrencyWarsUnavailable("V4 需要 Edge 云游戏和简体中文 PC 界面")
+        try:
+            return run(pause_ctl, log, task_limit_seconds(getattr(cfg, "currencywars_time_limit", None)),
+                       owner=self, weekly=weekly, takeover=resume, loop=loop)
+        except AdvisorError as error:
+            raise CurrencyWarsUnavailable(f"V4 任务未完成：{error}") from None
+        except FATAL_GAME_ERRORS:
+            raise
+        except Exception as error:
+            raise CurrencyWarsUnavailable(f"V4 任务处理失败（{type(error).__name__}），请先核对当前现场") from None
+
     def start(self, *, weekly=False, resume=False, loop=False):
         """开始或接管一局，或在同一个总时限内处理本周积分奖励。循环入口跨调用保留局号。"""
+        if os.getenv("M7A_GEMINI_ADVISOR") == "1":
+            if not resume and os.getenv("M7A_ADVISOR_MODE") != "execute":
+                if weekly:
+                    log.warning("V4 未启用整局执行，本次跳过货币战争周常")
+                    return False
+                raise CurrencyWarsUnavailable("V4 整局执行需要 M7A_ADVISOR_MODE=execute")
+            return self._run_advisor(weekly=weekly, resume=resume, loop=loop)
         configured = cfg.get_value("currencywars_strategy", strategy.DEFAULT_STRATEGY)
         try:
             selected = strategy.resolve_strategy(configured)

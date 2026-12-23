@@ -1,0 +1,102 @@
+"""替换实现只需满足这些结构接口，无需继承 M7A 的类。"""
+
+from collections.abc import Callable
+from typing import Protocol, Literal, runtime_checkable
+from dataclasses import dataclass
+
+from .protocol import Op
+from .snapshot import Snapshot
+
+Check = Callable[[], None]
+Outcome = Literal["verified", "no_effect", "unknown", "partial"]
+
+
+@dataclass(frozen=True)
+class Selection:
+    """派发期间连续观察到的选中证据，只供这一笔的回执使用。"""
+    stage: str
+    kind: str
+    choices: tuple[str, ...]
+    index: int
+
+
+class Control(Protocol):
+    @property
+    def control_epoch(self) -> int: ...
+    def checkpoint(self) -> None: ...
+    def check_stop(self) -> None: ...
+    def is_paused(self) -> bool: ...
+
+
+class Advisor(Protocol):
+    def exchange(self, message: dict, *, deadline: float, check: Check) -> dict: ...
+
+
+@runtime_checkable
+class Preparation(Protocol):
+    def prepare(self, check: Check) -> None:
+        """仅执行模式可用。允许有界的详情查看，不得改变游戏资源。"""
+        ...
+
+
+@runtime_checkable
+class Continuation(Protocol):
+    def advance(self, before: Snapshot, after: Snapshot, check: Check) -> bool:
+        """多计划模式下进入同节点的下一个决策页面。不得代替顾问决定业务动作。"""
+        ...
+
+
+@runtime_checkable
+class Restoration(Protocol):
+    def restore(self, facts: dict) -> None:
+        """恢复本地身份核对依据，不得产生游戏输入。"""
+        ...
+
+
+class Backend(Protocol):
+    def read(self) -> Snapshot:
+        """只读，必须返回新观察。空缺值不得用过期缓存补齐。"""
+        ...
+
+    def dispatch(self, op: Op, before: Snapshot, check: Check) -> Selection | None:
+        """只派发一次，最后输入边界必须再次调用 check()。返回不代表成功。"""
+        ...
+
+    def verify(self, op: Op, before: dict, after: Snapshot) -> Outcome:
+        """纯判定。无明确证据返回 unknown，不能把旧帧当作失败。"""
+        ...
+
+
+@dataclass(frozen=True)
+class Record:
+    id: int
+    match: str
+    stage: str
+    turn: int
+    action: dict
+    before: dict
+    status: str
+    after: dict | None
+    reason: str
+
+
+class Journal(Protocol):
+    def next_turn(self) -> int: ...
+    def next_epoch(self) -> int: ...
+    def pending(self) -> Record | None: ...
+    def interrupted_swap(self) -> dict | None: ...
+    def begin_swap(self, data: dict) -> None: ...
+    def end_swap(self) -> None: ...
+    def plan(self, match: str, stage: str, turn: int, action: dict, before: dict) -> int: ...
+    def transition(self, id: int, status: str, *, after: dict | None = None, reason: str = "") -> None: ...
+    def history(self, match: str, stage: str) -> list[Record]: ...
+    def load_context(self, match: str) -> dict: ...
+    def save_context(self, match: str, data: dict) -> None: ...
+
+
+@runtime_checkable
+class MultiView(Protocol):
+    """组合页面仅供规划。执行和账本只使用当时真正可见的页面。"""
+
+    def planning_view(self, current: Snapshot) -> Snapshot: ...
+    def focus(self, op: Op, current: Snapshot, check: Check) -> Snapshot: ...

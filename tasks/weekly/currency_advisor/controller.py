@@ -1,0 +1,274 @@
+"""只读探测和有账本的执行入口共用同一 V4 协议，互不授予游戏输入能力。"""
+
+from dataclasses import replace
+from itertools import count
+from threading import Lock
+import os
+import time
+
+from . import AdvisorError, InvalidPlan, StalePlan, ViewChanged, affixes, step as controlled
+from .control import as_control
+from .context import board_context
+from .executor import Executor, Result, Wait, record_rejection, recover
+from .planner import History, validate
+from .ports import Advisor, Backend, Continuation, Control, Journal, MultiView, Preparation
+from .protocol import Advice
+from .provider import LocalAdvisor
+from .session import Lease, Session
+from .snapshot import Snapshot
+from .transport import SocketAdvisor
+
+
+def analyze(capture, pause, *, timeout: float = 45.0, advisor=None, **options) -> Advice:
+    """只读接管。capture 可提供独立快照或原生帧，无需账本和写入后端。"""
+    lease = Lease.acquire(pause, min(timeout, 60))
+    if advisor is None:
+        advisor = SocketAdvisor(os.environ.get("M7A_ADVISOR_SOCKET", ""))
+    turn = time.time_ns() // 1_000_000
+    session = Session(advisor, count(turn).__next__, lease.generation, **options)
+    session.health(lease)
+    before = capture()
+    snapshot = before if isinstance(before, Snapshot) else Snapshot.from_frame(before)
+    _, advice = session.decide(snapshot, lease)
+    after = capture()
+    if isinstance(before, Snapshot):
+        stable = after == snapshot
+    else:
+        stable = (not isinstance(after, Snapshot) and Snapshot.from_frame(after) == snapshot
+                  and snapshot.same_positions(before, after))
+    if not stable:
+        raise StalePlan("盘面已变化，已丢弃旧建议")
+    lease.check()
+    return advice
+
+
+class Runtime:
+    """一局一个实例。每次 step 至多请求一份计划，重规划交由调用者按页面驱动。"""
+
+    def __init__(self, game: Backend, advisor: Advisor | LocalAdvisor, control: Control, journal: Journal,
+                 match: str, *, wait=Wait(), confirm_rewards=None, **options):
+        if not match:
+            raise AdvisorError("必须指定稳定的对局标识")
+        control = as_control(control)
+        self.game, self.control, self.journal, self.match = game, control, journal, match
+        self.wait = wait
+        self.confirm_rewards = confirm_rewards
+        self.session = Session(advisor, journal.next_turn, journal.next_epoch(),
+                               context=journal.load_context(match), **options)
+        if self.session.objectives and "objectives" not in self.session.context:
+            self.session.context["objectives"] = self.session.objectives
+            journal.save_context(match, self.session.context)
+        self.session.save_effects = lambda effects: self.remember(effects=effects)
+        self._lock = Lock()
+        self._generation = control.control_epoch
+        self._last = None
+
+    def _lease(self, timeout):
+        lease = Lease.acquire(self.control, timeout)
+        if lease.generation != self._generation:
+            self._generation = lease.generation
+            self.invalidate()
+        epoch = self.session.epoch
+        return replace(lease, active=lambda: self.session.epoch == epoch)
+
+    def refresh(self):
+        """画面变化时重发完整事实，保持同一局的会话与控制代次。"""
+        self.session.refresh()
+        self._last = None
+
+    def invalidate(self):
+        """显式接管或恢复时丢弃上下文基准，旧操作不得续跑。"""
+        self.session.epoch = self.journal.next_epoch()
+        self.session.reset()
+        self._last = None
+        self.session.emit("invalidate")
+
+    def remember(self, *, result=None, **facts):
+        if facts.keys() - {"goal", "summary", "memo", "effects", "investments", "halo", "drops", "orb_drops"}:
+            raise AdvisorError("不支持的局内状态字段")
+        context = self.session.context | facts
+        if result is not None:
+            context["results"] = [*context.get("results", []), result][-3:]
+        self.journal.save_context(self.match, context)
+        self.session.context = context
+        self._last = None
+
+    def recover(self, timeout=15, *, confirmed_no_effect=None, rollback_swap=False):
+        if not self._lock.acquire(blocking=False):
+            raise AdvisorError("顾问正在执行，不能同时对账")
+        try:
+            self.invalidate()
+            lease = self._lease(timeout)
+            pending = self.journal.pending()
+            status = recover(self.game, self.journal, self.match, lease.check, self.wait,
+                             confirmed_no_effect=confirmed_no_effect)
+            if status == "unknown" and rollback_swap and not self.journal.pending():
+                executor = Executor(self.game, self.journal, self.match, lease.check,
+                                    wait=self.wait, emit=self.session.emit)
+                status = executor.restore_swap()
+            if status == "verified" and pending and "pick" in pending.action:
+                self._remember_pick(pending.before, pending.action["pick"])
+            return status
+        finally:
+            self._lock.release()
+
+    def _remember_pick(self, before, index):
+        kind = before["choice_kind"]
+        if kind in ("投资环境", "请选择投资策略", "投资策略"):
+            name = before["choices"][index - 1]
+            self.remember(investments=[*self.session.context.get("investments", []), name][-12:])
+        elif before.get("page") == "DRAGON_CLEANSE":
+            name = before["choices"][index - 1]
+            self.remember(effects=affixes.cleanse(self.session.context.get("effects"), before, name))
+        elif kind == "主角光环":
+            self.remember(halo={"target": before["halo_target"], "name": before["choices"][index - 1]})
+
+    def step(self, *, scene=None, timeout=90, reason="", expected_view=None) -> Result:
+        if not self._lock.acquire(blocking=False):
+            raise AdvisorError("顾问已有在途操作")
+        try:
+            return self._step(scene, timeout, reason, expected_view=expected_view)
+        finally:
+            self._lock.release()
+
+    def drive(self, *, max_plans: int, timeout=90) -> Result:
+        """可选的有界重规划。只在本节点发生可核对变化且明确需要重规划时继续。"""
+        if self.session.single_step:
+            raise AdvisorError("受控单步不能自动续接")
+        if type(max_plans) is not int or not 1 <= max_plans <= 12:
+            raise AdvisorError("一次节点驱动只允许 1 到 12 份计划")
+        if not self._lock.acquire(blocking=False):
+            raise AdvisorError("顾问已有在途操作")
+        try:
+            lease = self._lease(timeout)
+            seen = set()
+            spent = 0
+            expected = None
+            for index in range(max_plans):
+                lease.check()
+                result = self._step(None, timeout, "", expected=expected, lease=lease, seen=seen)
+                spent += result.spent
+                if (index + 1 == max_plans or result.state in seen
+                        or any(result.state.stage != state.stage for state in seen)):
+                    break
+                if result.status == "replan":
+                    expected = result.state
+                elif (result.status == "verified" and self._last and isinstance(self.game, Continuation)
+                      and self.game.advance(self._last[1], result.state, lease.check)):
+                    expected = result.state if result.state.choices else None
+                else:
+                    break
+            return replace(result, spent=spent)
+        finally:
+            self._lock.release()
+
+    def _step(self, scene, timeout, reason, *, expected=None, lease=None, seen=None, expected_view=None):
+        lease = lease or self._lease(timeout)
+        lease.check()
+        if self.journal.pending() or self.journal.interrupted_swap():
+            raise AdvisorError("存在未决交易，请先对账")
+        prepared = isinstance(self.game, Preparation) and expected is None
+        if prepared:
+            self.session.health(lease)
+            self.game.prepare(lease.check)
+            lease.check()
+        physical = self.game.read()
+        state = self.game.planning_view(physical) if prepared and isinstance(self.game, MultiView) else physical
+        lease.check()
+        if expected_view is not None:
+            page, stage = expected_view
+            preview = page == "HALO" and state.choice_kind == "主角人选"
+            if (state.page != page and not preview) or (stage and state.stage != stage):
+                raise ViewChanged("准备期间节点或页面已变化")
+        if seen is not None:
+            if any(old.stage != state.stage for old in seen):
+                raise StalePlan("续接期间节点已变化")
+            if state in seen:
+                return Result("unchanged", state)
+            seen.add(state)
+        if expected is not None and state != expected:
+            raise StalePlan("重规划前盘面已变化，请重新接管")
+        if self.session.single_step:
+            if not expected_view or not expected_view[1] or physical != state:
+                raise AdvisorError("受控单步需要同一节点的当前页面")
+            state = controlled.restrict(state)
+        if not state.stage:
+            raise AdvisorError("未确认当前节点")
+        effects = affixes.observed_effects(self.session.context.get("effects"), state.stage,
+                                           state.enemy_affixes, "screen")
+        if effects != self.session.context.get("effects", {}):
+            self.remember(effects=effects)
+        confirmed = self.confirm_rewards(state) if self.confirm_rewards else ()
+        if confirmed:
+            self.remember(orb_drops=[*self.session.context.get("orb_drops", []), [state.stage, confirmed]][-3:])
+        if not state.allowed:
+            if self.session.single_step and state.page == "SHOP" and not state.empty:
+                raise AdvisorError("单步商店未确认空备席或可合成角色，请用 resume 核对完整棋盘")
+            return Result("unavailable", state)
+        if state.page == "BENCH_FULL":
+            scene = "roster_adjust"
+        if ((scene == "choice_pick" and not (state.choices or state.rerolls or "skip" in state.allowed))
+                or (scene == "roster_adjust" and state.page != "BENCH_FULL" and state.capacity and state.capacity[0] >= state.capacity[1])
+                or (state.allowed == ("b",) and not state.shop)):
+            return Result("skipped", state)
+        if scene is None and (state.choices or state.page in ("CHOICE", "HALO")):
+            scene = "choice_pick"
+        if scene is None and state.shop is not None and not self.session.single_step and (state.pieces or physical != state):
+            scene = "prep_plan"
+        if self._last == (scene, state):
+            self.session.emit("deduplicated")
+            return Result("unchanged", state)
+        records = self.journal.history(self.match, state.stage)
+        history = History.read(records)
+
+        if state.occupied is not None:
+            previous = self.session.context.get("summary")
+            bought = set(history.bought)
+            if isinstance(previous, dict) and previous.get("stage") and previous["stage"] != state.stage:
+                bought.update(History.read(self.journal.history(self.match, previous["stage"])).bought)
+            updates = board_context(state, self.session.context, bought, confirmed)
+            if any(self.session.context.get(k) != v for k, v in updates.items()):
+                self.remember(**updates)
+
+        def preflight(plan, turn):
+            if self.session.single_step:
+                controlled.validate(plan)
+            if scene == "opening_goal" and plan.ops:
+                raise InvalidPlan("ops", "开局目标不能派发动作")
+            if scene == "choice_pick" and any(o.code not in ("pick", "reroll", "skip") for o in plan.ops):
+                raise InvalidPlan("ops", "选项页面只允许选取、重选和跳过")
+            if any(r.status in ("rejected", "no_effect") and r.reason in ("illegal_move", "target_occupied")
+                   and r.before == state.facts() and r.action in [o.wire() for o in plan.ops] for r in records):
+                raise StalePlan("同一盘面已驳回该动作")
+            if any(r.status == "no_effect" and (r.after or {}).get("page") == "HALO_REPLACE"
+                   and r.before == state.facts() and r.action in [o.wire() for o in plan.ops] for r in records):
+                raise InvalidPlan("pick", "该选择会替换已有光环，请更换目标或跳过")
+            try:
+                validate(plan, state, history)
+            except InvalidPlan as error:
+                record_rejection(self.journal, self.match, state, turn, error)
+                raise
+
+        self.session.receipts = [(r.turn, r.action, r.status, r.reason) for r in records[-8:]]
+        if not prepared:
+            self.session.health(lease)
+        turn, plan = self.session.decide(state, lease, scene=scene, reason=reason, validate=preflight)
+        lease.check()
+        latest = self.game.read()
+        if latest != physical:
+            self.refresh()
+            if (plan.ops and plan.ops[0].code == "mv" and latest.stage == physical.stage
+                    and latest.page == physical.page and plan.ops[0].arg[1] in {p.slot for p in latest.pieces}):
+                error = InvalidPlan("mv", "target_occupied", plan.ops[0])
+                record_rejection(self.journal, self.match, latest, turn, error)
+                self.session.emit("action", op="mv", status="rejected")
+            raise ViewChanged("顾问响应期间盘面已变化")
+        executor = Executor(self.game, self.journal, self.match, lease.check,
+                            wait=self.wait, emit=self.session.emit)
+        result = executor.run(plan, state, turn, physical=physical, single_step=self.session.single_step)
+        if result.status == "verified" and plan.ops and plan.ops[0].code == "pick":
+            self._remember_pick(state.facts(), plan.ops[0].arg)
+        if result.status == "replan":
+            self.session.emit("replan")
+        self._last = (scene, state) if result.status in ("skipped", "verified") else None
+        return result

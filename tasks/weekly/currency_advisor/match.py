@@ -1,0 +1,293 @@
+"""整局调度。这里只认识页面事实、局内 Runtime 和持久化接口，不依赖浏览器或配置。"""
+
+from dataclasses import asdict, dataclass
+from time import monotonic
+from typing import Callable, Protocol
+from uuid import uuid4
+
+from . import AdvisorError, UnstableFrame, ViewChanged
+from .controller import Runtime
+from .ports import Journal
+from .session import Lease
+from .snapshot import Snapshot
+
+
+SETTLED_PAGES = {"HOME", "WEEKLY", "MODES", "REWARD_RECEIPT", "REWARD_LIMIT"}
+
+
+@dataclass(frozen=True)
+class View:
+    page: str
+    stage: str | None = None
+    title: str = ""
+    active: bool = True
+    # 节点结果只用于下一轮决策。整局结果由单独的回调在翻页前落盘。
+    node_result: str = ""
+    decision: bool = False
+
+
+class Driver(Protocol):
+    def reset(self, mode: str, result: bool | None, on_result: Callable[[bool], None]) -> None: ...
+    def observe(self) -> View: ...
+    def enter(self, resume_only: bool, before_start: Callable[[], None]) -> None: ...
+    def prepare_board(self, visit_shop: bool) -> bool: ...
+    def close_shop(self) -> None: ...
+    def confirm_battle(self, stage: str, mark: Callable[[], None]) -> None: ...
+    def advance_page(self, page: str) -> None: ...
+    def weekly(self) -> tuple[int, int] | None: ...
+
+
+class RunJournal(Journal, Protocol):
+    def load_run(self) -> dict | None: ...
+    def save_run(self, data: dict) -> None: ...
+
+
+@dataclass
+class Progress:
+    series: str
+    match: str
+    mode: str
+    kind: str
+    phase: str = "ready"
+    stage: str = ""
+    shop: str = ""
+    outcome: bool | None = None
+    score: int | None = None
+    completed: int = 0
+    last_node: str = ""
+    confirmation: int | None = None
+
+
+def active_run(journal, series):
+    data = journal.load_run()
+    if not data or data["phase"] == "complete":
+        return None
+    if data["series"] != series:
+        raise AdvisorError("该账号仍有其他整局断点，请使用原来的对局标识恢复")
+    state = Progress(**data)
+    if (state.phase not in ("ready", "starting", "playing", "settling", "scoring")
+            or not state.match or state.kind not in ("resume", "single", "loop", "weekly")
+            or (state.phase in ("settling", "scoring")) != (state.outcome is not None)
+            or state.outcome is not None and type(state.outcome) is not bool):
+        raise AdvisorError("整局断点无效，请先核对现场")
+    return state
+
+
+class MatchFlow:
+    def __init__(self, driver: Driver, journal: RunJournal, runtime: Callable[[str], Runtime],
+                 lease: Lease, *, series: str, mode: str, kind: str, max_weekly=3,
+                 node_plans=12, report=lambda message: None):
+        self.driver, self.db, self.make_runtime = driver, journal, runtime
+        self.lease, self.report = lease, report
+        self.max_weekly, self.node_plans = max_weekly, node_plans
+        self.resume_only = kind == "resume"
+        saved = active_run(journal, series)
+        if saved and (saved.mode != mode or not self.resume_only and saved.kind != kind):
+            raise AdvisorError("断点模式或任务入口不一致，请使用原入口和原博弈模式续跑")
+        if saved:
+            self.state = saved
+        else:
+            # 只有主动接管才允许承接单节点账本，常规新局始终从空上下文开始。
+            match = series if self.resume_only and not journal.load_run() else self._new_id(series)
+            self.state = Progress(series, match, mode, kind)
+
+    @staticmethod
+    def _new_id(series):
+        return f"{series}/{uuid4().hex}"
+
+    def _save(self, **fields):
+        for key, value in fields.items():
+            setattr(self.state, key, value)
+        self.db.save_run(asdict(self.state))
+
+    def _check_takeover(self):
+        if self.state.phase == "ready" and self.state.kind != "resume":
+            raise AdvisorError("发现没有对应断点的局内画面，请确认账号和模式后使用 resume 接管")
+
+    def _result(self, win):
+        self._check_takeover()
+        if type(win) is not bool or self.state.outcome not in (None, win):
+            raise AdvisorError("整局胜负记录冲突，已停止翻页")
+        self._save(phase="settling", outcome=win)
+        self.report("已确认整局胜利" if win else "已确认整局战败")
+
+    def _time(self, cap):
+        self.lease.check()
+        return min(cap, self.lease.deadline - monotonic())
+
+    def mark_confirmation(self):
+        pending = self.db.pending()
+        if (not pending or pending.action != {"fight": True} or pending.match != self.state.match
+                or pending.stage != self.state.stage or self.state.confirmation == pending.id):
+            raise AdvisorError("未找到可继续的出战请求，未重复确认")
+        self._save(confirmation=pending.id)
+
+    def _reconcile(self, runtime):
+        if self.db.pending() or self.db.interrupted_swap():
+            outcome = runtime.recover(timeout=self._time(20), rollback_swap=self.state.phase == "playing")
+            pending = self.db.pending()
+            if (outcome == "unknown" and pending and pending.action == {"fight": True}
+                    and pending.stage == self.state.stage and self.state.phase == "playing"
+                    and pending.id != self.state.confirmation and self.driver.observe().page == "CONFIRM_FIGHT"):
+                # 只完成原请求尚未派发的确认步骤，绝不重按棋盘上的出战按钮。
+                self.driver.confirm_battle(pending.stage, self.mark_confirmation)
+                outcome = runtime.recover(timeout=self._time(20))
+            if outcome == "unknown":
+                raise AdvisorError("仍有未决动作，请回到原对局页面对账，未重放输入")
+            self.report(f"已核对中断动作（{outcome}），将从新画面重新规划")
+
+    def run(self):
+        while True:
+            self.lease.check()
+            s = self.state
+            self.driver.reset(s.mode, s.outcome, self._result)
+            runtime = self.make_runtime(s.match)
+            self._reconcile(runtime)
+            if s.phase != "scoring":
+                self._play(runtime)
+            if s.phase == "complete":
+                return True
+            if s.phase != "scoring" or s.outcome is None:
+                raise AdvisorError("尚未确认整局结果，不能开始下一局")
+            self.lease.check()
+            completed = s.completed + 1
+            if s.kind != "weekly":
+                self._save(phase="complete", completed=completed)
+                return s.outcome
+            if self.driver.observe().page not in SETTLED_PAGES:
+                raise AdvisorError("未确认已回到领奖页面，已保留积分核对断点")
+            score = self.driver.weekly()
+            if score is None:
+                self.report("周积分暂未确认，已保留结算核对断点")
+                return False
+            full = score[0] == score[1]
+            if full or completed >= self.max_weekly or s.score is not None and score[0] <= s.score:
+                self._save(phase="complete", completed=completed, score=score[0])
+                if not full:
+                    self.report("周积分未达标、没有增加或无法确认，本次停止继续开局")
+                return full
+            self.state = Progress(s.series, self._new_id(s.series), s.mode, s.kind,
+                                  score=score[0], completed=completed)
+            self._save()
+
+    def _play(self, runtime):
+        s = self.state
+        counts = {}
+        changes = 0
+        stalls = 0
+        settlement = previous = None
+        for _ in range(512):
+            self.lease.check()
+            view = self.driver.observe()
+            self.lease.check()
+            page = view.page
+            stalls = stalls + 1 if previous == view else 0
+            previous = view
+            if page in ("NODE_RESULT", "MATCH_RESULT"):
+                if settlement is None:
+                    settlement = monotonic()
+                if monotonic() - settlement >= 180:
+                    raise AdvisorError("结算页停留超过 180 秒，已保留断点")
+            else:
+                settlement = None
+            if stalls >= 6:
+                raise AdvisorError(f"{page} 连续多次没有进展，已保留断点")
+
+            if page in SETTLED_PAGES and s.outcome is not None:
+                self._save(phase="scoring")
+                return
+            if s.outcome is not None and page != "MATCH_RESULT":
+                raise AdvisorError("已记录战果，但尚未确认返回首页，请核对结算页面")
+            if not view.active:
+                if s.phase == "ready" and s.kind == "weekly" and s.score is None:
+                    score = self.driver.weekly()
+                    if not score:
+                        raise AdvisorError("未能确认周积分，未启动新对局")
+                    if score[0] == score[1]:
+                        self._save(phase="complete", score=score[0])
+                        return
+                    self._save(score=score[0])
+                    continue
+                runtime.session.health(self.lease)
+                resume = s.kind == "resume" or s.phase != "ready"
+
+                def before_start():
+                    facts = getattr(self.driver, "rank_facts", None)
+                    if facts:
+                        runtime.remember(effects={"rank": facts})
+                    self._save(phase="starting")
+
+                self.driver.enter(resume, before_start)
+                continue
+            self._check_takeover()
+            if s.phase in ("ready", "starting"):
+                self._save(phase="playing")
+            if view.stage and s.stage != view.stage:
+                if self._stage(view.stage) < (self._stage(s.stage) if s.stage else (0, 0)):
+                    raise AdvisorError("当前节点早于断点，不能确认属于原局")
+                self._save(stage=view.stage)
+            if page == "NODE_RESULT" and view.node_result and s.last_node != (view.stage or s.stage):
+                node = view.stage or s.stage
+                runtime.remember(result={"stage": node, "outcome": view.node_result})
+                self._save(last_node=node)
+            if not view.decision and page not in ("BOARD", "SHOP", "CHOICE", "HALO", "TEA"):
+                self.driver.advance_page(page)
+                continue
+            if "goal" not in runtime.session.context:
+                self._opening(runtime, view)
+            if page == "BOARD" and self.driver.prepare_board(visit_shop=bool(view.stage and s.shop != view.stage)):
+                continue
+            key = view.stage or s.stage or view.title
+            counts[key] = counts.get(key, 0) + 1
+            if counts[key] > self.node_plans:
+                raise AdvisorError("当前节点已达决策次数上限，已停止继续操作")
+            try:
+                result = runtime.step(timeout=self._time(120), expected_view=(page, view.stage))
+            except ViewChanged:
+                changes += 1
+                if changes > 2:
+                    raise
+                runtime.refresh()
+                continue
+            except UnstableFrame:
+                if self.db.pending() or self.db.interrupted_swap():
+                    raise
+                runtime.refresh()
+                continue
+            changes = 0
+            if result.status in ("verified", "partial"):
+                previous = None
+            if result.status == "no_effect" and result.state.page == "HALO_REPLACE":
+                self.report("该选择会替换已有光环，已停止提交，等待核对取消按钮")
+                continue
+            if result.status == "partial":
+                self.report("事件已预选，重新核对后再提交" if result.state.choices
+                            else "材料已经合成，保留背包成品并重新规划")
+                continue
+            if result.status not in ("verified", "skipped", "replan", "unchanged", "unavailable"):
+                raise AdvisorError(f"节点动作未完成（{result.status}），已停止本局")
+            if (page == "SHOP" and result.status in ("skipped", "unchanged", "unavailable")
+                    and result.state.shop is not None and result.state.occupied is not None):
+                raise AdvisorError("SHOP 无可执行指令，保留现场，不自动出战或代选")
+            if page == "SHOP" and result.status != "replan":
+                self._save(shop=view.stage or s.stage)
+                self.driver.close_shop()
+            elif result.status in ("unchanged", "unavailable", "skipped"):
+                raise AdvisorError(f"{page} 无可执行指令，保留现场，不自动出战或代选")
+        raise AdvisorError("整局页面切换次数已达上限，已保留现场")
+
+    @staticmethod
+    def _stage(value):
+        parts = value.split("-")
+        if len(parts) != 2 or not all(p.isdecimal() for p in parts):
+            raise AdvisorError("节点编号无效，已停止跨节点执行")
+        return tuple(map(int, parts))
+
+    def _opening(self, runtime, view):
+        session = runtime.session
+        session.health(self.lease)
+        scene = Snapshot(view.stage or self.state.stage or None, None, None, None, None, None, None, None, None,
+                         traits=(self.state.mode, self.state.kind), page=view.page, allowed=())
+        _, goal = session.decide(scene, self.lease, scene="opening_goal")
+        runtime.remember(goal={"mode": self.state.mode, "ms": goal.spend_limit, "rg": goal.reserve})
+        self.report("整局顾问已就绪，后续动作逐轮授权")

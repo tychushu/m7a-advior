@@ -1,0 +1,84 @@
+"""按动作组合本地实现。注册一对派发和回执函数才会向顾问公布该能力。"""
+
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, replace
+
+from .executor import NotSent
+from .ports import Check, Outcome, Selection
+from .protocol import Op
+from .snapshot import Snapshot
+
+
+@dataclass(frozen=True)
+class Binding:
+    send: Callable[[Op, Snapshot, Check], Selection | None]
+    receipt: Callable[[Op, dict, Snapshot], Outcome]
+
+
+class BoundBackend:
+    def __init__(self, read: Callable[[], Snapshot], bindings: Mapping[str, Binding]):
+        self.observe = read
+        self.bindings = dict(bindings)
+        self.dispatch_skip = "skip" in self.bindings
+
+    def read(self) -> Snapshot:
+        state = self.observe()
+        allowed = tuple(code for code in state.allowed if code in self.bindings or code == "skip"
+                        or (code == "swap" and "mv" in self.bindings and "mv" in state.allowed))
+        return replace(state, allowed=allowed)
+
+    def dispatch(self, op, before, check):
+        binding = self.bindings.get(op.code)
+        if not binding or op.code not in before.allowed:
+            raise NotSent("当前没有该动作的执行接口")
+        check()
+        return binding.send(op, before, check)
+
+    def verify(self, op, before, after):
+        binding = self.bindings.get(op.code)
+        return binding.receipt(op, before, after) if binding else "unknown"
+
+
+def economic_receipt(op: Op, before: dict, after: Snapshot) -> Outcome:
+    """经济操作要求余额与动作自身的证据同时成立。无法确认返利等额外变化时保留锁。"""
+    if op.code == "xp" and before["page"] == "BENCH_FULL" and after.page == "BOARD":
+        after = replace(after, page="BENCH_FULL")
+    if (after.stage != before["stage"] or after.page != before["page"]
+            or after.gold is None or before["gold"] is None):
+        return "unknown"
+    spent = before["gold"] - after.gold
+    if op.code == "xp":
+        if spent != before["xp_cost"] or after.level is None or before["level"] is None:
+            return "unknown"
+        if after.level > before["level"] or (
+                after.level == before["level"] and before["exp"] and after.exp
+                and after.exp[1] == before["exp"][1] and after.exp[0] > before["exp"][0]):
+            return "verified"
+    if op.code == "b":
+        old = {c["column"]: (c["name"], c["cost"], c["stars"]) for c in before["shop"]}
+        current = {c.column: (c.name, c.cost, c.stars) for c in after.shop or ()}
+        bought = old.pop(op.arg, None)
+        if bought and spent == bought[1] and op.arg in after.sold_out and current == old:
+            return "verified"
+    if op.code == "rf" and after.shop and spent == before["refresh_cost"]:
+        changed = before["shop"] != after.facts()["shop"]
+        if changed and (spent > 0 or (before["free_refreshes"] and after.free_refreshes is not None
+                                     and before["free_refreshes"] - after.free_refreshes == 1)):
+            return "verified"
+    return "unknown"
+
+
+def move_receipt(op: Op, before: dict, after: Snapshot) -> Outcome:
+    src, dst = op.arg
+    if after.stage != before["stage"] or after.page != before["page"]:
+        return "unknown"
+    delta = int(src[0] == "B") - int(dst[0] == "B")
+    capacity = before["capacity"]
+    if delta and (not capacity or after.capacity != (capacity[0] + delta, capacity[1])):
+        return "unknown"
+    old = next((u for u in before["pieces"] if u["slot"] == src), None)
+    now = next((u for u in after.pieces if u.slot == dst), None)
+    if (old and now and src in after.empty
+            and (now.name, now.stars, now.gear) == (old["name"], old["stars"], old["gear"])):
+        return "verified"
+    return "unknown"

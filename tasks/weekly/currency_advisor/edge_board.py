@@ -1,0 +1,310 @@
+"""棋盘的主动详情读取、被动肖像核对和单次动作。只在显式 prepare 时翻看详情。"""
+
+from dataclasses import replace
+
+import cv2
+import numpy as np
+
+from .. import currency_wars_ui as ui
+from ..currency_wars_strategy import SPECIAL
+from . import UnstableFrame, ViewChanged
+from .backend import move_receipt
+from .executor import NotSent
+from .perception import normalize_name
+from .snapshot import Piece
+
+
+def position(slot):
+    return {"front": "F", "back": "R", "bench": "B"}[slot.zone] + str(slot.index + 1)
+
+
+BOARDS = (ui.Page.BOARD, ui.Page.BENCH_FULL)
+
+
+def available(frame):
+    if frame.page not in BOARDS or frame.shop_open or frame.preparation_banner:
+        raise UnstableFrame("请等待备战棋盘稳定")
+    slots = frame.slots()
+    if not slots or not frame.field_count_matches(slots):
+        if frame.page != ui.Page.BENCH_FULL or not frame.capacity:
+            raise UnstableFrame("卡位与上场人数不一致")
+        # 溢出提示会遮住场上角色。此时只能核对备席，不能推断场上空位。
+        slots = frame.bench_slots()
+    return {position(s): s for s in slots if not s.blocked and s.point not in frame.locked_bench_slots}
+
+
+def signature(mark):
+    # 仅在本地账本保留明暗变化摘要。重启后不得仅凭位置认定角色。
+    face = cv2.cvtColor(mark[1:47, 6:54], cv2.COLOR_RGB2GRAY)
+    if face.std() < 12:
+        return ""
+    gray = cv2.resize(face, (17, 16), interpolation=cv2.INTER_AREA)
+    return np.packbits(gray[:, 1:] > gray[:, :-1]).tobytes().hex()
+
+
+def _matches(frame, slot, unit, mark):
+    if mark is not None and frame.slot_portrait_matches(slot.point, mark):
+        return True
+    if mark is None:
+        current = signature(frame.slot_mark(slot.point))
+        if current and (int(current, 16) ^ int(unit.portrait, 16)).bit_count() <= 24:
+            return True
+    # 备席与前后台卡面缩放不同。仅对跨区候选作多尺度匹配。
+    if unit.slot.startswith("B") == (slot.zone == "bench"):
+        return False
+    x, y = slot.point
+    area = frame.crop((x - 46, y - 56, x + 46, y + 40))
+    scales = (1.04, 1.12, 1.20) if unit.slot.startswith("B") else (0.96, 0.89, 0.83)
+    if mark is not None:
+        face = mark[1:47, 6:54]
+        return any(cv2.matchTemplate(area, cv2.resize(face, None, fx=r, fy=r),
+                                     cv2.TM_CCOEFF_NORMED).max() >= 0.78 for r in scales)
+    # 重启后仅有摘要，缩放回原区的尺寸再比对。宁可保留锁，也不猜测移动结果。
+    for scale in scales:
+        resized = cv2.resize(area, None, fx=1/scale, fy=1/scale)
+        cx, cy = round(46/scale), round(56/scale)
+        for offset in (0, -4, -8, -12, 4, 8):
+            top = cy + offset - 31
+            if top < 0:
+                continue
+            token = signature(resized[top:top + 61, cx-30:cx+30])
+            if token and (int(token, 16) ^ int(unit.portrait, 16)).bit_count() <= 24:
+                return True
+    return False
+
+
+def _quote(detail, name):
+    if (not name or name in SPECIAL or detail.employee_deployment_locked()
+            or detail.preparation_banner or detail.shop_open or not detail.find("出售", area=ui.DETAIL_SELL)
+            or any(icon.std(axis=(0, 1)).max() >= 24 for icon in detail.equipped_slots())):
+        return None
+    return detail.sell_price or None
+
+
+def detail_page(frame):
+    """只在明确打开详情之后识别阶段文字被遮挡的面板。"""
+    if frame.page != ui.Page.UNKNOWN or frame.stage is not None:
+        return frame.page
+    partner = (frame.has("特殊角色携带的装备无法拆除", area=(1390, 648, 1790, 706), contains=True)
+               or frame.has("前台", "后台", "前后台", area=ui.PARTNER_DETAIL_ROLE)
+               and frame.value(ui.EMPLOYEE_NAME, ui.PARTNER_DETAIL_NAME) and frame.texts(ui.PARTNER_DETAIL_TEXT))
+    if partner:
+        return ui.Page.PARTNER_DETAIL
+    if (frame.find("出售", area=ui.DETAIL_SELL) and frame.has("详情", area=(1400, 879, 1598, 958))
+            and frame.employee_name(local=True)):
+        return ui.Page.DETAIL
+    return frame.page
+
+
+def _detail(io, frame, slot):
+    stage = frame.stage
+    fresh = io.frame()
+    if (fresh.page != frame.page or fresh.stage != stage or fresh.gold != frame.gold
+            or fresh.capacity != frame.capacity or available(fresh).get(position(slot)) != slot
+            or not fresh.slot_portrait_matches(slot.point, frame.slot_mark(slot.point))):
+        raise ViewChanged("打开详情前目标或棋盘已变化")
+    io.inspect(slot.point)
+    return io.wait(lambda f: f.stage in (None, stage) and detail_page(f) in (ui.Page.DETAIL, ui.Page.PARTNER_DETAIL))
+
+
+def _close(io, stage):
+    io.inspect((12, 12))
+    first = io.wait(lambda f: f.page in BOARDS and f.stage == stage and not f.shop_open and not f.preparation_banner)
+    page, gold, capacity = first.page, first.gold, first.capacity
+    fresh = io.frame()
+    if (fresh.page != page or fresh.stage != stage or fresh.shop_open or fresh.preparation_banner
+            or fresh.gold != gold or fresh.capacity != capacity):
+        raise UnstableFrame("关闭详情后棋盘尚未稳定")
+    return fresh
+
+
+class Roster:
+    """详情只提供姓名与资格，后续每帧独立确认卡位、星级、装备和肖像。"""
+
+    def __init__(self):
+        self.stage = None
+        self.overflow = False
+        self.entries = {}
+
+    def restore(self, facts):
+        self.stage = facts["stage"]
+        self.overflow = facts.get("page") == "BENCH_FULL"
+        self.entries.clear()
+        for data in facts.get("pieces", ()):
+            if data.get("portrait"):
+                unit = Piece(**{**data, "equipment": tuple(data.get("equipment", ()))})
+                self.entries[unit.slot] = (unit, None)
+
+    def scan(self, io, initial, *, front_only=False):
+        self.stage = initial.stage
+        self.overflow = initial.page == ui.Page.BENCH_FULL
+        self.entries.clear()
+        if initial.page not in BOARDS or initial.shop_open or not initial.stage:
+            return
+        initial_page = initial.page
+        overflow = initial_page == ui.Page.BENCH_FULL
+        if overflow and (initial.gold is None or not initial.capacity):
+            raise UnstableFrame("备席溢出时无法核实余额或部署人数")
+        slots = available(initial)
+        for key, original in slots.items():
+            if overflow and original.zone != "bench":
+                continue
+            if not original.occupied or (front_only and original.zone != "front"):
+                continue
+            frame = io.frame()
+            if frame.page != initial_page:
+                raise ViewChanged("打开详情前棋盘已变化")
+            slot = available(frame).get(key)
+            if (frame.stage != initial.stage or frame.capacity != initial.capacity or frame.gold != initial.gold
+                    or slot != original or not frame.slot_portrait_matches(slot.point, initial.slot_mark(slot.point))):
+                raise UnstableFrame("读取详情期间棋盘已变化")
+            mark = frame.slot_mark(slot.point).copy()
+            token = signature(mark)
+            stars = frame.card_stars(slot, separate_glow=True)
+            if not token or not stars:
+                continue
+            detail = _detail(io, frame, slot)
+            try:
+                if detail_page(detail) != ui.Page.DETAIL or detail.employee_deployment_locked():
+                    continue
+                name = detail.employee_name(local=True)
+                if not name:
+                    continue
+                name = normalize_name(name)
+                role = detail.find("前台", "后台", "前后台", area=ui.DETAIL_ROLE)
+                front, back = ("前" in role.text, "后" in role.text) if role else frame.card_role(slot)
+                roles = ("F" if front else "") + ("R" if back else "")
+                gear = frame.card_equipment(slot)
+                equipment = tuple(v or "未知成品" for v in detail.equipped_names())
+                sale = _quote(detail, name) if key.startswith("B") and gear == 0 else None
+                unit = Piece(key, name, stars, gear, roles, sale, equipment, frame.card_cost(slot), token)
+            finally:
+                closed = _close(io, self.stage)
+            if closed.page != initial_page:
+                raise ViewChanged("关闭详情时备战状态已变化")
+            if not closed.slot_portrait_matches(slot.point, mark):
+                raise UnstableFrame("关闭详情后目标已变化")
+            self.entries[key] = unit, mark
+
+    def identify(self, frame, slot):
+        if not slot.occupied or self.stage != frame.stage:
+            return None
+        key = position(slot)
+        stars = frame.card_stars(slot, separate_glow=True)
+        if not stars:
+            return None
+        if key in self.entries and _matches(frame, slot, *self.entries[key]):
+            matches = [self.entries[key][0]]
+        else:
+            matches = [unit for unit, mark in self.entries.values()
+                       if unit.slot != key and _matches(frame, slot, unit, mark)]
+        if not matches or len({u.name for u in matches}) != 1:
+            return None
+        same = next((u for u in matches if u.slot == key), None)
+        if not same and len(matches) > 1:
+            return None
+        unit = same or matches[0]
+        gear = frame.card_equipment(slot)
+        unchanged = gear == unit.gear and stars == unit.stars
+        return replace(unit, slot=key, stars=stars, gear=gear,
+                       sale=unit.sale if same and unchanged else None,
+                       equipment=unit.equipment if unchanged else ())
+
+    def halo_target(self, frame):
+        if frame.halo_target_face is None:
+            return ""
+        candidates = []
+        for unit, mark in self.entries.values():
+            if not unit.slot.startswith("F"):
+                continue
+            if mark is not None:
+                score, = frame.halo_portrait_scores((ui.HALO_TARGET,), mark)
+                if score >= ui.HALO_PORTRAIT_MIN_SCORE:
+                    candidates.append(unit.slot)
+            else:
+                token = signature(frame.halo_target_face)
+                if token and (int(token, 16) ^ int(unit.portrait, 16)).bit_count() <= 24:
+                    candidates.append(unit.slot)
+        return candidates[0] if len(candidates) == 1 else ""
+
+    def enrich(self, frame, state):
+        slots = available(frame)
+        pieces = tuple(u for s in slots.values() if (u := self.identify(frame, s)))
+        empty = tuple(k for k, s in slots.items() if not s.occupied)
+        actions = list(state.allowed)
+        if any(u.sale for u in pieces):
+            actions.append("s")
+        if frame.page == ui.Page.BENCH_FULL:
+            if (state.capacity and state.capacity[0] < state.capacity[1]
+                    and any(pos[0] in unit.roles for pos in empty if pos[0] in "FR"
+                            for unit in pieces if unit.slot.startswith("B"))):
+                actions.append("mv")
+        elif pieces and empty:
+            actions.append("mv")
+            if (any(x.startswith("B") for x in empty) and any(u.slot.startswith("B") for u in pieces)
+                    and any(not u.slot.startswith("B") for u in pieces)):
+                actions.append("swap")
+        marks = tuple((key, signature(frame.slot_mark(slot.point))) for key, slot in slots.items()
+                      if self.overflow and key.startswith("B") and slot.occupied)
+        return replace(state, pieces=pieces, empty=empty, allowed=tuple(actions), bench_marks=marks,
+                       move_refused=frame.duplicate_deployment())
+
+
+def send(op, before, frame, io):
+    if op.code == "mv":
+        src, dst = op.arg
+        source = io.ensure_target(frame, src, before)
+        target = io.slot(frame, dst)
+        if target.occupied or dst not in before.empty or frame.duplicate_deployment():
+            raise NotSent("目标已占用或上次提示尚未消失")
+        io.drag(source.point, target.point)
+        return
+    key = f"B{op.arg}"
+    slot = io.ensure_target(frame, key, before)
+    unit = next(u for u in before.pieces if u.slot == key)
+    if not unit.sale or unit.gear != 0:
+        raise NotSent("缺少有效出售报价或角色带有装备")
+
+    def sell_button(detail):
+        if (detail_page(detail) != ui.Page.DETAIL or detail.stage not in (None, before.stage)
+                or normalize_name(detail.employee_name(local=True) or "") != unit.name
+                or _quote(detail, unit.name) != unit.sale):
+            return None
+        return ui.point(detail.find("出售", area=ui.DETAIL_SELL))
+
+    detail = _detail(io, frame, slot)
+    button = sell_button(detail)
+    fresh = io.frame()
+    if not button or button != sell_button(fresh):
+        if fresh.stage in (None, before.stage) and detail_page(fresh) in (ui.Page.DETAIL, ui.Page.PARTNER_DETAIL):
+            _close(io, before.stage)
+        raise NotSent("出售前姓名、装备或报价已变化")
+    io.click(button)
+
+
+def receipt(op, before, after):
+    if before["page"] == "BENCH_FULL" and after.page == "BOARD":
+        # 溢出解除时仍按原节点、原位置和余额验收。
+        after = replace(after, page="BENCH_FULL")
+    if after.stage != before["stage"] or after.page != before["page"]:
+        return "unknown"
+    if before["page"] == "BENCH_FULL":
+        key = op.arg[0] if op.code == "mv" else f"B{op.arg}"
+        old = dict(before.get("bench_marks", ())).get(key)
+        new = dict(after.bench_marks).get(key)
+        # 奖励可能自动补入刚腾出的备席。原肖像明确消失后，仍须核对到账或部署人数与目标。
+        if (old and new and (int(old, 16) ^ int(new, 16)).bit_count() > 48
+                and not any(p.slot == key for p in after.pieces)):
+            after = replace(after, empty=(*after.empty, key))
+    if op.code == "mv":
+        if after.move_refused and not before.get("move_refused"):
+            if replace(after, move_refused=False).facts() == before:
+                return "no_effect"
+        return move_receipt(op, before, after)
+    key = f"B{op.arg}"
+    old = next((u for u in before["pieces"] if u["slot"] == key), None)
+    if (old and old["sale"] and key in after.empty and before["gold"] is not None
+            and after.gold == before["gold"] + old["sale"] and after.capacity
+            and list(after.capacity) == before["capacity"]):
+        return "verified"
+    return "unknown"

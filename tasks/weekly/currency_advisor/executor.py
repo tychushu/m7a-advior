@@ -1,0 +1,364 @@
+"""执行与对账共享同一回执判据。只有派发入口可以发出输入。"""
+
+from dataclasses import dataclass, replace
+from time import sleep
+
+from . import AdvisorError, InvalidPlan, StalePlan, UnstableFrame
+from .planner import History, mergeable, price, validate
+from .ports import Backend, Check, Journal, MultiView, Restoration, Selection
+from .protocol import Advice, Op
+from .snapshot import Snapshot
+
+
+class NotSent(AdvisorError):
+    """仅供后端在确定还没有派发任何相关输入时抛出。"""
+
+
+@dataclass(frozen=True)
+class Wait:
+    grace: float = 0.35
+    interval: float = 0.2
+    polls: int = 16
+
+    def __post_init__(self):
+        if not (0 <= self.grace <= 5 and 0 <= self.interval <= 3 and 1 <= self.polls <= 100):
+            raise ValueError("无效的回执等待参数")
+
+
+@dataclass(frozen=True)
+class Result:
+    status: str
+    state: Snapshot
+    spent: int = 0
+
+
+def _observe(game, op, before, check, wait, evidence=None):
+    """两次连续一致的业务回执才落定。动画、旧帧或单次 OCR 漏读均不算成功。"""
+    previous = current = None
+    for index in range(wait.polls):
+        check()
+        sleep(wait.interval if index else wait.grace)
+        check()
+        try:
+            current = game.read()
+        except UnstableFrame:
+            previous = None
+            continue
+        check()
+        observed = before | {"_selection": evidence} if isinstance(evidence, Selection) else before
+        outcome = game.verify(op, observed, current)
+        if outcome in ("verified", "partial") and current.facts() == before:
+            outcome = "unknown"
+        if outcome == "partial" and op.code not in ("craft", "pick"):
+            outcome = "unknown"
+        if outcome in ("verified", "no_effect", "partial") and previous == (outcome, current):
+            return outcome, current
+        previous = outcome, current
+    if current is None:
+        raise AdvisorError("未获取稳定回执，已保留交易锁")
+    return "unknown", current
+
+
+def _recover_one(game: Backend, journal: Journal, match: str, check: Check, wait=Wait()) -> str:
+    """只读新画面对账。不重放输入，不凭同一节点号认定为同一局。"""
+    record = journal.pending()
+    if record is None:
+        return "clear"
+    if record.match != match or record.status not in ("attempted", "unknown"):
+        raise AdvisorError("未决记录与当前对局不符，无法自动恢复")
+    code, arg = next(iter(record.action.items()))
+    op = Op(code, tuple(arg) if isinstance(arg, list) else arg)
+    outcome, current = _observe(game, op, record.before, check, wait)
+    # 现场转场由本轮派发前后连续观察确认。重启后不能把另一个可辨认节点算作本次回执。
+    if current.stage != record.stage:
+        transition = code in ("pick", "fight", "skip")
+        if not transition or (current.stage and not record.stage.startswith("choice/")
+                              and not current.stage.startswith("choice/")):
+            outcome = "unknown"
+    if outcome != "unknown" or record.status == "attempted":
+        journal.transition(record.id, outcome, after=current.facts(), reason="recover")
+    return outcome
+
+
+def recover(game: Backend, journal: Journal, match: str, check: Check, wait=Wait(), *,
+            confirmed_no_effect: int | None = None) -> str:
+    """换人中断后仅在整盘站位已复原或已完成时解除意图，半完成须人工核对。"""
+    swap = journal.interrupted_swap()
+    if swap and swap["match"] != match:
+        raise AdvisorError("待核对的换人属于其他对局")
+    pending = journal.pending()
+    if pending and pending.match != match:
+        raise AdvisorError("未决记录与当前对局不符，无法自动恢复")
+    if isinstance(game, Restoration) and (pending or swap):
+        game.restore(pending.before if pending else swap["before"])
+    if confirmed_no_effect is not None:
+        if (pending is None or pending.id != confirmed_no_effect or pending.match != match
+                or pending.status not in ("unknown", "attempted")):
+            raise AdvisorError("人工确认的交易编号或对局不匹配")
+        # 人工核对也不能跳过原盘面比对。只能处理明确指定的一笔，绝不自动补点。
+        for _ in range(2):
+            check()
+            if game.read().facts() != pending.before:
+                raise AdvisorError("当前盘面与交易前不同，不能确认未生效")
+            sleep(wait.interval)
+        check()
+        journal.transition(pending.id, "no_effect", after=pending.before, reason="operator_confirmed")
+        status = "no_effect"
+    else:
+        status = _recover_one(game, journal, match, check, wait)
+    if not swap or status == "unknown":
+        return status
+    check()
+    state = game.read()
+    check()
+    if (state.stage != swap["stage"] or state.page != swap["before"]["page"] or not state.capacity
+            or list(state.capacity) != swap["before"]["capacity"] or state != game.read()):
+        return "unknown"
+    check()
+    positions = {p["slot"]: (p["name"], p["stars"], p["gear"]) for p in swap["before"]["pieces"]}
+    actual = {p.slot: (p.name, p.stars, p.gear) for p in state.pieces}
+    if positions == actual and swap["spare"] in state.empty:
+        journal.end_swap()
+        return "no_effect"
+    positions[swap["spare"]] = positions.pop(swap["outgoing"])
+    positions[swap["outgoing"]] = positions.pop(swap["incoming"])
+    if positions == actual and swap["incoming"] in state.empty:
+        journal.end_swap()
+        return "verified"
+    return "unknown"
+
+
+def record_rejection(journal, match, state, turn, error):
+    if error.reason not in ("illegal_move", "target_occupied"):
+        return
+    if error.operation is not None:
+        tx = journal.plan(match, state.stage, turn, error.operation.wire(), state.facts())
+        journal.transition(tx, "rejected", reason=error.reason)
+
+
+class Executor:
+    def __init__(self, game: Backend, journal: Journal, match: str, check: Check, *,
+                 wait=Wait(), emit=lambda *a, **kw: None):
+        if not match:
+            raise AdvisorError("缺少对局标识")
+        self.game, self.journal, self.match = game, journal, match
+        self.check, self.wait, self.emit = check, wait, emit
+
+    def _step(self, op, before, turn, budget, reserve):
+        self.check()
+        facts = before.facts()
+        tx = self.journal.plan(self.match, before.stage, turn, op.wire(), facts)
+
+        self.emit("action", op=op.code, status="planned")
+
+        def mark(status, state=None, reason=""):
+            self.journal.transition(tx, status, after=state.facts() if state else None, reason=reason)
+            self.emit("action", op=op.code, status=status)
+
+        try:
+            fresh = self.game.read()
+            if fresh != before:
+                if op.code == "mv" and op.arg[1] in {p.slot for p in fresh.pieces}:
+                    raise InvalidPlan("mv", "target_occupied", op)
+                raise StalePlan("输入前盘面已变化")
+            self.check()
+            validate(Advice(budget, reserve, (op,)), before,
+                     History.read(self.journal.history(self.match, before.stage)))
+        except BaseException as error:
+            mark("rejected", reason=error.reason if isinstance(error, InvalidPlan) else "precondition")
+            raise
+        mark("attempted")
+        try:
+            self.check()
+        except BaseException:
+            mark("rejected", reason="control")
+            raise
+        try:
+            evidence = self.game.dispatch(op, before, self.check)
+        except NotSent:
+            mark("rejected", reason="not_sent")
+            raise
+        except BaseException:
+            mark("unknown", reason="dispatch")
+            raise
+        try:
+            status, state = _observe(self.game, op, facts, self.check, self.wait, evidence)
+        except BaseException:
+            mark("unknown", reason="observation")
+            raise
+        refused = op.code == "mv" and status == "no_effect" and state.move_refused
+        reason = "illegal_move" if refused else ""
+        if status == "verified" and isinstance(evidence, Selection):
+            reason = "selection_confirmed"
+        mark(status, state, reason)
+        if status == "unknown":
+            raise AdvisorError("动作回执不明，已锁定输入，请先对账")
+        return Result(status, state, price(op, before) if status == "verified" else 0)
+
+    def restore_swap(self):
+        """仅整局续跑可补偿已确认的第一步。第二步或补偿曾派发时绝不重做。"""
+        intent = self.journal.interrupted_swap()
+        if not intent or self.journal.pending() or intent["match"] != self.match:
+            return "unknown"
+        records = [r for r in self.journal.history(self.match, intent["stage"]) if r.turn == intent["turn"]]
+        spare, outgoing = intent["spare"], intent["outgoing"]
+        first = next((r for r in records if r.before == intent["before"]
+                      and r.action == {"mv": [outgoing, spare]} and r.status == "verified"), None)
+        if not first or any(r.id > first.id and r.status != "rejected" for r in records):
+            return "unknown"
+        self.check()
+        state = self.game.read()
+        original = intent["before"]
+        if (state.facts() != first.after or state.stage != intent["stage"] or state.page != original["page"]
+                or outgoing not in state.empty or not state.capacity or not original["capacity"]
+                or state.capacity != (original["capacity"][0] - 1, original["capacity"][1])
+                or state.gold != original["gold"] or state.move_refused):
+            return "unknown"
+        expected = {p["slot"]: p for p in original["pieces"]}
+        if outgoing not in expected or intent["incoming"] not in expected or spare in expected:
+            return "unknown"
+        positions = dict(expected)
+        positions[spare] = dict(positions.pop(outgoing), slot=spare)
+        if positions != {p["slot"]: p for p in first.after["pieces"]}:
+            return "unknown"
+        rollback = self._step(Op("mv", (spare, outgoing)), state, intent["turn"], 0, 0)
+        restored = rollback.state.facts()
+        if (rollback.status != "verified" or restored["capacity"] != original["capacity"]
+                or {p["slot"]: p for p in restored["pieces"]} != expected
+                or spare not in rollback.state.empty):
+            return "unknown"
+        self.journal.end_swap()
+        return "rolled_back"
+
+    def _swap(self, op, state, turn, budget, reserve):
+        incoming, outgoing = op.arg
+        spare = min(s for s in state.empty if s.startswith("B"))
+        self.journal.begin_swap(dict(match=self.match, stage=state.stage, turn=turn,
+                                     before=state.facts(), incoming=incoming, outgoing=outgoing, spare=spare))
+        try:
+            first = self._step(Op("mv", (outgoing, spare)), state, turn, budget, reserve)
+        except (NotSent, InvalidPlan):
+            if not self.journal.pending():
+                self.journal.end_swap()
+            raise
+        if first.status != "verified":
+            self.journal.end_swap()
+            return first
+        units = {p.slot: p for p in state.pieces}
+        interim = {p.slot: p for p in first.state.pieces}
+        moved = interim.get(spare)
+        if (interim.get(incoming) != units[incoming] or moved is None
+                or replace(moved, slot=outgoing) != units[outgoing] or outgoing not in first.state.empty):
+            raise AdvisorError("换人第一步后目标发生变化，等待对账")
+        try:
+            second = self._step(Op("mv", (incoming, outgoing)), first.state, turn, budget, reserve)
+        except (NotSent, InvalidPlan):
+            second = Result("no_effect", self.game.read())
+        if second.status == "verified":
+            self.journal.end_swap()
+            return second
+        # 只允许明确未生效、原位仍为空、临时角色仍为同一张时回滚。
+        if second.state.move_refused:
+            for _ in range(self.wait.polls):
+                self.check()
+                sleep(self.wait.interval)
+                fresh = self.game.read()
+                if not fresh.move_refused:
+                    second = Result("no_effect", fresh)
+                    break
+        if second.state != first.state:
+            raise AdvisorError("换人后盘面不稳定，已停止回滚")
+        rollback = self._step(Op("mv", (spare, outgoing)), second.state, turn, budget, reserve)
+        if (rollback.status != "verified" or rollback.state.capacity != state.capacity
+                or set(rollback.state.pieces) != set(state.pieces) or spare not in rollback.state.empty):
+            raise AdvisorError("换人回滚未完成，已停止执行")
+        self.journal.end_swap()
+        return Result("rolled_back", rollback.state)
+
+    def _halo_round(self, state, turn):
+        original = state
+        for side in ("left", "right"):
+            if (side not in state.rerolls or state.stage != original.stage
+                    or state.halo_target != original.halo_target
+                    or state.gold != original.gold or state.choices[-1] != original.choices[-1]):
+                return Result("replan", state)
+            step = self._step(Op("reroll", side), state, turn, 0, 0)
+            if step.status != "verified":
+                return step
+            state = step.state
+        return step
+
+    def run(self, plan: Advice, before: Snapshot, turn: int, *, physical=None, single_step=False) -> Result:
+        if self.journal.pending() or self.journal.interrupted_swap():
+            raise AdvisorError("存在未决操作，请先对账")
+        if not before.stage:
+            raise AdvisorError("无法确认节点，禁止执行")
+        records = self.journal.history(self.match, before.stage)
+        if any(r.turn == turn for r in records):
+            raise StalePlan("此回合已经处理")
+        if any(r.status in ("rejected", "no_effect") and r.reason in ("illegal_move", "target_occupied")
+               and r.before == before.facts() and r.action in [o.wire() for o in plan.ops] for r in records):
+            raise StalePlan("同一盘面已驳回该动作")
+        try:
+            expected = validate(plan, before, History.read(records))
+        except InvalidPlan as error:
+            record_rejection(self.journal, self.match, before, turn, error)
+            raise
+        if single_step:
+            from .step import validate as validate_step
+            validate_step(plan)
+        if not plan.ops or (plan.ops[0].code == "skip" and not getattr(self.game, "dispatch_skip", False)):
+            return Result("skipped", before)
+        state, spent = physical or before, 0
+        for op, targets in zip(plan.ops, expected, strict=True):
+            if state.stage != before.stage:
+                raise StalePlan("节点已变化")
+            if isinstance(self.game, MultiView):
+                state = self.game.focus(op, state, self.check)
+                self.check()
+                if state.stage != before.stage or op.code not in state.allowed:
+                    return Result("replan", state, spent)
+            # 早前动作可能引起自动升星、位置或商品变化。不得把原指令绑定到新角色。
+            actual = {p.slot: (p.name, p.stars) for p in state.pieces}
+            if any(actual.get(pos) != identity for pos, identity in targets.items()):
+                if op.code == "mv" and op.arg[1] in actual:
+                    error = InvalidPlan("mv", "target_occupied", op)
+                    record_rejection(self.journal, self.match, state, turn, error)
+                return Result("replan", state, spent)
+            if op.code == "b":
+                def selected(s):
+                    return next((c for c in s.shop or () if c.column == op.arg), None)
+                if selected(state) != selected(before):
+                    return Result("replan", state, spent)
+            if state.page == "HALO" and op == Op("reroll", "all"):
+                return self._halo_round(state, turn)
+            count = op.arg[0] if op.code == "rf" else 64 if op.code == "xp" else 1
+            for _ in range(count):
+                if op.code == "rf" and any(c.name in op.arg[1:] or mergeable(state.pieces, c)
+                                           for c in state.shop or ()):
+                    return Result("replan", state, spent)
+                cost = price(op, state)
+                if cost and (spent + cost > plan.spend_limit or state.gold is None
+                             or state.gold - cost < plan.reserve):
+                    return Result("replan" if op.code == "rf" else "budget", state, spent)
+                fn = self._swap if op.code == "swap" else self._step
+                step = fn(op, state, turn, plan.spend_limit - spent, plan.reserve)
+                state, spent = step.state, spent + step.spent
+                if single_step or step.status != "verified":
+                    return Result(step.status, state, spent)
+                if op.code in ("pick", "fight", "skip", "reroll"):
+                    return Result("verified", state, spent)
+                if state.stage != before.stage or before.page == "BENCH_FULL":
+                    return Result("replan", state, spent)
+                if op.code == "rf":
+                    if ("rf" not in state.allowed or (spent and spent >= plan.spend_limit)
+                            or (step.spent and state.gold is not None and state.gold <= plan.reserve)
+                            or any(p.stars > old.stars for p in state.pieces for old in before.pieces
+                                   if (p.slot, p.name) == (old.slot, old.name))):
+                        return Result("replan", state, spent)
+                if op.code == "xp" and state.level is not None and state.level >= op.arg:
+                    break
+            else:
+                if op.code in ("xp", "rf"):
+                    return Result("replan", state, spent)
+        return Result("verified", state, spent)
