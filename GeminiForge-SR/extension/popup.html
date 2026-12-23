@@ -1,0 +1,26 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<style>
+body{width:310px;margin:0;background:#101b2c;color:#ecf4ff;padding:20px;font:14px/1.55 system-ui}
+h1{font-size:19px;margin:0 0 12px}small{color:#8fdbcb;letter-spacing:1.4px}
+button,select{font:inherit;width:100%;border:0;border-radius:8px;padding:10px;margin:5px 0}
+select{background:#25354d;color:white}button{background:#86e7d2;color:#122c32;font-weight:600;cursor:pointer}
+button.secondary{background:#25354d;color:#d8e7ff}button:disabled{opacity:.5;cursor:not-allowed}
+#stop{color:#ffc9bc;background:#462e36}pre{font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere}
+p{color:#bdcce2}#status{padding:10px;background:#1a2a41;border-radius:8px}
+</style>
+<small>GEMINIFORGE / SR</small><h1>星铁 · 本机连接</h1>
+<div id="status">检查连接…</div>
+<section id="setup">
+<p>只连接当前 Gemini 对话。发送草稿后，游戏截图和所查资料会上传给 Gemini。请先在专用 Edge 手动进入游戏。</p>
+<select id="mode"><option value="test">收发测试（只发合成图）</option><option value="view">仅观察与查资料</option><option value="ask" selected>游戏输入逐次确认</option><option value="auto">本对话自动操作（含买卖与结算风险）</option><option value="advisor">M7A 决策顾问（只回 JSON，不操作游戏）</option></select>
+<label id="extkbwrap" hidden style="display:none;align-items:center;gap:6px;margin:4px 0 6px;font-size:12px;color:#bdcce2"><input type="checkbox" id="extkb" checked style="width:auto;margin:0"> 外部知识库（Notebook / Gem，跳过上传附件）</label>
+<button id="start">连接并插入工具说明</button>
+<button id="resume" class="secondary">续接当前对话（先观察）</button>
+<p id="advnote" hidden>顾问模式下 M7A 主动推送问题，本扩展只上传截图并回传 JSON，不执行任何游戏输入。初始化消息需手动发送一次。</p>
+</section>
+<pre id="detail"></pre>
+<button id="approve" hidden>仅执行这一次</button>
+<button id="stop" hidden>停止并释放</button>
+<button id="recover" class="secondary">检查并恢复</button>
+<button id="diag">本机自检（不发送）</button><pre id="info"></pre>
+<script src="popup.js"></script></html>

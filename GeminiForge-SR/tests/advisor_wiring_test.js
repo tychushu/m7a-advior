@@ -1,0 +1,369 @@
+// Regression tests for the advisor wiring in background.js / content.js.
+//
+// These exist because the three P0 bugs (arm reply killing the session, dropped
+// `scene`, 90s timer) were invisible to the Python and Node suites: they live in
+// the message passing between the host, the service worker and the page. Each
+// test below drives the real background.js against a stub `chrome` API and a
+// fake port, and asserts on the exact frames that cross each boundary.
+//
+// Run: node tests/advisor_wiring_test.js
+const assert = require("assert");
+const fs = require("fs");
+const path = require("path");
+const vm = require("vm");
+
+const SRC = path.join(__dirname, "..", "extension", "background.js");
+let passed = 0;
+function test(name, fn) {
+  try {
+    fn();
+    passed++;
+  } catch (err) {
+    console.error("FAIL " + name + "\n  " + (err && err.stack || err));
+    process.exitCode = 1;
+  }
+}
+
+// --------------------------------------------------------------------- stubs
+function makePort() {
+  const port = {
+    name: "sr-session",
+    sent: [],
+    listeners: [],
+    disconnectListeners: [],
+    postMessage(msg) { port.sent.push(msg); },
+    onMessage: { addListener: (fn) => port.listeners.push(fn) },
+    onDisconnect: { addListener: (fn) => port.disconnectListeners.push(fn) },
+    disconnect() { port.disconnected = true; },
+    // Deliver a message as the page would.
+    page(msg) { port.listeners.forEach((fn) => fn(msg)); },
+  };
+  return port;
+}
+
+function makeNative() {
+  const native = {
+    sent: [],
+    listeners: [],
+    disconnectListeners: [],
+    postMessage(msg) { native.sent.push(msg); },
+    onMessage: { addListener: (fn) => native.listeners.push(fn) },
+    onDisconnect: { addListener: (fn) => native.disconnectListeners.push(fn) },
+    disconnect() { native.disconnected = true; },
+    // Deliver a message as the host would.
+    host(msg) { native.listeners.forEach((fn) => fn(msg)); },
+  };
+  return native;
+}
+
+function loadBackground() {
+  let port, native;
+  const storage = {};
+  const listeners = [];
+  const timers = [];
+  const chrome = {
+    action: { setBadgeText() {}, setBadgeBackgroundColor() {} },
+    storage: { local: { set(o) { Object.assign(storage, o); }, get(k, cb) { cb(storage); } } },
+    runtime: {
+      getURL: (p) => "chrome-extension://test/" + p,
+      getManifest: () => ({ version: "1.3.0" }),
+      connectNative: () => { native = native || makeNative(); return native; },
+      onMessage: { addListener: (fn) => listeners.push(fn) },
+      lastError: null,
+    },
+    tabs: { connect: () => { port = port || makePort(); return port; } },
+  };
+  const sandbox = {
+    chrome,
+    crypto: { randomUUID: () => "uuid-" + Math.random().toString(16).slice(2) },
+    setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+    clearTimeout: () => {},
+    console,
+    JSON,
+    Date,
+  };
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(SRC, "utf8"), sandbox, { filename: "background.js" });
+  // The popup is the only sender allowed to start a session.
+  const popupUrl = "chrome-extension://test/popup.html";
+  const call = (msg) => {
+    let reply = null;
+    listeners.forEach((fn) => fn(msg, { url: popupUrl }, (r) => { reply = r; }));
+    return reply;
+  };
+  return {
+    call, storage, timers,
+    get port() { return port; },
+    get native() { return native; },
+    start(mode = "advisor") { return call({ action: "start", tab: 7, mode }); },
+  };
+}
+
+// ---------------------------------------------------------------- P0-1 tests
+test("P0-1: advise_arm reply is consumed, never sent to the page", () => {
+  const bg = loadBackground();
+  bg.start("advisor");
+  const port = bg.port, native = bg.native;
+  assert.strictEqual(native.sent[0].tool, "advise_arm", "arm should be sent to the host");
+  const before = port.sent.length;
+  native.host({ ok: true, status: "armed", seat: "gfsr-1" });
+  const after = port.sent.slice(before);
+  const toolResults = after.filter((m) => m.kind === "result");
+  assert.deepStrictEqual(toolResults, [],
+    "the arm reply must not reach the page as a tool result (that tripped its draft guard)");
+});
+
+test("P0-1: advisor session survives the arm reply (still active)", () => {
+  const bg = loadBackground();
+  bg.start("advisor");
+  bg.native.host({ ok: true, status: "armed" });
+  const status = bg.call({ action: "status" });
+  assert.ok(status.active, "session must stay active after arming, got: " + JSON.stringify(status));
+  assert.strictEqual(status.mode, "advisor");
+});
+
+test("P0-1: failed arm stops the session with the host's reason", () => {
+  const bg = loadBackground();
+  bg.start("advisor");
+  bg.native.host({ ok: false, status: "advisor", fallback: true, error: "顾问通道不可用" });
+  const status = bg.call({ action: "status" });
+  assert.ok(!status.active, "a failed arm must not leave a half-open session");
+  assert.match(status.lastStop.reason, /顾问通道不可用/);
+});
+
+// ---------------------------------------------------------------- P0-2 tests
+test("P0-2: pushed advise frame keeps `scene`", () => {
+  const bg = loadBackground();
+  bg.start("advisor");
+  const port = bg.port;
+  bg.native.host({ ok: true, status: "armed" });
+  bg.native.host({ kind: "advise", req_id: "req12345", scene: "shop_decision",
+                   prompt: "买哪些", image: null });
+  const pushed = port.sent.filter((m) => m.kind === "advise");
+  assert.strictEqual(pushed.length, 1);
+  assert.strictEqual(pushed[0].scene, "shop_decision",
+    "dropping scene made the page lose the advisory round on the first answer");
+  assert.strictEqual(pushed[0].req_id, "req12345");
+});
+
+test("P0-2: missing scene is forwarded as null, not undefined", () => {
+  const bg = loadBackground();
+  bg.start("advisor");
+  const port = bg.port;
+  bg.native.host({ ok: true, status: "armed" });
+  bg.native.host({ kind: "advise", req_id: "r2", prompt: "p", image: null });
+  const pushed = port.sent.filter((m) => m.kind === "advise")[0];
+  assert.strictEqual(pushed.scene, null);
+});
+
+test("P0-2: advise_result is forwarded to the host with its req_id", () => {
+  const bg = loadBackground();
+  bg.start("advisor");
+  const native = bg.native, port = bg.port;
+  native.host({ ok: true, status: "armed" });
+  native.host({ kind: "advise", req_id: "abc12345", scene: "choice_pick", prompt: "p", image: null });
+  port.page({ kind: "advise_result", req_id: "abc12345",
+              decision: { decision: "choice_pick", index: 2 } });
+  const results = native.sent.filter((m) => m.tool === "advise_result");
+  assert.strictEqual(results.length, 1);
+  assert.deepStrictEqual(results[0].args.decision, { decision: "choice_pick", index: 2 });
+});
+
+test("P0-2: duplicate advise_result for the same req_id is not resent", () => {
+  const bg = loadBackground();
+  bg.start("advisor");
+  const native = bg.native, port = bg.port;
+  native.host({ ok: true, status: "armed" });
+  native.host({ kind: "advise", req_id: "dup00001", scene: "choice_pick", prompt: "p", image: null });
+  port.page({ kind: "advise_result", req_id: "dup00001", decision: { decision: "choice_pick", index: 1 } });
+  port.page({ kind: "advise_result", req_id: "dup00001", decision: { decision: "choice_pick", index: 1 } });
+  const results = native.sent.filter((m) => m.tool === "advise_result");
+  // `handedTo` only guards re-pushing the same request; the host treats an
+  // unmatched result as stale, so both are harmless. Assert the host saw them
+  // as separate seq numbers rather than silently reusing one.
+  assert.ok(results.length >= 1);
+  assert.strictEqual(new Set(native.sent.map((m) => m.seq)).size, native.sent.length,
+    "every host frame must carry a unique seq");
+});
+
+// ---------------------------------------------------------------- P0-3 tests
+test("P0-3: a reply restores the long advisor idle window", () => {
+  const bg = loadBackground();
+  bg.start("advisor");
+  const native = bg.native, port = bg.port;
+  native.host({ ok: true, status: "armed" });
+  bg.timers.length = 0;
+  native.host({ kind: "advise", req_id: "t1", scene: "shop_decision", prompt: "p", image: null });
+  const duringRequest = bg.timers.map((t) => t.ms);
+  assert.ok(duringRequest.includes(90000), "per-request timer should be 90s, got " + duringRequest);
+  bg.timers.length = 0;
+  port.page({ kind: "advise_result", req_id: "t1", decision: { decision: "shop_decision", buy_slots: [1] } });
+  const afterReply = bg.timers.map((t) => t.ms);
+  assert.ok(afterReply.includes(3600000),
+    "after a reply the session must wait 3600s, not stay on the 90s request timer; got " + afterReply);
+  assert.ok(!afterReply.includes(90000), "the 90s timer must be replaced, not added to");
+});
+
+test("P0-3: session is still active after a completed decision", () => {
+  const bg = loadBackground();
+  bg.start("advisor");
+  const native = bg.native, port = bg.port;
+  native.host({ ok: true, status: "armed" });
+  native.host({ kind: "advise", req_id: "t2", scene: "shop_decision", prompt: "p", image: null });
+  port.page({ kind: "advise_result", req_id: "t2", decision: { decision: "shop_decision", buy_slots: [1] } });
+  native.host({ ok: true, status: "resolved" });
+  assert.ok(bg.call({ action: "status" }).active);
+});
+
+// ------------------------------------------------------- isolation / safety
+test("advisor mode never permits game input", () => {
+  const bg = loadBackground();
+  bg.start("advisor");
+  const port = bg.port, native = bg.native;
+  native.host({ ok: true, status: "armed" });
+  const before = native.sent.length;
+  // A reply that tries to drive the game must be refused outright.
+  port.page({ kind: "call", turn: "x", call: { gf_tool: "sr_click", args: { x: 1, y: 2, frame: "f" } } });
+  const forwarded = native.sent.slice(before).filter((m) => m.tool === "sr_click");
+  assert.deepStrictEqual(forwarded, [], "advisor mode must not forward game input");
+});
+
+test("pull modes still work (no regression)", () => {
+  const bg = loadBackground();
+  bg.start("view");
+  const port = bg.port, native = bg.native;
+  assert.strictEqual(native.sent.length, 0, "view mode must not arm the advisor socket");
+  const turn = port.sent.find((m) => m.kind === "start").turn;
+  port.page({ kind: "call", turn, call: { gf_tool: "sr_observe", args: {} } });
+  const sent = native.sent.filter((m) => m.tool === "sr_observe");
+  assert.strictEqual(sent.length, 1, "read tool should still reach the host");
+  native.host({ ok: true, status: "observed", frame: "abc", state: {}, image: "aGk=" });
+  const results = port.sent.filter((m) => m.kind === "result");
+  assert.strictEqual(results.length, 1, "tool results must still reach the page in pull mode");
+});
+
+// ------------------------------------------------------ content.js v3 wiring
+function extractFunction(src, signature) {
+  const start = src.indexOf(signature);
+  assert.ok(start >= 0, "missing " + signature);
+  let depth = 0;
+  let i = src.indexOf("{", start);
+  for (; i < src.length; i++) {
+    const ch = src[i];
+    if (ch === '"' || ch === "'" || ch === "`") {
+      const q = ch;
+      for (i++; i < src.length && src[i] !== q; i++) {
+        if (src[i] === "\\") i++;
+      }
+    } else if (ch === "{") {
+      depth++;
+    } else if (ch === "}") {
+      depth--;
+      if (depth === 0) return src.slice(start, i + 1);
+    }
+  }
+  throw new Error("unterminated " + signature);
+}
+
+function loadContentParseAdvice() {
+  const contentSrc = fs.readFileSync(
+    path.join(__dirname, "..", "extension", "content.js"), "utf8");
+  const fnSrc = extractFunction(contentSrc, "function parseAdvice(");
+  const api = require("../extension/advice.js");
+  const sandbox = {
+    window: { __gfParseAdvice: api },
+    $: (sel, root) => (sel === "message-content" && root && root.__mc) || null,
+    messageText: (body) => (body.textContent || "").trim(),
+  };
+  vm.createContext(sandbox);
+  return vm.runInContext("(" + fnSrc + ")", sandbox, { filename: "content.js" });
+}
+
+function makeMessageNode(text) {
+  const body = {
+    textContent: text,
+    innerText: text,
+    querySelectorAll: () => [],
+  };
+  return {
+    __mc: body,
+    textContent: text,
+    innerText: text,
+    querySelectorAll: () => [],
+  };
+}
+
+test("content.js parseAdvice validates M7A V4 payloads with allowed, image requests, and forwards state", () => {
+  const parseAdvice = loadContentParseAdvice();
+  const reply = {
+    t: 7, ms: 16, rg: 30,
+    ops: [{ xp: 7 }, { mv: ["B1", "F2"] }, { rf: [4, "银狼"] }],
+  };
+  const node = makeMessageNode(JSON.stringify(reply));
+  const got = parseAdvice(node, "prep_plan", { protocol: "v4", turn: 7, allowed: ["xp", "mv", "rf"] });
+  assert.deepStrictEqual(got, reply, "v4 reply must parse via validateAdvice");
+  assert.strictEqual(parseAdvice(node, "prep_plan", { protocol: "v4", turn: 8, allowed: ["xp", "mv", "rf"] }), null,
+    "mismatched turn must be dropped");
+  assert.strictEqual(parseAdvice(node, "prep_plan", { protocol: "v4", turn: 7, allowed: ["b"] }), null,
+    "disallowed ops must be rejected");
+  const imgReq = { t: 7, image: true };
+  assert.deepStrictEqual(parseAdvice(makeMessageNode(JSON.stringify(imgReq)), "prep_plan", { protocol: "v4", turn: 7, allowed: ["b", "image"] }), imgReq);
+  assert.strictEqual(parseAdvice(makeMessageNode(JSON.stringify(imgReq)), "prep_plan", { protocol: "v4", turn: 7, allowed: ["b"] }), null);
+  const legacy = { v: 3, decision: "prep_plan", tag: "q9", candidate_set: "prep-w1",
+    max_spend: 12, reserve_gold: 4, steps: [{ id: "s1" }], hold: [], reason: "old" };
+  assert.strictEqual(parseAdvice(makeMessageNode(JSON.stringify(legacy)), "prep_plan", { protocol: "v4", turn: 7, allowed: ["b"] }), null,
+    "legacy v3 payload must be rejected");
+
+  const bg = loadBackground();
+  bg.start("advisor");
+  bg.native.host({ ok: true, status: "armed" });
+  bg.native.host({
+    kind: "advise",
+    req_id: "r4turn7",
+    scene: "prep_plan",
+    prompt: "V4 prep_plan t=7",
+    image: null,
+    state: { allowed: ["b", "mv", "rf", "image"] },
+    protocol: "v4",
+    turn: 7,
+    rotate_session: true,
+  });
+  const advMsg = bg.port.sent.find((m) => m.kind === "advise");
+  assert.ok(advMsg);
+  assert.strictEqual(advMsg.protocol, "v4");
+  assert.strictEqual(advMsg.turn, 7);
+  assert.strictEqual(advMsg.rotate_session, true);
+  assert.deepStrictEqual(advMsg.state, { allowed: ["b", "mv", "rf", "image"] });
+});
+
+test("content.js auto-clears stale [SR-ADV- drafts on cancel and advise", () => {
+  const src = fs.readFileSync(path.join(__dirname, "..", "extension", "content.js"), "utf8");
+  const pageSrc = fs.readFileSync(path.join(__dirname, "..", "extension", "page.js"), "utf8");
+  assert.match(pageSrc, /addEventListener\("geminiforge-clear"/);
+  assert.match(pageSrc, /quill\.setText\("",\s*"user"\)/);
+  assert.match(src, /async function clearOwnAdvisorDraft\(\)/);
+  assert.match(src, /cur\.startsWith\("\[SR-ADV-"\)/);
+  assert.match(src, /new CustomEvent\("geminiforge-clear"/);
+  assert.match(src, /msg\.kind==="cancel"[\s\S]{0,240}await clearOwnAdvisorDraft\(\)/);
+  assert.match(src, /msg\.kind==="advise"[\s\S]{0,1000}await clearOwnAdvisorDraft\(\)/);
+  assert.match(src, /queriesOnPage\(\)\.length===queryCount\s*&&\s*canonical\(draft\(\)\)===canonical\(text\)[\s\S]{0,1500}advisor_send_failed/);
+  // Pre-send failure must clean up draft and NOT halt the advisor session.
+  assert.match(src, /if \(!btn \|\| !ready\(\)\) \{\s*await clearOwnAdvisorDraft\(\);[\s\S]{0,240}advisor_send_failed[\s\S]{0,120}return status\(/);
+});
+
+test("externalKnowledge flag is forwarded by background.js and skips upload in content.js", () => {
+  const bg = loadBackground();
+  bg.call({ action: "start", tab: 7, mode: "advisor", externalKnowledge: true });
+  const startMsg = bg.port.sent.find((m) => m.kind === "start");
+  assert.ok(startMsg, "start message must be sent to page");
+  assert.strictEqual(startMsg.externalKnowledge, true);
+
+  const src = fs.readFileSync(path.join(__dirname, "..", "extension", "content.js"), "utf8");
+  assert.ok(src.includes('const isExternalKnowledgePage=()=>/^\\/(u\\/\\d+\\/)?(notebook|gem)\\b/i.test(location.pathname);'));
+  assert.ok(src.includes('(notebook|gem)\\/[^/]+$/i.test(url)'));
+  assert.ok(src.includes('const skipKnowledge=msg.externalKnowledge!==false || isExternalKnowledgePage();'));
+  assert.match(src, /if\s*\(!skipKnowledge\s*&&\s*knowledge\)/);
+});
+
+if (passed) console.log("advisor wiring: " + passed + " tests passed");

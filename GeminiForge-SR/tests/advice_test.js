@@ -1,0 +1,56 @@
+// Node-only tests for V4 advisor reply parser aligned with M7A currency_advisor.
+// Run: node tests/advice_test.js
+const assert = require("assert");
+const { pick, check, parseAdviceV4, parseObject, validateAdvice } = require("../extension/advice.js");
+
+let passed = 0;
+function test(name, fn) {
+  try {
+    fn();
+    passed++;
+  } catch (err) {
+    console.error("FAIL " + name + "\n  " + err.message);
+    process.exitCode = 1;
+  }
+}
+
+const makeV4 = (ops, over = {}) => Object.assign({ t: 7, ms: 20, rg: 5, ops }, over);
+const all = ["s", "b", "xp", "mv", "swap", "eq", "craft", "use", "rf",
+  "pick", "reroll", "fight", "skip", "image"];
+
+test("accepts valid V4 single-key op payloads, fenced JSON, empty ops and image request", () => {
+  const base = makeV4([{ b: 2 }, { xp: 7 }, { mv: ["B1", "F2"] }, { craft: ["甲", "乙", "R2"] }, { rf: [3, "飞霄"] }]);
+  assert.deepStrictEqual(parseAdviceV4(JSON.stringify(base), 7, all), base);
+  assert.deepStrictEqual(check(parseObject("```json\n" + JSON.stringify(base) + "\n```"), 7, all), base);
+  assert.strictEqual(validateAdvice(makeV4([{ b: 1 }]), 7), true, "default allowed=[b] accepts b");
+  assert.strictEqual(validateAdvice(makeV4([{ s: 1 }]), 7), false, "default allowed=[b] rejects s");
+  const imgReq = { t: 7, image: true };
+  assert.deepStrictEqual(parseAdviceV4(JSON.stringify(imgReq), 7, ["b", "image"]), imgReq);
+  assert.strictEqual(parseAdviceV4(JSON.stringify(imgReq), 7, ["b"]), null);
+  assert.deepStrictEqual(pick(["prose", JSON.stringify(makeV4([]))], 7, all).ops, []);
+});
+
+test("rejects legacy V1/V2/V3, old string-op V4, turn mismatch, disallowed ops and bad shape", () => {
+  assert.strictEqual(parseAdviceV4(JSON.stringify(makeV4([{ b: 1 }])), 8, all), null);
+  for (const bad of [
+    { decision: "choice_pick", index: 1, reason: "v1" },
+    { v: 2, tag: "q", decision: "choice_pick", intent: "choice", pick: ["C1"], reason: "v2" },
+    { v: 3, decision: "prep_plan", tag: "q", candidate_set: "c", max_spend: 0, steps: [], reason: "v3" },
+    { v: 4, t: 7, ms: 20, rg: 5, ops: ["b:B1"], r: "old string format" },
+    makeV4([{ s: 0 }]),
+    makeV4([{ b: 6 }]),
+    makeV4([{ b: 1 }, { b: 1 }]),
+    makeV4([{ xp: 2 }, { xp: 3 }]),
+    makeV4([{ pick: 1 }, { b: 2 }]),
+    makeV4([{ mv: ["F1", "F1"] }]),
+    makeV4([{ use: ["冶金炉", "F1"] }]),
+    makeV4([{ unknown: true }]),
+    { t: 7, ms: -1, rg: 0, ops: [] },
+    { t: 7, ms: 0, rg: 0, ops: [], extra: 1 },
+  ]) {
+    assert.strictEqual(parseAdviceV4(JSON.stringify(bad), 7, all), null, JSON.stringify(bad));
+    assert.strictEqual(pick([JSON.stringify(bad)], 7, all), null);
+  }
+});
+
+if (passed) console.log("advice.js: " + passed + " tests passed");

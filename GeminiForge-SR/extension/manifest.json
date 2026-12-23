@@ -1,0 +1,57 @@
+{
+  "manifest_version": 3,
+  "name": "GeminiForge · 星铁",
+  "version": "1.3.1",
+  "description": "仅在启用的 Gemini 对话里调用本机星铁工具，返回游戏画面与操作回执。",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "permissions": [
+    "nativeMessaging",
+    "activeTab",
+    "storage"
+  ],
+  "background": {
+    "service_worker": "sr-worker.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://gemini.google.com/*"
+      ],
+      "js": [
+        "advice.js",
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://gemini.google.com/*"
+      ],
+      "js": [
+        "page.js"
+      ],
+      "world": "MAIN",
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html"
+  },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtBTUF9Ihov0ViOsMr8QjWIIc9uxR29v98mDWCYn6nq17Of4zX/p4rb6Dke6YHtXLlt6mBRl/V+X3jDxzM8dad7wLV4GZNCkNWuj7dH5qEVrDOSW6kYmSyZVVW658mSN8q1vvHud+PoO0fi8/2pTc3h0V1s2wjHKsO0L19daA171GtjvzXtjp4/0okfqWxJr2UbDcDCpvVAtx8USnU0RzRgCwiB6ppR/2x/iJB67Eh0m8vl1kvjPsW1e/9mzyh1OTq/u0enxqdD2/GtzzJiUirQv+4FlBsGXx9DkojtWJYVL9cvFyg/5X8bAqzvyBe43GjCSDquaTuhmfgP6FpSXnVQIDAQAB",
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "prompt.txt",
+        "advisor.txt",
+        "advisor_knowledge.md"
+      ],
+      "matches": [
+        "https://gemini.google.com/*"
+      ]
+    }
+  ]
+}
