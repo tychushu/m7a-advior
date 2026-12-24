@@ -21,3 +21,4 @@
 | 2026-12-23 | `R4重启测试日志_20261223_2148.zip` | ~3.4 MiB | f360a227 实机复测：tx=6 recover 与 tx=7 step 通过、顾问通信恢复；tx=8 `mv B2→R2` 回执 unknown（画面已移动，after 漏 R2）且 recover 超时；含报告、日志与 4 张脱敏截图 |
 | 2026-12-23 | `R4e_recover复测与1-2续测_20261223_2218.zip` | ~2.5 MiB | c0eb2f26 实机复测：第 8 笔 recover 通过（slot=R2 target_identified）；step tx=10 移动回执仍 unknown 但 recover 通过（slot=R3）；resume 推进至 1-2，fight 与 4 笔购买 verified；shop_close 后约 243 秒触发“等待顾问或动作回执超时”；含报告、脱敏日志、账本摘要与 7 张脱敏截图 |
 | 2026-12-23 | `R4f_1-2备战拖动未确认_20261223_2248.zip` | ~3.7 MiB | 7b0d982a 实机续测：1-2 棋盘原状态未变，`resume` 两次均在备战奖励收集的首次拖动前报“拖动未确认/CurrencyWarsActionUnready”，未发送输入、未请求顾问；含脱敏 debug 日志、账本状态与 3 张脱敏截图 |
+| 2026-12-23 | `R4g_1-2奖励收集通过与tx17_B8恢复失败_20261223_2315.zip` | ~4.1 MiB | bd289ab3 实机续测：R4f 单次拖动奖励收集（金币 2→4）与瓦尔特等详情关闭通过；顾问 `prep_plan turn=13` 有效回复；tx=16 购买及 `shop_close verified` 通过；tx=17 `mv R2→B8` 回执 unknown（画面已移动、B8 白露可见，但 after.pieces 缺 B8 且 occupied 含 bench8），recover 16 次 `target_unconfirmed` 保留交易锁；含报告、脱敏日志、账本摘要与 6 张截图 |
