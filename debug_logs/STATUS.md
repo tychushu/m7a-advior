@@ -174,9 +174,22 @@
 - 一次 `recover` 的 16 次轮询均为 `target_unconfirmed`，40.497 秒后 tx33 仍为 unknown。pending 和 `interrupted_swap` 两锁保留，未发送输入。未确认同名分支的实机结果。
 - 用 R4o 图 02 和 R4m 账本回放，R2 正常，B5 大黑塔白框上抬 12 像素，导致整排证据丢失。实机日志没有逐帧卡位记录，无法认定为同名分支回归。
 - 修复 `af5c21cf` 仅改 M7A，利用双白边校正叠层下的备席读图，装备冲突时保留锁。`recover_poll` 记录失败条件和卡位，顾问协议不变。
-- **tx33 待实机复测**。541 项离线测试通过。本地 OpenVINO OCR 和临时账本回放中，B5 差异从 125 位降至 10 位，低于 24 位上限。关闭校正时为 `rail_identity/B5`，锁保留。重复图 02 及交替回放 R4m、R4n、R4o 的四张原图均 verified。图 01 压缩图仍为 unknown，未发送输入。
+- **tx33 恢复已由 R4p 实机验证**。541 项离线测试通过。本地 OpenVINO OCR 和临时账本回放中，B5 差异从 125 位降至 10 位，低于 24 位上限。关闭校正时为 `rail_identity/B5`，锁保留。重复图 02 及交替回放 R4m、R4n、R4o 的四张原图均 verified。图 01 压缩图仍为 unknown，未发送输入。
 
-### R4o 下一次实机复测
+### R4o 历史复测要点（tx33 已由 R4p 验证恢复）
 
 1. 拉取包含 `af5c21cf` 的版本，保留原局和 Notebook。确认 1-3、金币 10、Lv5、经验 2/20、B1 白露、B9 空、R2 三月七，开拓商店 0 费未启动，pending 为 33 且 `interrupted_swap` 存在。现场相符且已有授权时仅运行一次 `recover`。
 2. 不手动关闭或启动商店，不重拖或强行解锁。预期 tx33 为 verified，pending 和 `interrupted_swap` 均清空。回传版本、`recover_poll`（含 `trigger`、`slot`）、`receipt` 和两锁状态。失败时保留现场，附 1920×1080 原尺寸脱敏 PNG。
+
+## R4p tx33 恢复通过，两锁清空
+
+- 日志包为 `R4p_af5c21cf下tx33开拓商店recover通过两锁清空_20261224_0505.zip`，实测 `f6aefc79`，包含 `af5c21cf`。SHA-256 为 `bef05961b11ec1e4bbfeb7e80f1a2adddc0f240636cade410f07b7857ef25909`。
+- R4o 末 pending 为 33 unknown，`interrupted_swap=true`。R4p 一次 `recover`，两次轮询均为 `candidate / target_identified / R2`，6.728 秒后收到 RAIL_SHOP、1-3 的 `mv verified`。tx33 B9→R2 为 verified，reason 为 recover，pending 为空，`interrupted_swap=false`。
+- 未重放输入或发起顾问请求。此次确认了恢复结果，日志未显示具体走了哪条肖像识别分支。41 项开拓商店对账、免费启动和退出相关离线测试通过，后续整局仍待实测。
+- 自检时 Edge 已就绪，顾问 Socket 当时未就绪。`recover` 无需顾问连接，续跑前需重新检查。未发现可确认的新代码缺陷，本轮只更新交接记录。
+
+### R4p 下一次实机续跑
+
+1. 保留原局和 Notebook 对话，核对 1-3、开拓商店 0 费未启动，两锁均为空，无需重复 `recover`。必要时在原对话重新连接，执行扩展的「本机自检（不发送）」和 `python scripts/check_advisor_runtime.py --timeout 3`。Socket 就绪仅表示宿主可用。
+2. 现场一致、运行时就绪且已有续跑授权时运行一次 `resume`。勿手动启动或关闭商店。未就绪时停止并回传脱敏自检。
+3. 续跑后回传实测提交、开拓商店处理结果、首个有效顾问回执或停止原因，以及两锁状态。
