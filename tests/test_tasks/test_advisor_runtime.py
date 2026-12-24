@@ -386,10 +386,31 @@ def test_no_image_without_whitelist_and_low_hp(journal):
     vision.assert_not_called()
 
 
-def test_image_failure_text_only_and_telemetry(journal):
+@pytest.mark.parametrize("code", ["advisor_not_ready", "advisor_busy", "advisor_stopped",
+                                  "advisor_timeout", "advisor_bad_json", "advisor_not_json"])
+def test_page_or_reply_failure_does_not_repeat_an_image_request_as_text(journal, code):
+    def reject(message):
+        assert message["image_b64"] == "private"
+        error = AdvisorError("顾问失败")
+        error.code = code
+        raise error
+
+    game, advisor, events = Game(), Advisor(reject), []
+    run = runtime(game, advisor, journal, vision=Mock(side_effect=AdvisorError("失败")),
+                  redacted_image=lambda: "private", emit=Stats(events.append))
+    with pytest.raises(AdvisorError, match="顾问失败"):
+        run.step(reason="unknown_popup")
+    assert len(advisor.requests) == 1 and not game.inputs and not journal.pending()
+    assert [e["error"] for e in map(json.loads, events) if e["event"] == "failure"] == [code]
+
+
+@pytest.mark.parametrize("code", [None, "advisor_image_rejected", "advisor_upload_failed", "advisor_upload_consent"])
+def test_image_failure_text_only_and_telemetry(journal, code):
     def reject_image(message):
         assert message["image_b64"] == "private"
-        raise AdvisorError("拒收")
+        error = AdvisorError("拒收")
+        error.code = code
+        raise error
 
     game = Game()
     events = []

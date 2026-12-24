@@ -283,6 +283,33 @@ def test_refuses_socket_with_group_access(monkeypatch):
             controller.analyze(shop, PauseController())
 
 
+@pytest.mark.parametrize(("code", "message"), [
+    ("advisor_not_ready", "原对话的草稿"), ("advisor_stopped", "重新连接"),
+    ("advisor_bad_json", "V4 校验"), ("advisor_not_json", "初始化消息"),
+    ("advisor_upload_consent", "确认授权"), ("advisor_upload_failed", "上传失败"),
+    ("advisor_stale_reset", "回复超时"),
+])
+def test_known_page_errors_keep_reason_without_reasking(monkeypatch, readonly, code, message):
+    with bridge(monkeypatch, lambda _: encode(READY),
+                lambda _: encode(dict(ok=False, fallback=True, error=code)),
+                lambda _: encode({"ok": True, "status": "cancelled"})) as messages:
+        with pytest.raises(task.CurrencyWarsUnavailable, match=message):
+            readonly.start(resume=True)
+    assert [m["kind"] for m in messages] == ["advisor_health", "advise", "cancel"]
+    assert not task.auto.mock_calls
+
+
+def test_socket_disconnect_after_image_does_not_resend_prompt(monkeypatch):
+    with bridge(monkeypatch, lambda _: encode(READY),
+                lambda req: encode(dict(ok=True, decision={"t": req["turn"], "image": True})),
+                lambda _: None, lambda _: encode({"ok": True, "status": "cancelled"})) as messages:
+        with pytest.raises(AdvisorError, match="提前关闭"):
+            controller.analyze(shop, PauseController(), redacted_image=lambda: "private")
+    assert [m["kind"] for m in messages] == ["advisor_health", "advise", "advise", "cancel"]
+    assert messages[2]["image_b64"] == "private"
+    assert messages[3]["req_id"] == messages[2]["req_id"]
+
+
 def test_fallback_is_not_permission_to_play(monkeypatch, readonly):
     with bridge(monkeypatch, lambda _: encode(READY),
                 lambda _: encode(dict(ok=False, fallback=True, error="advisor_bad_decision")),

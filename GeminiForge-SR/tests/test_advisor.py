@@ -301,6 +301,44 @@ class AdvisorHost(unittest.TestCase):
         self.assertEqual(results["second02"]["decision"]["index"], 2)
 
     # -------------------------------------------------------------------- socket
+    def test_duplicate_id_cannot_replace_an_inflight_request(self):
+        self.adv.start()
+        out, thread = self.ask(image_b64=None, session_epoch=7)
+        self.wait_sent()
+        req = {"kind": "advise", "req_id": "req00001", "scene": "shop_decision",
+               "prompt": "duplicate", "session_epoch": 8, "timeout_sec": 1}
+        self.assertEqual(self._client_call(req)["error"], "advisor_busy")
+        self.assertEqual(len(self.sent), 1)
+        self.assertTrue(self.adv.resolve({"req_id": "req00001", "session_epoch": 7,
+                                          "decision": {"t": 1}}))
+        thread.join(2)
+        self.assertTrue(out["ok"])
+
+    def test_disconnect_releases_pending_request_without_waiting_for_timeout(self):
+        self.adv.start()
+        req = {"kind": "advise", "req_id": "aborted", "scene": "prep_plan",
+               "prompt": "prep", "session_epoch": 7, "timeout_sec": 3}
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.connect(str(self.sock))
+            conn.sendall(frame(req))
+            self.assertEqual(self.wait_sent()["kind"], "advise")
+            health = self._client_call({"kind": "advisor_health"})
+        cancel = self.wait_sent(2, timeout=1)
+        self.assertEqual(cancel, {"kind": "cancel", "req_id": "aborted", "session_epoch": 7})
+        self.assertTrue(health["pending"])
+        self.assertFalse(health["ready"])
+        self.assertFalse(self.adv.resolve({"req_id": "aborted", "decision": {"t": 1}}))
+        self.assertTrue(self._client_call({"kind": "advisor_health"})["ready"])
+        result = {}
+        client = threading.Thread(target=lambda: result.update(
+            self._client_call(dict(req, req_id="next", turn=2))))
+        client.start()
+        self.assertEqual(self.wait_sent(3)["req_id"], "next")
+        decision = {"t": 2, "ms": 0, "rg": 0, "ops": [{"fight": True}]}
+        self.assertTrue(self.adv.resolve({"req_id": "next", "session_epoch": 7, "decision": decision}))
+        client.join(4)
+        self.assertEqual(result, {"ok": True, "decision": decision})
+
     def test_socket_round_trip_over_the_real_transport(self):
         self.adv.start()
         req = {"kind": "advise", "req_id": "sock0001", "scene": "choice_pick",

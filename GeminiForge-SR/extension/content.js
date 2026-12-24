@@ -405,9 +405,14 @@
           if (!owner || msg.req_id!==owner.id || msg.session_epoch!==owner.epoch) return;
           advGen++;
           activeRequest=null;
-          clearAdviseWait();
           if (!current()) return halt("对话已切换","stop");
-          if (!owner.submitted) await clearOwnAdvisorDraft(owner);
+          // A click may leave the exact draft unsent. Never touch a new or
+          // edited draft, even if Gemini has not finished answering yet.
+          const queries=queriesOnPage();
+          const unsent=waiting && !stopButton() && draft()===owner.text &&
+            queries.length===queryCount && (queries.at(-1)||null)===lastQueryNode;
+          clearAdviseWait();
+          if (!owner.clicked || unsent) await clearOwnAdvisorDraft(owner);
           if (!activeRequest) status("顾问请求已取消");
           return;
         }
@@ -501,7 +506,7 @@
           };
           arm(tag, msg.scene || null);
           status("等待顾问决策");
-          owner.submitted=true;
+          owner.clicked=true;
           btn.click(); // primary submit
           const stillUnsent = () => gen===advGen && current() && waiting && !stopButton() &&
             queriesOnPage().length===queryCount && canonical(draft())===canonical(text);

@@ -1,5 +1,5 @@
 // Session lives only while the explicitly armed Gemini document stays connected.
-const BUILD = "1.3.2";
+const BUILD = "1.3.3";
 const HOST = "local.geminiforge.starrail";
 const STOP_KEY = "gfsr_last_stop";
 const read = new Set(["sr_observe","sr_battle","sr_wait","sr_lookup","sr_guide"]);

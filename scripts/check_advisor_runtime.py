@@ -50,7 +50,7 @@ def check_advisor(path, session_factory=Session, advisor_factory=SocketAdvisor, 
     try:
         lease = SimpleNamespace(deadline=monotonic() + timeout, check=lambda: None)
         session_factory(advisor_factory(path), lambda: 0, 0).health(lease)
-        return True, "顾问 Socket 已就绪"
+        return True, "顾问 Socket 已就绪，尚未验证 Gemini 页面和模型回复"
     except Exception:
         return False, "顾问 Socket 不可用或尚未就绪"
 

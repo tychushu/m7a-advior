@@ -18,7 +18,7 @@ from .protocol import Advice, parse_decision, request, scene_for
 from .provider import LocalAdvisor, Query
 from .snapshot import Snapshot
 from .telemetry import Stats
-from .transport import ERRORS
+from .transport import ERRORS, SocketAdvisor
 
 
 @dataclass(frozen=True)
@@ -251,8 +251,13 @@ class Session:
                     value = self._send(message, deadline, lease, stage)
                 except StalePlan:
                     raise
-                except AdvisorError:
-                    if not image:
+                except AdvisorError as error:
+                    # 仅图片传输失败可退回文本。断线、页面忙或模型已作答时不重复提问。
+                    code = getattr(error, "code", None)
+                    image_error = code in ("advisor_image_rejected", "advisor_upload_failed", "advisor_upload_consent")
+                    # 兼容不返回错误码的自定义顾问。Socket 读写中断时无法确认请求是否已送达。
+                    legacy_error = code is None and not isinstance(self.advisor, SocketAdvisor)
+                    if not image or not (image_error or legacy_error):
                         raise
                     self.gate.image_failed(plane, stage)
                     self.emit("image_failed")

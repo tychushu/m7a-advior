@@ -407,6 +407,7 @@ function loadAdvisorPage() {
   };
   const send = {getAttribute:()=>null, click() {
     page.clicks++;
+    if (page.onClick) return page.onClick();
     page.queries.push({innerText:ed.innerText});
     ed.innerText="";
   }};
@@ -446,6 +447,24 @@ async function testContent() {
     assert.strictEqual(page.editor.innerText,edit?"[SR-ADV-r1] prep user edit":"");
     assert.strictEqual(page.clicks,0);
     assert.deepStrictEqual(page.sent,[]);
+    passed++;
+  }
+  // The send button can ignore the first click. A cancel in that window
+  // must stop retries without leaving a stale draft that blocks the next turn.
+  for (const edit of [false,true]) {
+    const p=loadAdvisorPage();
+    p.onClick=()=>{
+      if (edit) p.editor.innerText+=" user edit";
+      queueMicrotask(()=>p.receive(cancel));
+    };
+    await p.receive(ask);
+    assert.strictEqual(p.clicks,1);
+    assert.strictEqual(p.editor.innerText,edit?"[SR-ADV-r1] prep user edit":"");
+    p.onClick=null;
+    await p.receive({...ask,req_id:"r2"});
+    assert.strictEqual(p.clicks,edit?1:2);
+    if (edit) assert.strictEqual(p.sent.at(-1).error,"advisor_not_ready");
+    else assert.strictEqual(p.queries[0].innerText,"[SR-ADV-r2] prep");
     passed++;
   }
   const page=loadAdvisorPage();

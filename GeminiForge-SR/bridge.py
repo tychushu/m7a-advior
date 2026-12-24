@@ -281,8 +281,8 @@ class Adviser:
                 with self.lock:
                     armed = bool(self.armed)
                     pending_count = len(self.pending)
-                    busy = pending_count >= self.MAX_PENDING
-                ready = armed and not busy
+                # One page can only answer one advisor request at a time.
+                ready = armed and pending_count == 0
                 reason = "ok" if ready else ("pending" if armed else "advisor_not_connected")
                 self._write_frame(conn, {
                     "ok": True,
@@ -355,6 +355,11 @@ class Adviser:
             return {"ok": False, "fallback": True, "error": "advisor_timeout"}
         entry = {"reply": None, "session_epoch": epoch}
         with self.state:
+            # Image preparation can overlap another request or a disconnect.
+            if not self.armed:
+                return {"ok": False, "fallback": True, "error": "advisor_not_connected"}
+            if req_id in self.pending or len(self.pending) >= self.MAX_PENDING:
+                return {"ok": False, "fallback": True, "error": "advisor_busy"}
             self.pending[req_id] = entry
             self.rounds += 1
         started = time.monotonic()
@@ -379,40 +384,50 @@ class Adviser:
                 self.pending.pop(req_id, None)
             return {"ok": False, "fallback": True, "error": "advisor_send_failed"}
         deadline = started + timeout
-        with self.state:
-            while entry["reply"] is None:
+        cancel_page = False
+        while True:
+            with self.state:
+                if entry["reply"] is not None:
+                    reply = entry["reply"]
+                    break
                 left = deadline - time.monotonic()
                 if left <= 0:
                     self.pending.pop(req_id, None)
-                    self.log("advise", req_id, scene, started, "timeout")
-                    with suppress(Exception):
-                        self.send({"kind": "cancel", "req_id": req_id,
-                                   "session_epoch": epoch})
-                    return {"ok": False, "fallback": True, "error": "advisor_timeout"}
-                if conn is not None:
-                    try:
-                        readable, _, _ = select.select([conn], [], [], min(left, 0.05))
-                    except (OSError, ValueError):
-                        readable = []
-                    if readable:
-                        inbound = self._read_frame(conn)
-                        if isinstance(inbound, dict) and inbound.get("kind") == "cancel":
-                            cancel_epoch = inbound.get("session_epoch", epoch)
-                            if (inbound.get("req_id") == req_id and
-                                    type(cancel_epoch) is int and cancel_epoch == epoch):
-                                self.pending.pop(req_id, None)
-                                entry["reply"] = {"ok": False, "fallback": True,
-                                                  "error": "advisor_cancelled"}
-                                self.state.notify_all()
-                                with suppress(Exception):
-                                    self.send({"kind": "cancel", "req_id": req_id,
-                                               "session_epoch": epoch})
-                                return entry["reply"]
-                        continue
-                self.state.wait(min(left, 0.1))
-            reply = entry["reply"]
-        self.log("advise", req_id, scene, started,
-                 "ok" if reply.get("ok") else str(reply.get("error")))
+                    reply = {"ok": False, "fallback": True, "error": "advisor_timeout"}
+                    cancel_page = True
+                    break
+                if conn is None:
+                    self.state.wait(left)
+                    continue
+            # Never hold the shared lock while polling a client. On EOF select
+            # stays readable forever, so release the page request immediately.
+            try:
+                readable, _, _ = select.select([conn], [], [], min(left, 0.05))
+                if not readable:
+                    continue
+                conn.settimeout(min(left, 0.3))
+                inbound = self._read_frame(conn)
+            except (OSError, ValueError):
+                inbound = None
+            if inbound is not None:
+                if not isinstance(inbound, dict) or inbound.get("kind") != "cancel":
+                    continue
+                cancel_epoch = inbound.get("session_epoch", epoch)
+                if (inbound.get("req_id") != req_id or type(cancel_epoch) is not int
+                        or cancel_epoch != epoch):
+                    continue
+            with self.state:
+                if entry["reply"] is not None:
+                    continue
+                self.pending.pop(req_id, None)
+                reply = {"ok": False, "fallback": True, "error": "advisor_cancelled"}
+                cancel_page = True
+                break
+        if cancel_page:
+            with suppress(Exception):
+                self.send({"kind": "cancel", "req_id": req_id, "session_epoch": epoch})
+        status = "ok" if reply.get("ok") else str(reply.get("error"))
+        self.log("advise", req_id, scene, started, "timeout" if status == "advisor_timeout" else status)
         return reply
 
     def resolve(self, msg: dict) -> bool:

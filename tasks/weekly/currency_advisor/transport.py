@@ -22,6 +22,13 @@ ERRORS = {
     "advisor_image_rejected": "宿主拒绝了图片",
     "advisor_send_failed": "宿主发送请求失败",
     "advisor_bad_decision": "扩展未获得有效建议",
+    "advisor_not_ready": "顾问页面尚未就绪，请检查原对话的草稿、附件和生成状态",
+    "advisor_stopped": "顾问连接已停止，请在原 Notebook 对话中重新连接",
+    "advisor_stale_reset": "等待顾问回复超时，扩展已结束本次等待",
+    "advisor_upload_consent": "截图上传需要在原顾问页面确认授权",
+    "advisor_upload_failed": "顾问截图上传失败",
+    "advisor_not_json": "顾问未返回 JSON 决策，请核对原对话的初始化消息",
+    "advisor_bad_json": "顾问回复未通过 V4 校验，请核对回合和允许的动作",
     "advisor_protocol": "宿主与客户端协议不匹配",
 }
 

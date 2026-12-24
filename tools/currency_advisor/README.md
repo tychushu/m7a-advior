@@ -141,7 +141,7 @@ M7A_ADVISOR_KB_DIR=/path/to/kb uv run python scripts/check_kb_health.py
 
 1. 在联调机器上运行下方脚本。它只检查本机既有 Edge 调试端口和顾问健康状态，分别报告结果。未运行或未配置时返回非零状态，不启动浏览器或监听服务。
 2. 在已有的 1920×1080 Edge 游戏会话运行 `probe`。它不需要顾问 Socket，不发送输入、不打开详情、不写交易。连续读取三帧，画面不稳时最多尝试三轮。输出页面、节点、可见动作、商品数、选项数和知识命中数，不输出原始 OCR、截图或知识正文。探针仅核验当前可见信息，无法核实隐藏身份和实际点击回执。
-3. 通过后再运行 `readonly` 验证顾问往返。切换为 `execute` 会真实操作游戏。
+3. Socket 就绪只代表宿主可用且没有待处理请求。通过后再运行 `readonly` 验证顾问往返。切换为 `execute` 会真实操作游戏。
 
 ```sh
 M7A_ADVISOR_SOCKET=/path/to/advisor.sock uv run python scripts/check_advisor_runtime.py
