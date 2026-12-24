@@ -14,11 +14,14 @@ from .perception import normalize_name
 def shop_quote(labels, local_price, *, stars):
     """核对同列姓名与报价。独立报价与整行冲突时保留未知。"""
     labels = sorted(labels, key=lambda label: label.point[0])
-    text = "".join(label.text for label in labels)
     price = int(local_price) if re.fullmatch(r"[1-9]\d?", local_price or "") else None
     legal = {1: range(1, 6), 2: range(3, 16, 3), 3: range(9, 46, 9)}.get(stars, ())
     if price is not None and price not in legal:
         return None
+    # 整行 OCR 可能在姓名后多出独立的“+”。仅有合法局部报价时移除，仍核对姓名中的报价。
+    if price is not None and len(labels) == 2 and labels[-1].text == "+":
+        labels = labels[:-1]
+    text = "".join(label.text for label in labels)
     # 独立数字框优先，整框合并时只识别汉字后紧邻的报价。
     observed = None
     if len(labels) > 1 and (match := re.fullmatch(r"[?？]?(\d{1,2})", labels[-1].text)):
