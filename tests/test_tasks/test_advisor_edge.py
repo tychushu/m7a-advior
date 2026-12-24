@@ -391,6 +391,37 @@ def test_cross_zone_scaled_face_is_identified():
     assert roster.identify(screen, screen.slots()[0]) is None
 
 
+@pytest.mark.parametrize("index", [1, 2])
+def test_recover_bench_to_front_uses_projected_portrait_and_checks_cost(index):
+    from dataclasses import asdict
+
+    import cv2
+    from tasks.weekly.currency_advisor.edge_board import Roster, signature
+    from tasks.weekly.currency_advisor.snapshot import Piece
+
+    screen = Screen()
+    slot = ui.Slot("front", index, (ui.FRONT_X[index], ui.FRONT_Y), True)
+    mark = cv2.GaussianBlur(screen.marks["乙"], (5, 5), 0.65)
+    # 前台比备席宽，纵向略短。卡面在格内偏移，且两侧倾斜方向相反。
+    tilt = -0.024 if index == 1 else 0.024
+    transform = np.float32([[1.08, tilt, 48.35 - 30 * 1.08 - 27 * tilt], [0, 0.978, 24.2]])
+    area = cv2.warpAffine(mark, transform, (92, 96))
+    screen.crop = lambda _: area
+    screen.slot_mark = lambda _: area[25:86, 16:76]
+    screen.card_cost = lambda _: 2
+    screen.card_equipment = lambda _: 0
+    unit = Piece("B5", "大黑塔", 1, 0, "F", cost=2, portrait=signature(mark))
+    assert unit.portrait
+    roster = Roster()
+    roster.restore(dict(stage=screen.stage, pieces=[asdict(unit)]))
+    assert roster.identify(screen, slot).name == unit.name
+    screen.card_cost = lambda _: 1
+    assert roster.identify(screen, slot) is None
+    screen.card_cost = lambda _: 2
+    area[:] = cv2.warpAffine(screen.marks["甲"], transform, (92, 96))
+    assert roster.identify(screen, slot) is None
+
+
 @pytest.mark.parametrize("restored", [False, True])
 @pytest.mark.parametrize("x", [747, 1173])
 def test_bench_to_back_portrait_with_board_perspective(restored, x):

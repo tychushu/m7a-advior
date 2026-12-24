@@ -42,6 +42,14 @@ def signature(mark):
     return np.packbits(gray[:, 1:] > gray[:, :-1]).tobytes().hex()
 
 
+def _front_as_bench(area, x):
+    """按 1080p 前台卡面的宽高比例和中心偏移还原备席肖像。"""
+    # 前台宽约 7%，高度反而略短。等比缩小会让逐行采样的肖像摘要错位。
+    tilt = (x - 960) / 3000
+    transform = np.float32([[1.07, tilt, 46.25 - 46 * 1.07 - 52 * tilt], [0, 0.98, 54.5 - 56 * 0.98]])
+    return cv2.warpAffine(area, transform, (92, 96), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP)
+
+
 def _back_as_bench(area, x):
     """在 1920×1080 棋盘上把后台肖像还原到备席比例，保留原有的匹配门槛。"""
     # 后台比备席宽约 11%，高度基本不变。卡边的倾斜方向随相对屏幕中心的位置变化。
@@ -75,6 +83,11 @@ def _matches(frame, slot, unit, mark):
     aligned = None
     if slot.zone == "back":
         aligned = _back_as_bench(area, x)
+    elif (slot.zone == "front" and mark is None and frame.page == ui.Page.BOARD
+          and "F" in unit.roles and unit.cost is not None and frame.card_cost(slot) == unit.cost
+          and unit.gear == frame.card_equipment(slot) == 0
+          and frame.card_stars(slot, separate_glow=True) == unit.stars):
+        aligned = _front_as_bench(area, x)
     elif slot.zone == "bench" and unit.slot.startswith("R") and frame.page == ui.Page.BOARD:
         # 后台有多种格数。只按本帧实际布局还原，不能从备席编号推断后台坐标。
         source_x = next((cx for i, cx in enumerate(frame.back_row(), 1) if unit.slot == f"R{i}"), None)
