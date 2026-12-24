@@ -17,6 +17,8 @@ from .snapshot import Snapshot
 SETTLED_PAGES = {"HOME", "WEEKLY", "MODES", "REWARD_RECEIPT", "REWARD_LIMIT"}
 # 商店计划会跨页扫描两次，并逐笔核对购买。单次顾问请求仍有独立的 45 秒上限。
 SHOP_PLAN_SECONDS = 240
+# 整局恢复还可能包含一次换人回滚。实机一次分段拖动曾耗时 40 秒。
+SWAP_RECOVERY_SECONDS = 120
 
 
 @dataclass(frozen=True)
@@ -108,8 +110,11 @@ class MatchFlow:
         self._save(confirmation=pending.id)
 
     def _reconcile(self, runtime):
-        if self.db.pending() or self.db.interrupted_swap():
-            outcome = runtime.recover(timeout=self._time(RECOVERY_SECONDS), rollback_swap=self.state.phase == "playing")
+        swap = self.db.interrupted_swap()
+        if self.db.pending() or swap:
+            playing = self.state.phase == "playing"
+            budget = SWAP_RECOVERY_SECONDS if swap and playing else RECOVERY_SECONDS
+            outcome = runtime.recover(timeout=self._time(budget), rollback_swap=playing)
             pending = self.db.pending()
             if (outcome == "unknown" and pending and pending.action == {"fight": True}
                     and pending.stage == self.state.stage and self.state.phase == "playing"

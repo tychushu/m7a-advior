@@ -181,6 +181,22 @@ def test_interrupted_fight_is_reconciled_before_moving(db):
     assert db.pending() is None
 
 
+@pytest.mark.parametrize(("limit", "expected"), [(600, 120), (75, 75)])
+def test_interrupted_swap_includes_time_for_drag_and_receipt(db, monkeypatch, limit, expected):
+    monkeypatch.setattr("tasks.weekly.currency_advisor.match.monotonic", lambda: 0)
+    monkeypatch.setattr("tasks.weekly.currency_advisor.session.monotonic", lambda: 0)
+    game = Game()
+    flow = game.flow(db, "resume")
+    flow.lease = Lease.acquire(game.control, limit)
+    flow.state = replace(flow.state, phase="playing")
+    db.begin_swap(dict(match=flow.state.match, turn=13, stage="1-2", before=game.read().facts(),
+                       incoming="B1", outgoing="R2", spare="B8"))
+    runtime = Mock()
+    runtime.recover.return_value = "rolled_back"
+    flow._reconcile(runtime)
+    runtime.recover.assert_called_once_with(timeout=expected, rollback_swap=True)
+
+
 def test_ambiguous_pending_blocks_everything(db):
     game = Game()
     db.save_run(asdict(Progress("series", "series", "normal", "single", phase="playing")))

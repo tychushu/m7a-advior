@@ -219,12 +219,11 @@ class Roster:
         io.emit("scan", page=initial_page.name, stage=self.stage, scanned=scanned, reused=reused,
                 elapsed_ms=round((monotonic() - started) * 1000))
 
-    def _deployed_copy(self, frame, slot, matches, stars, gear):
-        """同名卡的肖像不足以区分来源。只接受一个新场位、一个空出的备席及其余副本原位不变。"""
+    def _moved_copy(self, frame, slot, matches, stars, gear):
+        """部署或撤回同名卡时，只接受唯一的跨区移动，其他候选须在备席原位。"""
         target = position(slot)
-        if (frame.page != ui.Page.BOARD or slot.zone == "bench" or target in self.entries
-                or gear != 0 or any(not u.slot.startswith("B") or u.stars != stars
-                                    or u.gear != 0 or u.equipment for u in matches)):
+        if (frame.page != ui.Page.BOARD or target in self.entries
+                or gear != 0 or any(u.stars != stars or u.gear != 0 or u.equipment for u in matches)):
             return None
         slots = available(frame)
         occupied = {k for k, s in slots.items() if s.occupied}
@@ -234,11 +233,13 @@ class Roster:
         source = vacated.pop()
         if source not in slots or not any(u.slot == source for u in matches):
             return None
+        if not source.startswith("R" if slot.zone == "bench" else "B"):
+            return None
         for unit in matches:
             if unit.slot == source:
                 continue
             original = slots[unit.slot]
-            if (frame.card_stars(original, separate_glow=True) != stars
+            if (original.zone != "bench" or frame.card_stars(original, separate_glow=True) != stars
                     or frame.card_equipment(original) != 0
                     or not _matches(frame, original, *self.entries[unit.slot])):
                 return None
@@ -282,7 +283,7 @@ class Roster:
         if not matches or len({u.name for u in matches}) != 1:
             return None
         gear = frame.card_equipment(slot)
-        unit = matches[0] if len(matches) == 1 else self._deployed_copy(frame, slot, matches, stars, gear)
+        unit = matches[0] if len(matches) == 1 else self._moved_copy(frame, slot, matches, stars, gear)
         if unit is None:
             return None
         unchanged = gear == unit.gear and stars == unit.stars

@@ -507,6 +507,43 @@ def test_identical_bench_copies_need_one_vacancy_and_all_other_copies_confirmed(
     assert roster.identify(screen, target) is None
 
 
+@pytest.mark.parametrize("restored", [False, True])
+def test_returning_back_copy_needs_unique_vacancy_and_unchanged_bench_copy(restored):
+    from dataclasses import asdict, replace
+    from tasks.weekly.currency_advisor.edge_board import Roster, signature
+    from tasks.weekly.currency_advisor.snapshot import Piece
+
+    screen = Screen()
+    source = ui.Slot("back", 2, (889, 667), False)
+    other = ui.Slot("bench", 3, ui.BENCH_POINTS[3], True)
+    target = ui.Slot("bench", 7, ui.BENCH_POINTS[7], True)
+    slots = [source, other, target]
+    screen.slots = lambda: tuple(slots)
+    mark = screen.marks["乙"]
+    marks = {other.point: mark, target.point: mark}
+    screen.slot_mark = marks.__getitem__
+    screen.card_equipment = lambda _: 0
+    moved = Piece("R3", "真珠", 1, 0, "R", cost=1, portrait=signature(mark))
+    staying = replace(moved, slot="B4", sale=1)
+    roster = Roster()
+    roster.restore({"stage": screen.stage, "pieces": [asdict(staying), asdict(moved)]})
+    if not restored:
+        roster.entries = {u.slot: (u, mark) for u in (staying, moved)}
+    assert roster.identify(screen, target) == replace(moved, slot="B8")
+    assert roster.identify(screen, other) == staying
+    slots[0] = replace(source, occupied=True)
+    assert roster.identify(screen, target) is None
+    slots[0] = source
+    slots[1] = replace(other, occupied=False)
+    assert roster.identify(screen, target) is None
+    slots[1] = other
+    marks[other.point] = screen.marks["甲"]
+    assert roster.identify(screen, target) is None
+    marks[other.point] = mark
+    screen.card_equipment = lambda s: int(s == other)
+    assert roster.identify(screen, target) is None
+
+
 def test_unconfirmed_tool_receipt_stops_following_fight(game):
     screen, db = game
     screen.tool = "s2_wrench.png"
