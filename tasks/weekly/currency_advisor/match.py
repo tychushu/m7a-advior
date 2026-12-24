@@ -6,7 +6,7 @@ from typing import Callable, Protocol
 from uuid import uuid4
 
 from . import AdvisorError, UnstableFrame, ViewChanged
-from .controller import Runtime
+from .controller import RECOVERY_SECONDS, Runtime
 from .ports import Journal
 from .provider import LocalAdvisor
 from .session import Lease
@@ -107,14 +107,14 @@ class MatchFlow:
 
     def _reconcile(self, runtime):
         if self.db.pending() or self.db.interrupted_swap():
-            outcome = runtime.recover(timeout=self._time(20), rollback_swap=self.state.phase == "playing")
+            outcome = runtime.recover(timeout=self._time(RECOVERY_SECONDS), rollback_swap=self.state.phase == "playing")
             pending = self.db.pending()
             if (outcome == "unknown" and pending and pending.action == {"fight": True}
                     and pending.stage == self.state.stage and self.state.phase == "playing"
                     and pending.id != self.state.confirmation and self.driver.observe().page == "CONFIRM_FIGHT"):
                 # 只完成原请求尚未派发的确认步骤，绝不重按棋盘上的出战按钮。
                 self.driver.confirm_battle(pending.stage, self.mark_confirmation)
-                outcome = runtime.recover(timeout=self._time(20))
+                outcome = runtime.recover(timeout=self._time(RECOVERY_SECONDS))
             if outcome == "unknown":
                 raise AdvisorError("仍有未决动作，请回到原对局页面对账，未重放输入")
             self.report(f"已核对中断动作（{outcome}），将从新画面重新规划")

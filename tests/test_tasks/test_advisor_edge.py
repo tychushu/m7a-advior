@@ -286,6 +286,53 @@ def test_same_portrait_position_with_wrong_identity_does_not_release_lock(game):
     assert run(screen, db).recover() == "unknown" and db.pending()
 
 
+def test_equipment_recovery_tolerates_slow_reads_and_never_replays_input(game, monkeypatch):
+    import json
+    from tasks.weekly.currency_advisor.telemetry import Stats
+
+    screen, db = game
+    screen.items = ["折叠小刀"]
+    screen.crash = True
+    with pytest.raises(RuntimeError, match="断线"):
+        run(screen, db, {"eq": ["折叠小刀", "F1"]}).step()
+    events = screen.events.copy()
+    assert not screen.items and db.pending().status == "unknown"
+    runtime = run(screen, db)
+    logs = []
+    runtime.session.emit = Stats(logs.append)
+    clock = [0]
+    monkeypatch.setattr("tasks.weekly.currency_advisor.session.monotonic", lambda: clock[0])
+    read = runtime.game.read
+
+    def slow_read():
+        clock[0] += 9
+        return read()
+
+    runtime.game.read = slow_read
+    with pytest.raises(AdvisorError, match="对账超时"):
+        runtime.recover(timeout=15)
+    assert db.pending() and screen.events == events
+    logs.clear()
+    assert runtime.recover() == "verified"
+    assert screen.events == events and not db.pending()
+    polls = [row for row in map(json.loads, logs) if row["event"] == "recover_poll"]
+    assert [row["polls"] for row in polls] == [1, 2]
+    assert all((row["gear_before"], row["gear_now"], row["item_delta"]) == (0, 1, -1) for row in polls)
+    assert all("折叠小刀" not in line for line in logs)
+
+
+def test_equipment_missing_from_bag_alone_does_not_unlock(game):
+    screen, db = game
+    screen.items = ["折叠小刀"]
+    screen.crash = True
+    with pytest.raises(RuntimeError):
+        run(screen, db, {"eq": ["折叠小刀", "F1"]}).step()
+    screen.worn["甲"].clear()
+    events = screen.events.copy()
+    assert run(screen, db).recover() == "unknown"
+    assert db.pending() and screen.events == events
+
+
 def test_cross_zone_scaled_face_is_identified():
     import cv2
     from tasks.weekly.currency_advisor.edge_board import Roster
@@ -518,7 +565,11 @@ def test_fight_recovery_does_not_accept_another_node(game):
     with pytest.raises(RuntimeError):
         run(screen, db, {"fight": True}).step()
     screen.stage = "2-2"
-    assert run(screen, db).recover() == "unknown"
+    receipts = []
+    runtime = run(screen, db)
+    runtime.session.emit = lambda event, **data: receipts.append(data["status"]) if event == "receipt" else None
+    assert runtime.recover() == "unknown"
+    assert receipts == ["unknown"] and db.pending()
     screen.stage = "1-2"
     assert run(screen, db).recover() == "verified"
     assert screen.events.count(ADVANCE) == 1

@@ -19,6 +19,10 @@ from .snapshot import Snapshot
 from .transport import SocketAdvisor
 
 
+# 实机一次多帧读盘可能需要约 3 秒，给 16 次回执观察留出余量，仍受任务总时限限制。
+RECOVERY_SECONDS = 60
+
+
 def analyze(capture, pause, *, timeout: float = 45.0, advisor=None, **options) -> Advice:
     """只读接管。capture 可提供独立快照或原生帧，无需账本和写入后端。"""
     lease = Lease.acquire(pause, min(timeout, 60))
@@ -99,15 +103,15 @@ class Runtime:
         self.session.context = context
         self._last = None
 
-    def recover(self, timeout=15, *, confirmed_no_effect=None, rollback_swap=False):
+    def recover(self, timeout=RECOVERY_SECONDS, *, confirmed_no_effect=None, rollback_swap=False):
         if not self._lock.acquire(blocking=False):
             raise AdvisorError("顾问正在执行，不能同时对账")
         try:
             self.invalidate()
-            lease = self._lease(timeout)
+            lease = replace(self._lease(timeout), timeout_message="对账超时，未确认动作结果，请保留现场并核对原对局")
             pending = self.journal.pending()
             status = recover(self.game, self.journal, self.match, lease.check, self.wait,
-                             confirmed_no_effect=confirmed_no_effect)
+                             confirmed_no_effect=confirmed_no_effect, emit=self.session.emit)
             if status == "unknown" and rollback_swap and not self.journal.pending():
                 executor = Executor(self.game, self.journal, self.match, lease.check,
                                     wait=self.wait, emit=self.session.emit)

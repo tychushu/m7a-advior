@@ -27,6 +27,7 @@ class Lease:
     generation: int
     deadline: float
     active: Callable[[], bool] = lambda: True
+    timeout_message: str = "等待顾问或动作回执超时"
 
     @classmethod
     def acquire(cls, control, seconds):
@@ -39,7 +40,7 @@ class Lease:
         if not self.active() or self.control.is_paused() or self.control.control_epoch != self.generation:
             raise StalePlan("控制状态已变化，请重新分析当前盘面")
         if monotonic() >= self.deadline:
-            raise AdvisorError("等待顾问或动作回执超时")
+            raise AdvisorError(self.timeout_message)
 
 
 @dataclass

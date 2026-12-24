@@ -95,6 +95,32 @@ def test_special_equipment_frames_and_combined_free_button():
     assert frame.refresh_button.point == (1618, 490)
 
 
+@pytest.mark.parametrize("count", [1, 2, 3])
+def test_silver_equipment_counts_tilted_frames(count):
+    image = Image.new("RGB", (1920, 1080), (72, 47, 150))
+    draw = ImageDraw.Draw(image)
+    for i in range(count):
+        x = round(739 + (i - (count - 1) / 2) * 42)
+        draw.polygon([(x - 17, 465), (x + 21, 465), (x + 18, 500), (x - 20, 500)],
+                     fill=(26, 24, 42), outline=(155, 151, 180), width=2)
+        draw.line((x - 11, 493, x + 6, 472), fill=(210, 210, 240), width=6)
+    assert Frame(image, ()).card_equipment(Slot("front", 0, (745, 405), True)) == count
+
+
+@pytest.mark.parametrize("variant", ["empty", "open", "neighbor", "solid"])
+def test_silver_equipment_requires_closed_occupied_frame_under_target(variant):
+    image = Image.new("RGB", (1920, 1080), (72, 47, 150))
+    draw = ImageDraw.Draw(image)
+    x = 801 if variant == "neighbor" else 739
+    draw.rectangle((x - 18, 465, x + 18, 500), outline=(155, 151, 180), width=2,
+                   fill=(155, 151, 180) if variant == "solid" else (26, 24, 42))
+    if variant != "empty":
+        draw.line((x - 11, 493, x + 6, 472), fill=(210, 210, 240), width=6)
+    if variant == "open":
+        draw.rectangle((x - 8, 464, x + 8, 468), fill=(26, 24, 42))
+    assert Frame(image, ()).card_equipment(Slot("front", 0, (745, 405), True)) == 0
+
+
 @pytest.mark.parametrize("stars, cost", [(2, "4"), (3, "11"), (4, "3")])
 def test_shop_rejects_impossible_price_for_stars(stars, cost):
     assert shop_quote(labels("飞霄"), cost, stars=stars) is None

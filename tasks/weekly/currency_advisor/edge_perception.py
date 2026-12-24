@@ -57,8 +57,27 @@ def trait_terms(frame, area, known=()):
     return tuple(result)
 
 
+def _silver_equipment_boxes(strip):
+    """基础装备的灰银框有透视倾斜。核实闭合边框、内孔和深色底上的图案。"""
+    import cv2
+
+    silver = np.uint8((strip.min(axis=2) >= 95) & (np.ptp(strip, axis=2) <= 65))
+    contours, hierarchy = cv2.findContours(silver, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+    for i, contour in enumerate(contours):
+        x, y, w, h = cv2.boundingRect(contour)
+        if not (34 <= w <= 44 and 32 <= h <= 42 and abs(w - h) <= 7 and 19 <= y + h / 2 <= 32):
+            continue
+        hole = hierarchy[0, i, 2]
+        if (hole < 0 or cv2.contourArea(contour) < w * h * 0.80
+                or cv2.contourArea(contours[hole]) < w * h * 0.60):
+            continue
+        inner = strip[y + 4:y + h - 4, x + 4:x + w - 4]
+        if (inner.max(axis=2) < 95).mean() >= 0.20 and inner.std(axis=(0, 1)).max() >= 24:
+            yield x + w / 2
+
+
 def equipment_count(frame, slot):
-    """按卡下金框宽度读取装备数，宽度不符合单件间距时返回未知。"""
+    """按金框宽度或卡片正下方的成组装备框读取件数。"""
     x, y = slot.point
     left = max(0, x - 110)
     band = frame.crop((left, y + 66, x + 110, y + 100)).astype(np.int16)
@@ -79,7 +98,7 @@ def equipment_count(frame, slot):
         strip = frame.crop((left, y + 53, x + 110, y + 105))
         edges = np.uint8((strip.max(axis=2) >= 180) & (np.ptp(strip, axis=2) >= 45))
         contours, _ = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
-        boxes = []
+        boxes = list(_silver_equipment_boxes(strip))
         for contour in contours:
             bx, by, w, h = cv2.boundingRect(contour)
             if (32 <= w <= 42 and 32 <= h <= 42 and abs(w - h) <= 4

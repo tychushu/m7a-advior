@@ -44,10 +44,24 @@ def read_before_input(game, check, wait):
         return game.read()
 
 
-def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=None):
+def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=None, recovery_stage=None):
     """两次连续一致的业务回执才落定。动画、旧帧或单次 OCR 漏读均不算成功。"""
     start = monotonic()
     previous = current = None
+
+    def progress(status, state=None):
+        if recovery_stage is None:
+            return
+        fields = {}
+        if state is not None and op.code == "eq":
+            item, slot = op.arg
+            fields.update(slot=slot,
+                          gear_before=next((p["gear"] for p in before["pieces"] if p["slot"] == slot), None),
+                          gear_now=next((p.gear for p in state.pieces if p.slot == slot), None),
+                          item_delta=state.inventory.count(item) - before["inventory"].count(item))
+        emit("recover_poll", tx=tx, op=op.code, polls=index + 1, status=status,
+             elapsed_ms=round((monotonic() - start) * 1000), **fields)
+
     for index in range(wait.polls):
         check()
         sleep(wait.interval if index else wait.grace)
@@ -55,6 +69,7 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
         try:
             current = game.read()
         except UnstableFrame:
+            progress("unstable")
             previous = None
             continue
         check()
@@ -64,7 +79,14 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
             outcome = "unknown"
         if outcome == "partial" and op.code not in ("craft", "pick"):
             outcome = "unknown"
+        progress("candidate" if outcome != "unknown" else "unknown", current)
         if outcome in ("verified", "no_effect", "partial") and previous == (outcome, current):
+            # 现场转场由本轮派发前后连续观察确认。重启后不能把另一个可辨认节点算作本次回执。
+            if recovery_stage is not None and current.stage != recovery_stage:
+                transition = op.code in ("pick", "fight", "skip")
+                if not transition or (current.stage and not recovery_stage.startswith("choice/")
+                                      and not current.stage.startswith("choice/")):
+                    outcome = "unknown"
             emit("receipt", op=op.code, tx=tx, status=outcome, polls=index + 1, page=current.page,
                  stage=current.stage, elapsed_ms=round((monotonic() - start) * 1000))
             return outcome, current
@@ -76,7 +98,7 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
     return "unknown", current
 
 
-def _recover_one(game: Backend, journal: Journal, match: str, check: Check, wait=Wait()) -> str:
+def _recover_one(game: Backend, journal: Journal, match: str, check: Check, wait=Wait(), *, emit=silent) -> str:
     """只读新画面对账。不重放输入，不凭同一节点号认定为同一局。"""
     record = journal.pending()
     if record is None:
@@ -85,20 +107,14 @@ def _recover_one(game: Backend, journal: Journal, match: str, check: Check, wait
         raise AdvisorError("未决记录与当前对局不符，无法自动恢复")
     code, arg = next(iter(record.action.items()))
     op = Op(code, tuple(arg) if isinstance(arg, list) else arg)
-    outcome, current = _observe(game, op, record.before, check, wait)
-    # 现场转场由本轮派发前后连续观察确认。重启后不能把另一个可辨认节点算作本次回执。
-    if current.stage != record.stage:
-        transition = code in ("pick", "fight", "skip")
-        if not transition or (current.stage and not record.stage.startswith("choice/")
-                              and not current.stage.startswith("choice/")):
-            outcome = "unknown"
+    outcome, current = _observe(game, op, record.before, check, wait, emit=emit, tx=record.id, recovery_stage=record.stage)
     if outcome != "unknown" or record.status == "attempted":
         journal.transition(record.id, outcome, after=current.facts(), reason="recover")
     return outcome
 
 
 def recover(game: Backend, journal: Journal, match: str, check: Check, wait=Wait(), *,
-            confirmed_no_effect: int | None = None) -> str:
+            confirmed_no_effect: int | None = None, emit=silent) -> str:
     """换人中断后仅在整盘站位已复原或已完成时解除意图，半完成须人工核对。"""
     swap = journal.interrupted_swap()
     if swap and swap["match"] != match:
@@ -122,7 +138,7 @@ def recover(game: Backend, journal: Journal, match: str, check: Check, wait=Wait
         journal.transition(pending.id, "no_effect", after=pending.before, reason="operator_confirmed")
         status = "no_effect"
     else:
-        status = _recover_one(game, journal, match, check, wait)
+        status = _recover_one(game, journal, match, check, wait, emit=emit)
     if not swap or status == "unknown":
         return status
     check()

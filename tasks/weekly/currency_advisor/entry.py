@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 
 from . import AdvisorError, StalePlan, adapter, objectives
-from .controller import Runtime, analyze
+from .controller import RECOVERY_SECONDS, Runtime, analyze
 from .control import as_control
 from .knowledge import configured_source
 from .ledger import Ledger
@@ -93,7 +93,7 @@ def run(control, log, limit=None, *, owner=None, takeover=True, weekly=False, lo
             if tx is not None and (not tx.isdecimal() or len(tx) > 19):
                 raise AdvisorError("请指定已人工核对未生效的交易编号")
             pending = journal.pending()
-            status = runtime.recover(timeout=min(15, limit or 15),
+            status = runtime.recover(timeout=min(RECOVERY_SECONDS, limit if limit is not None else RECOVERY_SECONDS),
                                      confirmed_no_effect=int(tx) if tx else None)
             if status == "partial" and pending and "pick" in pending.action:
                 raise AdvisorError("已核实事件预选，尚未确认提交，请重新授权原选项")
