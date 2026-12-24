@@ -59,6 +59,11 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
                           gear_before=next((p["gear"] for p in before["pieces"] if p["slot"] == slot), None),
                           gear_now=next((p.gear for p in state.pieces if p.slot == slot), None),
                           item_delta=state.inventory.count(item) - before["inventory"].count(item))
+        elif state is not None and op.code == "mv":
+            _, slot = op.arg
+            identified = any(p.slot == slot for p in state.pieces)
+            fields.update(slot=slot, trigger="target_empty" if slot in state.empty else
+                          "target_identified" if identified else "target_unconfirmed")
         emit("recover_poll", tx=tx, op=op.code, polls=index + 1, status=status,
              elapsed_ms=round((monotonic() - start) * 1000), **fields)
 

@@ -273,7 +273,11 @@ def test_recovery_rebuilds_identity_without_opening_details(game):
     assert db.pending().status == "unknown"
     with pytest.raises(AdvisorError, match="未决"):
         run(screen, db, {"fight": True}).step()
-    assert run(screen, db).recover() == "verified"
+    runtime = run(screen, db)
+    polls = []
+    runtime.session.emit = lambda event, **data: polls.append(data) if event == "recover_poll" else None
+    assert runtime.recover() == "verified"
+    assert [(row["slot"], row["trigger"]) for row in polls] == [("B2", "target_identified")] * 2
     assert screen.events == events
 
 
@@ -352,6 +356,41 @@ def test_cross_zone_scaled_face_is_identified():
     assert roster.identify(screen, screen.slots()[0]).name == "乙"
     area.fill(0)
     assert roster.identify(screen, screen.slots()[0]) is None
+
+
+@pytest.mark.parametrize("restored", [False, True])
+@pytest.mark.parametrize("x", [747, 1173])
+def test_bench_to_back_portrait_with_board_perspective(restored, x):
+    from dataclasses import asdict, replace
+
+    import cv2
+    from tasks.weekly.currency_advisor.edge_board import Roster, signature
+    from tasks.weekly.currency_advisor.snapshot import Piece
+
+    screen = Screen()
+    slot = ui.Slot("back", 1 if x < 960 else 4, (x, 667), True)
+    # 备席移到后台时，肖像被横向拉宽，左右两侧的卡片向相反方向倾斜。
+    mark = cv2.GaussianBlur(screen.marks["乙"], (3, 3), 0.65)
+    tilt = -0.07 if x < 960 else 0.07
+    matrix = np.float32([[1.11, tilt, 46.5 - 30 * 1.11 - 27 * tilt], [0, 1, 21]])
+    area = cv2.warpAffine(mark, matrix, (92, 96))
+    screen.crop = lambda _: area
+    screen.slot_mark = lambda _: area[25:86, 16:76]
+    screen.card_equipment = lambda _: 0
+    roster = Roster()
+    unit = Piece("B2", "乙", 1, 0, "R", portrait=signature(mark))
+    if restored:
+        roster.restore({"stage": screen.stage, "pieces": [asdict(unit)]})
+    else:
+        roster.stage = screen.stage
+        roster.entries = {"B2": (unit, mark)}
+    assert roster.identify(screen, slot).name == "乙"
+    # 两个来源都能匹配时不认领该卡，换成不同角色时也不得认领。
+    roster.entries["B3"] = (replace(unit, slot="B3"), None if restored else mark)
+    assert roster.identify(screen, slot) is None
+    del roster.entries["B3"]
+    area[:] = cv2.warpAffine(screen.marks["甲"], matrix, (92, 96))
+    assert roster.identify(screen, slot) is None
 
 
 def test_unconfirmed_tool_receipt_stops_following_fight(game):

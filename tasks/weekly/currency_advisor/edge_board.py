@@ -42,6 +42,15 @@ def signature(mark):
     return np.packbits(gray[:, 1:] > gray[:, :-1]).tobytes().hex()
 
 
+def _back_as_bench(area, x):
+    """在 1920×1080 棋盘上把后台肖像还原到备席比例，保留原有的匹配门槛。"""
+    # 后台比备席宽约 11%，高度基本不变。卡边的倾斜方向随相对屏幕中心的位置变化。
+    # 以裁剪区内略微上移的卡面中心为锚点，逆向采样，避免按宽度同时放大高度。
+    tilt = (x - 960) / 3000
+    transform = np.float32([[1.11, tilt, 47 - 46 * 1.11 - 52 * tilt], [0, 1, 0]])
+    return cv2.warpAffine(area, transform, (92, 96), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP)
+
+
 def _matches(frame, slot, unit, mark):
     if mark is not None and frame.slot_portrait_matches(slot.point, mark):
         return True
@@ -54,6 +63,18 @@ def _matches(frame, slot, unit, mark):
         return False
     x, y = slot.point
     area = frame.crop((x - 46, y - 56, x + 46, y + 40))
+    if slot.zone == "back":
+        aligned = _back_as_bench(area, x)
+        if mark is not None:
+            if cv2.matchTemplate(aligned, mark[1:47, 6:54], cv2.TM_CCOEFF_NORMED).max() >= 0.78:
+                return True
+        else:
+            # 重启后只剩 256 位肖像摘要，必须先校正卡面，再取与备席相同的窗口。
+            for dy in (-4, 0, -8, -12, 4, 8):
+                for dx in (0, -1, 1, -2, 2):
+                    token = signature(aligned[25 + dy:86 + dy, 16 + dx:76 + dx])
+                    if token and (int(token, 16) ^ int(unit.portrait, 16)).bit_count() <= 24:
+                        return True
     scales = (1.04, 1.12, 1.20) if unit.slot.startswith("B") else (0.96, 0.89, 0.83)
     if mark is not None:
         face = mark[1:47, 6:54]
