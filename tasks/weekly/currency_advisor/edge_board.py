@@ -8,7 +8,7 @@ import numpy as np
 
 from .. import currency_wars_ui as ui
 from ..currency_wars_strategy import SPECIAL
-from . import UnstableFrame, ViewChanged
+from . import AdvisorError, UnstableFrame, ViewChanged
 from .backend import move_receipt
 from .executor import NotSent
 from .detail import BOARDS, close as close_detail, detail_page
@@ -123,12 +123,18 @@ def _matches(frame, slot, unit, mark):
     return False
 
 
-def _quote(detail, name):
+def _sale_offer(detail, name):
+    """区分报价暂时读不到和明确不可售。后者不能靠等待跳过。"""
     if (not name or name in SPECIAL or detail.employee_deployment_locked()
-            or detail.preparation_banner or detail.shop_open or not detail.find("出售", area=ui.DETAIL_SELL)
-            or any(icon.std(axis=(0, 1)).max() >= 24 for icon in detail.equipped_slots())):
-        return None
-    return detail.sell_price or None
+            or detail.preparation_banner or detail.shop_open):
+        return None, None, "unavailable"
+    button = ui.point(detail.find("出售", area=ui.DETAIL_SELL))
+    if not button:
+        return None, None, "button_missing"
+    if any(icon.std(axis=(0, 1)).max() >= 24 for icon in detail.equipped_slots()):
+        return None, None, "equipment"
+    price = detail.sell_price
+    return button, price, "price_unreadable" if price is None else ""
 
 
 def _detail(io, frame, slot):
@@ -208,6 +214,15 @@ class Roster:
                 if detail_page(detail) != ui.Page.DETAIL or detail.employee_deployment_locked():
                     continue
                 name = detail.employee_name(local=True)
+                # 详情滑入时首帧曾把「白露」读成「日露」。仅扫描补读，不设交易别名。
+                if name == "日露":
+                    io.emit("navigation", op="detail_name", status="reread", stage=self.stage, slot=key)
+                    for _ in range(2):
+                        fresh = io.frame()
+                        if (fresh.stage not in (None, self.stage) or detail_page(fresh) != ui.Page.DETAIL
+                                or fresh.employee_deployment_locked() or fresh.employee_name(local=True) != "白露"):
+                            raise ViewChanged("角色详情姓名未连续确认，已停止扫描")
+                    detail, name = fresh, "白露"
                 if not name:
                     continue
                 name = normalize_name(name)
@@ -216,7 +231,7 @@ class Roster:
                 roles = ("F" if front else "") + ("R" if back else "")
                 gear = frame.card_equipment(slot)
                 equipment = tuple(v or "未知成品" for v in detail.equipped_names())
-                sale = _quote(detail, name) if key.startswith("B") and gear == 0 else None
+                sale = (_sale_offer(detail, name)[1] or None) if key.startswith("B") and gear == 0 else None
                 unit = Piece(key, name, stars, gear, roles, sale, equipment, cost, token)
             finally:
                 frame = close_detail(io, self.stage, detail, slot=key)
@@ -360,22 +375,55 @@ def send(op, before, frame, io):
     if not unit.sale or unit.gear != 0:
         raise NotSent("缺少有效出售报价或角色带有装备")
 
-    def sell_button(detail):
-        if (detail_page(detail) != ui.Page.DETAIL or detail.stage not in (None, before.stage)
-                or normalize_name(detail.employee_name(local=True) or "") != unit.name
-                or _quote(detail, unit.name) != unit.sale):
-            return None
-        return ui.point(detail.find("出售", area=ui.DETAIL_SELL))
-
-    detail = _detail(io, frame, slot)
-    button = sell_button(detail)
-    fresh = io.frame()
-    if not button or button != sell_button(fresh):
-        io.roster.cache.invalidate()
-        if fresh.stage in (None, before.stage) and detail_page(fresh) in (ui.Page.DETAIL, ui.Page.PARTNER_DETAIL):
-            close_detail(io, before.stage, fresh, slot=key)
-        raise NotSent("出售前姓名、装备或报价已变化")
+    try:
+        button = _confirm_sale(io, frame, slot, unit, before.stage)
+    except NotSent:
+        raise
+    except AdvisorError as error:
+        # 预检仅查看详情。即使关面板失败，也不能把未点击的出售记成回执不明。
+        raise NotSent(f"出售尚未派发，{error}") from error
+    except (ConnectionError, TimeoutError) as error:
+        raise NotSent("出售预检时连接中断或超时，未点击出售") from error
     io.click(button)
+
+
+def _confirm_sale(io, frame, slot, unit, stage):
+    key = unit.slot
+    detail = _detail(io, frame, slot)
+    previous = None
+    # 详情滑入时价格可能漏读，按钮中心也可能漂移。只补读，不重开详情或重发交易。
+    for polls in range(1, 6):
+        if polls > 1:
+            detail = io.frame()
+        if detail.stage not in (None, stage) or detail_page(detail) != ui.Page.DETAIL:
+            reason = "panel_changed"
+            break
+        if normalize_name(detail.employee_name(local=True) or "") != unit.name:
+            reason = "identity"
+            break
+        button, price, reason = _sale_offer(detail, unit.name)
+        if not button:
+            break
+        if price is None:
+            previous = None
+        elif price != unit.sale:
+            reason = "price_changed"
+            break
+        elif button == previous:
+            io.emit("navigation", op="sale_check", status="verified", stage=stage, slot=key, polls=polls)
+            return button
+        else:
+            reason = "button_moved" if previous else "awaiting_confirmation"
+            previous = button
+        if reason != "awaiting_confirmation" and polls < 5:
+            io.emit("navigation", op="sale_check", status="reread", trigger=reason,
+                    stage=stage, slot=key, polls=polls)
+    io.emit("navigation", op="sale_check", status="rejected", trigger=reason,
+            stage=stage, slot=key, polls=polls)
+    io.roster.cache.invalidate()
+    if detail.stage in (None, stage) and detail_page(detail) in (ui.Page.DETAIL, ui.Page.PARTNER_DETAIL):
+        close_detail(io, stage, detail, slot=key)
+    raise NotSent("出售前未能连续确认姓名、装备、报价和出售按钮")
 
 
 def receipt(op, before, after):

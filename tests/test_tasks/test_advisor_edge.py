@@ -761,6 +761,124 @@ def test_shop_closes_only_after_verified_purchase_and_new_plan(game):
     assert screen.events[:2] == [offer_point, collapse]
 
 
+@pytest.mark.parametrize("second,third", [("白露", "白露"), ("日露", "日露"), ("白露", "丙")])
+def test_scan_rechecks_suspect_first_name_before_recording(game, second, third):
+    from copy import copy
+    from tasks.weekly.currency_advisor import ViewChanged
+
+    screen, db = game
+    screen.stage = "1-3"
+    names = iter(["日露", second, third])
+    reads = []
+
+    def capture():
+        if screen.page == ui.Page.DETAIL and screen.selected == "F1":
+            name = next(names, "白露" if second == third == "白露" else "日露")
+            reads.append(name)
+            frame = copy(screen)
+            frame.employee_name = lambda **kw: name
+            frame.equipped_names = lambda: ()
+            return frame
+        return screen
+
+    runtime = run(screen, db)
+    runtime.game.reader.capture = capture
+    if second == third == "白露":
+        result = runtime.step()
+        assert reads == ["日露", "白露", "白露", "白露"]
+        assert next(p.name for p in result.state.pieces if p.slot == "F1") == "白露"
+        assert db.load_scan("match")["units"]["F1"]["name"] == "白露"
+    else:
+        with pytest.raises(ViewChanged):
+            runtime.step()
+        assert not db.load_scan("match")
+    assert screen.events.count(CELLS["F1"]) == 1 and SELL not in screen.events
+
+
+@pytest.mark.parametrize(("frames", "polls", "reason"), [
+    (["missing", "ok", "ok"], 3, "price_unreadable"),
+    (["ok", "missing", "ok", "ok"], 4, "price_unreadable"),
+    (["shift", "ok", "ok"], 3, "button_moved"),
+    (["missing"] * 5, 5, "price_unreadable"),
+    (["ok", "shift", "ok", "shift", "ok"], 5, "button_moved"),
+    (["missing", "changed", "ok", "ok"], 2, "price_changed"),
+    (["ok", "gear", "ok", "ok"], 2, "equipment"),
+    (["ok", "locked", "ok", "ok"], 2, "unavailable"),
+    (["ok", "no_button", "ok", "ok"], 2, "button_missing"),
+    (["ok", "wrong_name", "ok", "ok"], 2, "identity"),
+])
+def test_sale_waits_for_two_consecutive_live_quotes(game, frames, polls, reason):
+    from copy import copy
+    from tasks.weekly.currency_advisor.executor import NotSent
+
+    screen, db = game
+    screen.sell_price = 1
+    checks = []
+    runtime = run(screen, db, {"s": 1})
+    runtime.game.emit = lambda event, **data: checks.append(data) if data.get("op") == "sale_check" else None
+    samples = iter(frames)
+
+    def capture():
+        if screen.page != ui.Page.DETAIL or screen.events.count(CELLS["B1"]) != 2:
+            return screen
+        frame = copy(screen)
+        fault = next(samples, frames[-1])
+        if fault == "shift":
+            frame.find = lambda *args, area: ui.Label("出售", (SELL[0] + 1, SELL[1]))
+        elif fault == "no_button":
+            frame.find = lambda *args, area: None
+        elif fault == "gear":
+            frame.equipped_slots = lambda: (np.array([[[0]], [[255]]]),)
+        elif fault == "locked":
+            frame.employee_deployment_locked = lambda: True
+        elif fault == "wrong_name":
+            frame.employee_name = lambda **kw: "丙"
+        elif fault in ("missing", "changed"):
+            frame.sell_price = None if fault == "missing" else 2
+        return frame
+
+    runtime.game.reader.capture = capture
+    if frames[polls - 2:polls] == ["ok", "ok"]:
+        assert runtime.step().status == "verified"
+        assert screen.events.count(SELL) == 1 and screen.gold == 11
+        assert checks[-1]["status"] == "verified"
+    else:
+        with pytest.raises(NotSent):
+            runtime.step()
+        assert SELL not in screen.events and screen.gold == 10
+        assert checks[-1]["status"] == "rejected"
+        assert db.history("match", screen.stage)[0].reason == "not_sent"
+    assert checks[-1]["polls"] == polls and any(c.get("trigger") == reason for c in checks)
+    assert screen.events.count(CELLS["B1"]) == 2 and not db.pending()
+
+
+@pytest.mark.parametrize("error", [ConnectionError(), AdvisorError("预检超时")])
+def test_sale_reread_interruption_before_click_is_not_a_pending_sale(game, error):
+    from copy import copy
+    from tasks.weekly.currency_advisor.executor import NotSent
+
+    screen, db = game
+    runtime = run(screen, db, {"s": 1})
+    reads = 0
+
+    def capture():
+        nonlocal reads
+        if screen.page == ui.Page.DETAIL and screen.events.count(CELLS["B1"]) == 2:
+            reads += 1
+            if reads == 3:
+                raise error
+            frame = copy(screen)
+            frame.sell_price = None
+            return frame
+        return screen
+
+    runtime.game.reader.capture = capture
+    with pytest.raises(NotSent):
+        runtime.step()
+    assert reads == 3 and SELL not in screen.events and not db.pending()
+    assert db.history("match", screen.stage)[0].reason == "not_sent"
+
+
 def test_sale_rechecks_identity_on_detail_without_marking_unknown(game):
     from tasks.weekly.currency_advisor.executor import NotSent
 
