@@ -5,7 +5,7 @@ from time import monotonic, sleep
 
 from . import AdvisorError, InvalidPlan, StalePlan, UnstableFrame
 from .planner import History, mergeable, price, validate
-from .ports import Backend, Check, Journal, MultiView, Restoration, Selection
+from .ports import Backend, Check, Journal, MultiView, RailRestoration, Restoration, Selection
 from .protocol import Advice, Op
 from .snapshot import Snapshot
 from .telemetry import silent
@@ -121,6 +121,22 @@ def _recover_one(game: Backend, journal: Journal, match: str, check: Check, wait
     return outcome
 
 
+def _back_swap_second(journal, swap):
+    """只关联同轮、首步已核实且前后画面衔接的后台换人。"""
+    src, dst, spare = swap["incoming"], swap["outgoing"], swap["spare"]
+    if not (src.startswith("B") and dst.startswith("R") and spare.startswith("B") and src != spare):
+        return None
+    records = journal.history(swap["match"], swap["stage"])
+    if len(records) < 2:
+        return None
+    first, second = records[-2:]
+    if (first.turn == second.turn == swap["turn"] and first.status == "verified"
+            and first.action == {"mv": [dst, spare]} and first.before == swap["before"]
+            and second.action == {"mv": [src, dst]} and first.after == second.before):
+        return second
+    return None
+
+
 def recover(game: Backend, journal: Journal, match: str, check: Check, wait=Wait(), *,
             confirmed_no_effect: int | None = None, emit=silent) -> str:
     """换人中断后仅在整盘站位已复原或已完成时解除意图，半完成须人工核对。"""
@@ -132,6 +148,9 @@ def recover(game: Backend, journal: Journal, match: str, check: Check, wait=Wait
         raise AdvisorError("未决记录与当前对局不符，无法自动恢复")
     if isinstance(game, Restoration) and (pending or swap):
         game.restore(pending.before if pending else swap["before"])
+        # 仅在叠层使用原后台位置校正透视。普通战备页仍按首步完成后的卡位区分同名卡。
+        if pending and swap and isinstance(game, RailRestoration) and _back_swap_second(journal, swap) == pending:
+            game.restore_rail(swap["before"])
     if confirmed_no_effect is not None:
         if (pending is None or pending.id != confirmed_no_effect or pending.match != match
                 or pending.status not in ("unknown", "attempted")):
@@ -152,6 +171,15 @@ def recover(game: Backend, journal: Journal, match: str, check: Check, wait=Wait
     check()
     state = game.read()
     check()
+    if state.page == "RAIL_SHOP":
+        # 不从遮挡区推算人数。只接受已连续核实的第二步原始回执，且可见两排仍完全一致。
+        second = _back_swap_second(journal, swap)
+        if (not second or second.status != "verified" or second.after != state.facts()
+                or state.stage != swap["stage"] or state != game.read()):
+            return "unknown"
+        check()
+        journal.end_swap()
+        return "verified"
     if (state.stage != swap["stage"] or state.page != swap["before"]["page"] or not state.capacity
             or list(state.capacity) != swap["before"]["capacity"] or state != game.read()):
         return "unknown"
@@ -415,6 +443,9 @@ class Executor:
                 state, spent = step.state, spent + step.spent
                 if single_step or step.status != "verified":
                     return Result(step.status, state, spent)
+                if op.code in ("mv", "swap") and state.page == "RAIL_SHOP":
+                    # 不在叠层上继续原备战计划。交还整局调度重新观察页面。
+                    return Result("replan", state, spent)
                 if op.code in ("pick", "fight", "skip", "reroll"):
                     return Result("verified", state, spent)
                 if state.stage != before.stage or before.page == "BENCH_FULL":

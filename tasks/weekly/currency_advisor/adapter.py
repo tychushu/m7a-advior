@@ -73,6 +73,8 @@ def _visible(frame, roster=None):
         return (roster or edge_board.Roster()).enrich(frame, state)
     choice = edge_choices.read_choice(frame)
     if choice is not None:
+        if frame.page == ui.Page.RAIL_SHOP and roster:
+            return roster.rail_view(frame, choice)
         if frame.page == ui.Page.HALO:
             target = roster.halo_target(frame) if roster else ""
             allowed = tuple(a for a in choice.allowed if a != "pick" or target)
@@ -314,7 +316,8 @@ class EdgeBackend(BoundBackend):
         self.battle_transition = battle_transition
         self.device = device
         self.roster = edge_board.Roster()
-        self.reader = EdgeReader(capture_frame, lambda frame: read_visible(frame, self.roster))
+        self._rail_roster = None
+        self.reader = EdgeReader(capture_frame, self._read_visible)
         bindings = {}
         for codes, send, receipt in (
             (("b", "xp", "rf"), _economic, economic_receipt),
@@ -339,7 +342,13 @@ class EdgeBackend(BoundBackend):
         io = Interaction(self.device, self.reader.capture, self.roster, check, emit=self.emit)
         return self.views.focus(io, op, current)
 
+    def _read_visible(self, frame):
+        if self._rail_roster and frame.page == ui.Page.RAIL_SHOP:
+            return read_visible(frame, self._rail_roster)
+        return read_visible(frame, self.roster)
+
     def prepare(self, check):
+        self._rail_roster = None
         io = Interaction(self.device, self.reader.capture, self.roster, check, emit=self.emit)
         if isinstance(self.device, EdgeInput):
             self.device.park(check)
@@ -393,7 +402,12 @@ class EdgeBackend(BoundBackend):
         return True
 
     def restore(self, facts):
+        self._rail_roster = None
         self.roster.restore(facts)
+
+    def restore_rail(self, facts):
+        self._rail_roster = edge_board.Roster()
+        self._rail_roster.restore(facts)
 
     def _guarded(self, send):
         def dispatch(op, before, check):

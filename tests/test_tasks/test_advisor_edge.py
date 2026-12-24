@@ -233,6 +233,85 @@ def test_swap_uses_vacant_bench_then_equips_new_target(game):
                                  (ITEMS[0], CELLS["F1"])]
 
 
+@pytest.mark.parametrize("case", ["live", "recover", "board_duplicate", "wrong_stage", "gold", "level",
+                                  "experience", "catalog",
+                                  "occupied_source", "wrong_target", "wrong_spare", "gear", "cost", "missing"])
+def test_back_swap_under_rail_shop_requires_visible_rows_and_stops_old_plan(game, monkeypatch, case):
+    screen, db = game
+    monkeypatch.setitem(CELLS, "R1", (605, 667))
+    screen.units["R1"] = "丙"
+    if case == "board_duplicate":
+        monkeypatch.setitem(CELLS, "B3", (685, 850))
+        screen.units["B3"] = "丙"
+    screen.worn["丙"] = []
+    screen.marks["丙"] = np.random.default_rng(94).integers(0, 255, (61, 60, 3), dtype=np.uint8)
+    screen.back_row = lambda: (605,)
+    screen.items = [PRODUCT]
+    screen.has = lambda *a, **kw: case != "catalog"
+    find, drag = screen.find, screen.drag
+    screen.find = lambda *args, area: (ui.Label("前后台", (1510, 271)) if area == ui.DETAIL_ROLE
+                                      else find(*args, area=area))
+    monkeypatch.setattr(Screen, "capacity", property(
+        lambda self: None if self.page == ui.Page.RAIL_SHOP else (1 + int("R1" in self.units), 2)))
+
+    def slots():
+        # 叠层遮挡的前台不得拿来推算人数。
+        zones = {"F": "front", "R": "back", "B": "bench"}
+        return tuple(ui.Slot(zones[k[0]], int(k[1]) - 1, point, k in screen.units)
+                     for k, point in CELLS.items()
+                     if screen.page != ui.Page.RAIL_SHOP or k != "F1")
+
+    def move(start, end, check):
+        drag(start, end, check)
+        if end == CELLS["R1"]:
+            screen.page = ui.Page.BOARD if case == "board_duplicate" else ui.Page.RAIL_SHOP
+            if case != "live":
+                raise ConnectionError("上场后断线")
+
+    screen.slots, screen.drag = slots, move
+    runtime = run(screen, db, {"swap": ["B1", "R1"]}, {"eq": [PRODUCT, "R1"]})
+    if case == "live":
+        result = runtime.step()
+        assert result.status == "replan" and result.state.page == "RAIL_SHOP"
+        assert not result.state.allowed and result.state.capacity is None
+    else:
+        with pytest.raises(ConnectionError):
+            runtime.step()
+        assert db.pending() and db.interrupted_swap()
+        if case == "wrong_stage":
+            screen.stage = "1-3"
+        elif case == "gold":
+            screen.gold += 1
+        elif case == "level":
+            screen.level += 1
+        elif case == "experience":
+            screen.experience = (1, 10)
+        elif case == "occupied_source":
+            screen.units["B1"] = "乙"
+        elif case == "wrong_target":
+            screen.units["R1"] = "甲"
+        elif case == "wrong_spare":
+            screen.units["B2"] = "甲"
+        elif case == "gear":
+            screen.worn["乙"].append(PRODUCT)
+        elif case == "cost":
+            screen.card_cost = lambda slot: 2
+        elif case == "missing":
+            del screen.units["B2"]
+        events = list(screen.events)
+        outcome = run(screen, db).recover()
+        assert screen.events == events
+        if case not in ("recover", "board_duplicate"):
+            assert outcome == "unknown" and db.pending() and db.interrupted_swap()
+            return
+        assert outcome == "verified"
+    assert not db.pending() and not db.interrupted_swap()
+    assert screen.events[-2:] == [(CELLS["R1"], CELLS["B2"]), (CELLS["B1"], CELLS["R1"])]
+    assert screen.items == [PRODUCT]
+    assert screen.page == (ui.Page.BOARD if case == "board_duplicate" else ui.Page.RAIL_SHOP)
+    assert [r.status for r in db.history("match", screen.stage)] == ["verified", "verified"]
+
+
 @pytest.mark.parametrize("partial", [False, True])
 def test_craft_is_never_repeated_when_only_equip_failed(game, partial):
     screen, db = game

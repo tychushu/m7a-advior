@@ -53,6 +53,13 @@ class Restoration(Protocol):
         ...
 
 
+@runtime_checkable
+class RailRestoration(Protocol):
+    def restore_rail(self, facts: dict) -> None:
+        """仅供开拓商店叠层核对首步撤下的后台角色，不得产生游戏输入。"""
+        ...
+
+
 class Backend(Protocol):
     def read(self) -> Snapshot:
         """只读，必须返回新观察。空缺值不得用过期缓存补齐。"""

@@ -88,7 +88,8 @@ def _matches(frame, slot, unit, mark):
           and unit.gear == frame.card_equipment(slot) == 0
           and frame.card_stars(slot, separate_glow=True) == unit.stars):
         aligned = _front_as_bench(area, x)
-    elif slot.zone == "bench" and unit.slot.startswith("R") and frame.page == ui.Page.BOARD:
+    elif (slot.zone == "bench" and unit.slot.startswith("R")
+          and frame.page in (ui.Page.BOARD, ui.Page.RAIL_SHOP)):
         # 后台有多种格数。只按本帧实际布局还原，不能从备席编号推断后台坐标。
         source_x = next((cx for i, cx in enumerate(frame.back_row(), 1) if unit.slot == f"R{i}"), None)
         if source_x is not None:
@@ -337,6 +338,29 @@ class Roster:
                     candidates.append(unit.slot)
         return candidates[0] if len(candidates) == 1 else ""
 
+    def rail_view(self, frame, state):
+        """开拓商店启动页遮住前台和人数。只读下方两排，不提供任何操作。"""
+        if (not self.entries or self.stage != frame.stage or frame.shop_open
+                or not frame.has("星穹列车", area=ui.RAIL_LAUNCH, contains=True)):
+            return state
+        slots = [s for s in frame.slots() if s.zone in ("back", "bench")]
+        if not slots or any(s.blocked or s.point in frame.locked_bench_slots for s in slots):
+            return state
+        pieces, empty, occupied = [], [], []
+        for slot in slots:
+            if not slot.occupied:
+                empty.append(position(slot))
+                continue
+            unit = self.identify(frame, slot)
+            if (unit is None or unit.gear is None or unit.cost is None
+                    or frame.card_cost(slot) != unit.cost):
+                return state
+            pieces.append(unit)
+            occupied.append((slot.zone, slot.index + 1, unit.stars, unit.gear))
+        return replace(state, gold=frame.gold, level=frame.level, exp=frame.experience,
+                       pieces=tuple(pieces), empty=tuple(empty), occupied=tuple(occupied),
+                       move_refused=frame.duplicate_deployment(), allowed=())
+
     def enrich(self, frame, state):
         slots = available(frame)
         pieces = tuple(u for s in slots.values() if (u := self.identify(frame, s)))
@@ -427,6 +451,8 @@ def _confirm_sale(io, frame, slot, unit, stage):
 
 
 def receipt(op, before, after):
+    if op.code == "mv" and after.page == "RAIL_SHOP":
+        return _rail_move_receipt(op, before, after)
     if before["page"] == "BENCH_FULL" and after.page == "BOARD":
         # 溢出解除时仍按原节点、原位置和余额验收。
         after = replace(after, page="BENCH_FULL")
@@ -452,3 +478,34 @@ def receipt(op, before, after):
             and list(after.capacity) == before["capacity"]):
         return "verified"
     return "unknown"
+
+
+def _rail_move_receipt(op, before, after):
+    """只验收备席到后台的上场。所有可见格必须与这一步唯一预期的变化完全相符。"""
+    src, dst = op.arg
+    capacity = before["capacity"]
+    if (before["page"] != "BOARD" or not after.stage or after.stage != before["stage"]
+            or not src.startswith("B") or not dst.startswith("R") or dst not in before["empty"]
+            or not capacity or capacity[0] >= capacity[1] or after.move_refused or after.allowed
+            or after.gold is None or after.gold != before["gold"]
+            or after.level is None or after.level != before["level"]
+            or not after.exp or list(after.exp) != before["exp"]):
+        return "unknown"
+    expected = {p["slot"]: p for p in before["pieces"] if p["slot"].startswith(("B", "R"))}
+    occupied = {("B" if zone == "bench" else "R") + str(i): (stars, gear)
+                for zone, i, stars, gear in before["occupied"] or () if zone in ("back", "bench")}
+    if (src not in expected or dst in expected or "R" not in expected[src]["roles"]
+            or occupied != {k: (p["stars"], p["gear"]) for k, p in expected.items()}):
+        return "unknown"
+    expected[dst] = expected.pop(src)
+    empty = {k for k in before["empty"] if k.startswith(("B", "R"))}
+    if (set(after.empty) != (empty - {dst}) | {src} or len(after.pieces) != len(expected)
+            or {p.slot for p in after.pieces} != expected.keys()):
+        return "unknown"
+    for unit in after.pieces:
+        old = expected[unit.slot]
+        if (not unit.portrait or unit.gear is None or unit.cost is None
+                or (unit.name, unit.stars, unit.gear, unit.cost, unit.portrait) !=
+                (old["name"], old["stars"], old["gear"], old["cost"], old["portrait"])):
+            return "unknown"
+    return "verified"
