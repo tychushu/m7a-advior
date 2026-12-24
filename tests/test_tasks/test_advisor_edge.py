@@ -983,6 +983,72 @@ def test_scan_rechecks_suspect_first_name_before_recording(game, second, third):
     assert screen.events.count(CELLS["F1"]) == 1 and SELL not in screen.events
 
 
+def _empty_armor_icon(value):
+    # 合成灰色空槽，覆盖双肩、领口和护胸，不使用实机截图。
+    icon = np.full((54, 52, 3), 18, dtype=np.uint8)
+    icon[9:12, 20:32] = value
+    icon[18:25, 2:50] = value
+    icon[14:21, 6:12] = icon[14:21, 40:46] = value
+    icon[25:46, 18:34] = value
+    icon[18:21, 21:31] = 18
+    return icon
+
+
+@pytest.mark.parametrize("case", ["empty", "second", "gear_after_empty", "colored", "different",
+                                  "high", "no_reference", "partial", "stripe"])
+def test_sale_requires_matching_empty_armor_for_borderline_contrast(game, case):
+    from copy import copy
+    from tasks.weekly.currency_advisor.executor import NotSent
+
+    screen, db = game
+    icons = [_empty_armor_icon(v) for v in (71, 72, 73)]
+    assert icons[1].std() < 24 <= icons[2].std() < 25
+    if case == "colored":
+        icons[2][:, :, 2] += 30
+    elif case == "different":
+        icons[2][9:12, 20:32] = 18
+        icons[2][4:7, 20:32] = 73
+    elif case == "high":
+        icons[2] = _empty_armor_icon(88)
+    elif case == "no_reference":
+        icons = [icons[2]] * 3
+    elif case == "partial":
+        icons.pop(0)
+    elif case == "stripe":
+        for icon in icons:
+            icon[:] = np.sort(icon.reshape(-1, 3), axis=0).reshape(icon.shape)
+    runtime = run(screen, db, {"s": 1})
+    checks = []
+    runtime.game.emit = lambda event, **data: checks.append(data) if data.get("op") == "sale_check" else None
+
+    reads = 0
+
+    def capture():
+        nonlocal reads
+        if screen.page != ui.Page.DETAIL or screen.selected != "B1":
+            return screen
+        frame = copy(screen)
+        if screen.events.count(CELLS["B1"]) == 2:
+            reads += 1
+        if case == "gear_after_empty" and reads >= 2:
+            frame.equipped_slots = lambda: (icons[0], icons[1], _empty_armor_icon(135))
+        elif case == "empty" or reads >= (2 if case == "second" else 1):
+            frame.equipped_slots = lambda: tuple(icons)
+        return frame
+
+    runtime.game.reader.capture = capture
+    if case in ("empty", "second"):
+        assert runtime.step().status == "verified"
+        assert checks[-1]["trigger"] == "empty_slots" and checks[-1]["polls"] == 2
+        assert screen.events.count(SELL) == 1
+    else:
+        with pytest.raises(NotSent):
+            runtime.step()
+        assert checks[-1]["trigger"] == "equipment" and SELL not in screen.events
+        assert db.history("match", screen.stage)[-1].reason == "not_sent"
+    assert not db.pending()
+
+
 @pytest.mark.parametrize(("frames", "polls", "reason"), [
     (["missing", "ok", "ok"], 3, "price_unreadable"),
     (["ok", "missing", "ok", "ok"], 4, "price_unreadable"),

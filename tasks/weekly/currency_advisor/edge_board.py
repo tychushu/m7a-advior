@@ -137,6 +137,27 @@ def _rail_card(frame, slot):
     return replace(slot, point=(x, y - 12))
 
 
+def _matching_empty_slots(icons, contrast):
+    """高亮的空槽也可能略超 24。只接受有常规空槽作参照的三个灰甲占位图。"""
+    if len(icons) != 3 or not (20 <= min(contrast) < 24 <= max(contrast) < 25):
+        return False
+    reference = icons[int(np.argmin(contrast))]
+    for icon in icons:
+        if (icon.shape != (54, 52, 3) or icon.dtype != np.uint8
+                or icon.max() > 95 or np.ptp(icon, axis=2).max() > 14):
+            return False
+        # 灰甲有空领口、亮双肩和实心胸甲，下半部两侧均为暗底。
+        bright = icon.mean(axis=2) >= 45
+        if (bright[13:17, 20:32].mean() > 0.2 or bright[31:40, 20:32].mean() < 0.9
+                or min(bright[15:26, 2:12].mean(), bright[15:26, 40:50].mean()) < 0.35
+                or bright[31:42, :11].any() or bright[31:42, 41:].any()):
+            return False
+        # 三个固定裁剪框的中心有少量偏差。只在各自框内比对，不借用相邻格。
+        if cv2.matchTemplate(icon, reference[3:-3, 3:-3], cv2.TM_CCOEFF_NORMED).max() < 0.95:
+            return False
+    return True
+
+
 def _sale_offer(detail, name):
     """区分报价暂时读不到和明确不可售。后者不能靠等待跳过。"""
     if (not name or name in SPECIAL or detail.employee_deployment_locked()
@@ -145,10 +166,15 @@ def _sale_offer(detail, name):
     button = ui.point(detail.find("出售", area=ui.DETAIL_SELL))
     if not button:
         return None, None, "button_missing"
-    if any(icon.std(axis=(0, 1)).max() >= 24 for icon in detail.equipped_slots()):
+    icons = detail.equipped_slots()
+    contrast = [icon.std(axis=(0, 1)).max() for icon in icons]
+    recheck = any(value >= 24 for value in contrast)
+    if recheck and not _matching_empty_slots(icons, contrast):
         return None, None, "equipment"
     price = detail.sell_price
-    return button, price, "price_unreadable" if price is None else ""
+    if price is None:
+        return button, None, "price_unreadable"
+    return button, price, "empty_slots" if recheck else ""
 
 
 def _detail(io, frame, slot):
@@ -442,6 +468,7 @@ def _confirm_sale(io, frame, slot, unit, stage):
     key = unit.slot
     detail = _detail(io, frame, slot)
     previous = None
+    previous_empty_slots = False
     # 详情滑入时价格可能漏读，按钮中心也可能漂移。只补读，不重开详情或重发交易。
     for polls in range(1, 6):
         if polls > 1:
@@ -461,9 +488,11 @@ def _confirm_sale(io, frame, slot, unit, stage):
             reason = "price_changed"
             break
         elif button == previous:
-            io.emit("navigation", op="sale_check", status="verified", stage=stage, slot=key, polls=polls)
+            extra = {"trigger": "empty_slots"} if previous_empty_slots or reason == "empty_slots" else {}
+            io.emit("navigation", op="sale_check", status="verified", stage=stage, slot=key, polls=polls, **extra)
             return button
         else:
+            previous_empty_slots = reason == "empty_slots"
             reason = "button_moved" if previous else "awaiting_confirmation"
             previous = button
         if reason != "awaiting_confirmation" and polls < 5:
