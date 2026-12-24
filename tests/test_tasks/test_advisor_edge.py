@@ -281,6 +281,39 @@ def test_recovery_rebuilds_identity_without_opening_details(game):
     assert screen.events == events
 
 
+def test_restored_bench_portrait_rounding_requires_same_slot_and_card_facts():
+    from dataclasses import asdict, replace
+
+    from tasks.weekly.currency_advisor.edge_board import Roster, signature
+    from tasks.weekly.currency_advisor.snapshot import Piece
+
+    screen = Screen()
+    slot = screen.slots()[1]
+    # 低对比度区域的细微变化会被 8 位灰度取整放大。
+    rng = np.random.default_rng(19)
+    original = rng.integers(70, 94, (61, 60, 3), dtype=np.uint8)
+    original[:, 30:] += 65
+    fresh = (original.astype(int) + rng.integers(-2, 3, original.shape)).astype(np.uint8)
+    unit = Piece("B1", "海瑟音", 1, 0, "FR", 2, cost=2, portrait=signature(original))
+    assert (int(unit.portrait, 16) ^ int(signature(fresh), 16)).bit_count() > 24
+    screen.slot_mark = lambda _: fresh
+    screen.card_role = lambda _: (True, True)
+    screen.card_cost = lambda _: 2
+    screen.card_equipment = lambda _: 0
+    roster = Roster()
+    roster.restore(dict(stage=screen.stage, pieces=[asdict(unit)]))
+    assert roster.identify(screen, slot) == unit
+    assert roster.identify(screen, replace(slot, index=1)) is None
+    roster.restore(dict(stage=screen.stage, pieces=[asdict(unit), asdict(replace(unit, slot="B2"))]))
+    assert roster.identify(screen, slot) is None
+    roster.restore(dict(stage=screen.stage, page="BENCH_FULL", pieces=[asdict(unit)]))
+    assert roster.identify(screen, slot) is None
+    for changed in (replace(unit, cost=1), replace(unit, roles="R"), replace(unit, stars=2),
+                    replace(unit, gear=1), replace(unit, portrait=signature(screen.marks["甲"]))):
+        roster.restore(dict(stage=screen.stage, pieces=[asdict(changed)]))
+        assert roster.identify(screen, slot) is None
+
+
 def test_same_portrait_position_with_wrong_identity_does_not_release_lock(game):
     screen, db = game
     screen.crash = True

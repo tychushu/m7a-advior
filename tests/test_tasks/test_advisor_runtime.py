@@ -325,6 +325,51 @@ def test_interrupted_swap_between_steps_is_not_clear(journal):
     assert len(game.inputs) == 1
 
 
+@pytest.mark.parametrize("fault", [None, "missing", "different", "unoccupied", "gear", "other_card", "extra",
+                                   "inventory", "balance", "not_recovery", "already_sent"])
+def test_swap_rollback_requires_full_live_board_when_recovery_missed_incoming(journal, fault):
+    incoming = Piece("B1", "海瑟音", 1, 0, "FR", 2, cost=2, portrait="ab" * 32)
+    outgoing = Piece("R2", "白露", 1, 0, "R", portrait="cd" * 32)
+    game = Game(page="BOARD", shop=None, pieces=(outgoing, incoming), empty=("B8",),
+                occupied=(("back", 2, 1, 0), ("bench", 1, 1, 0)))
+    original = game.state.facts()
+    journal.begin_swap(dict(match="match", stage="1-2", turn=13, before=original,
+                            incoming="B1", outgoing="R2", spare="B8"))
+    tx = journal.plan("match", "1-2", 13, {"mv": ["R2", "B8"]}, original)
+    journal.transition(tx, "attempted")
+    moved = replace(outgoing, slot="B8")
+    occupied = (("bench", 1, 1, int(fault == "gear")), ("bench", 8, 1, 0))
+    if fault == "unoccupied":
+        occupied = occupied[1:]
+    elif fault == "extra":
+        occupied += (("bench", 3, 1, 0),)
+    game.state = replace(game.state, capacity=(0, 1), empty=("R2",), occupied=occupied, pieces=(incoming, moved))
+    recorded = replace(game.state, pieces=() if fault == "other_card" else (moved,)).facts()
+    journal.transition(tx, "verified", after=recorded, reason="" if fault == "not_recovery" else "recover")
+    if fault == "missing":
+        game.state = replace(game.state, pieces=(moved,))
+    elif fault == "different":
+        game.state = replace(game.state, pieces=(replace(incoming, portrait="12" * 32), moved))
+    elif fault == "inventory":
+        game.state = replace(game.state, inventory=("折叠小刀",))
+    elif fault == "balance":
+        game.state = replace(game.state, gold=game.state.gold + 1)
+    elif fault == "already_sent":
+        later = journal.plan("match", "1-2", 13, {"mv": ["B8", "R2"]}, game.state.facts())
+        journal.transition(later, "attempted")
+        journal.transition(later, "no_effect")
+    run = runtime(game, Advisor([]), journal)
+    assert run.recover() == "unknown" and not game.inputs and journal.interrupted_swap()
+    if fault:
+        assert run.recover(rollback_swap=True) == "unknown"
+        assert not game.inputs and journal.interrupted_swap()
+    else:
+        assert run.recover(rollback_swap=True) == "rolled_back"
+        assert run.recover(rollback_swap=True) == "clear"
+        assert game.inputs == [{"mv": ["B8", "R2"]}] and not journal.interrupted_swap()
+    assert journal.history("match", "1-2")[0].after == recorded
+
+
 def test_swap_waits_for_matching_population(journal):
     game = Game()
     send = game.dispatch

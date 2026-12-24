@@ -244,6 +244,27 @@ class Roster:
                 return None
         return self.entries[source][0]
 
+    def _restored_bench(self, frame, slot, stars):
+        """重启后原位肖像未命中时，避免灰度和缩小图像两次取整翻转微弱的明暗差。"""
+        # 溢出解除时原位可能已经自动补入新卡，不能据此追认原角色。
+        if self.overflow or frame.page != ui.Page.BOARD or slot.zone != "bench":
+            return None
+        unit, mark = self.entries[position(slot)]
+        if (mark is not None or unit.stars != stars or unit.gear != 0 or unit.equipment
+                or not unit.roles or unit.cost is None or frame.card_equipment(slot) != 0
+                or frame.card_cost(slot) != unit.cost or not hasattr(frame, "card_role")):
+            return None
+        front, back = frame.card_role(slot)
+        if ("F" if front else "") + ("R" if back else "") != unit.roles:
+            return None
+        # 不改变账本摘要和 24 位门槛。只接受唯一匹配且仍在原位的角色。
+        token = signature(frame.slot_mark(slot.point).astype(np.float32))
+        if not token:
+            return None
+        matches = [u for u, _ in self.entries.values()
+                   if u.portrait and (int(token, 16) ^ int(u.portrait, 16)).bit_count() <= 24]
+        return unit if matches == [unit] else None
+
     def identify(self, frame, slot):
         if not slot.occupied or self.stage != frame.stage:
             return None
@@ -256,6 +277,8 @@ class Roster:
         else:
             matches = [unit for unit, mark in self.entries.values()
                        if unit.slot != key and _matches(frame, slot, unit, mark)]
+        if not matches and key in self.entries:
+            return self._restored_bench(frame, slot, stars)
         if not matches or len({u.name for u in matches}) != 1:
             return None
         gear = frame.card_equipment(slot)

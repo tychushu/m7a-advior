@@ -174,6 +174,27 @@ def record_rejection(journal, match, state, turn, error):
         journal.transition(tx, "rejected", reason=error.reason)
 
 
+def _matches_swap_receipt(first, current, unit):
+    if current == first.after:
+        return True
+    # 旧版对账可能已核实第一步的移动，但只记下待上场卡的占位，漏记身份。
+    # 当前整盘已逐卡对上原换人意图。只允许旧回执缺这一张，其余字段须完全一致。
+    incoming = unit["slot"]
+    if first.reason != "recover" or current["page"] != "BOARD" or incoming in current["empty"]:
+        return False
+    if not unit.get("portrait") or not incoming.startswith("B") or unit["gear"] is None:
+        return False
+    zones = {"front": "F", "back": "R", "bench": "B"}
+    for state in (first.before, current):
+        occupied = state.get("occupied") or ()
+        cards = {p["slot"]: (p["stars"], p["gear"]) for p in state["pieces"]}
+        if len(occupied) != len(cards) or cards != {
+                f"{zones.get(zone, '')}{index}": (stars, gear) for zone, index, stars, gear in occupied}:
+            return False
+    without_incoming = [p for p in current["pieces"] if p["slot"] != incoming]
+    return first.after == dict(current, pieces=without_incoming)
+
+
 class Executor:
     def __init__(self, game: Backend, journal: Journal, match: str, check: Check, *,
                  wait=Wait(), emit=lambda *a, **kw: None):
@@ -251,7 +272,7 @@ class Executor:
         self.check()
         state = self.game.read()
         original = intent["before"]
-        if (state.facts() != first.after or state.stage != intent["stage"] or state.page != original["page"]
+        if (state.stage != intent["stage"] or state.page != original["page"]
                 or outgoing not in state.empty or not state.capacity or not original["capacity"]
                 or state.capacity != (original["capacity"][0] - 1, original["capacity"][1])
                 or state.gold != original["gold"] or state.move_refused):
@@ -261,7 +282,10 @@ class Executor:
             return "unknown"
         positions = dict(expected)
         positions[spare] = dict(positions.pop(outgoing), slot=spare)
-        if positions != {p["slot"]: p for p in first.after["pieces"]}:
+        current = state.facts()
+        if (len(positions) != len(current["pieces"])
+                or positions != {p["slot"]: p for p in current["pieces"]}
+                or not _matches_swap_receipt(first, current, expected[intent["incoming"]])):
             return "unknown"
         rollback = self._step(Op("mv", (spare, outgoing)), state, intent["turn"], 0, 0)
         restored = rollback.state.facts()
