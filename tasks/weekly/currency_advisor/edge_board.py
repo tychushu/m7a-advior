@@ -475,6 +475,39 @@ class Roster:
                        move_refused=frame.duplicate_deployment())
 
 
+class EquipmentCheckRoster(Roster):
+    """仅读取人工确认的原盘面，不改变派发或普通回执识别。"""
+
+    def __init__(self, source, target):
+        super().__init__()
+        self.source, self.target = source, target
+
+    def identify(self, frame, slot):
+        key = position(slot)
+        if (frame.page != ui.Page.BOARD or frame.stage != self.stage or not slot.occupied
+                or key not in self.entries):
+            return super().identify(frame, slot)
+        unit, _ = self.entries[key]
+        if key == self.target and _matches(frame, slot, unit, None):
+            # 原位直接命中时沿用通常判据，只有透视补读才要求额外的费用证据。
+            return super().identify(frame, slot)
+        card = _rail_card(frame, slot)
+        if key == self.target:
+            # 移动保留备席肖像。用原卡复核，不借用仍在场的同名副本。
+            reference = replace(unit, slot=self.source)
+        elif card != slot:
+            reference = unit
+        else:
+            return super().identify(frame, slot)
+        if (unit.cost is None or frame.card_cost(card) != unit.cost
+                or frame.card_stars(card, separate_glow=True) != unit.stars
+                or unit.gear is None or frame.card_equipment(card) != unit.gear
+                or (card != slot and frame.card_equipment(slot) != unit.gear)
+                or not _matches(frame, card, reference, None)):
+            return None
+        return unit
+
+
 def send(op, before, frame, io):
     if op.code == "mv":
         src, dst = op.arg

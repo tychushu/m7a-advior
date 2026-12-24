@@ -1620,6 +1620,73 @@ def test_combined_prep_one_plan_across_panels(game, changed, unstable, monkeypat
     assert len(failures) == unstable
 
 
+@pytest.mark.parametrize("scenario", ["ok", "different_turn", "different_source", "changed_inventory"])
+def test_manual_equipment_check_requires_verified_move_and_two_equal_reads(game, scenario):
+    from dataclasses import replace
+    from tasks.weekly.currency_advisor.executor import recover
+    from tasks.weekly.currency_advisor.snapshot import Piece, Snapshot
+
+    screen, db = game
+    unit = Piece("B6", "爻光", 1, 0, "R", 3, cost=3, portrait="aa" * 32)
+    initial = Snapshot("2-1", 40, 75, 7, (2, 52), (6, 7), (("bench", 6, 1, 0),), None, None,
+                       pieces=(unit,), empty=("R3",), inventory=("和平手枪",), page="BOARD")
+    moved = replace(unit, slot="R3", sale=None, portrait="bb" * 32 if scenario == "different_source" else unit.portrait)
+    board = replace(initial, capacity=(7, 7), occupied=(("back", 3, 1, 0),), pieces=(moved,), empty=("B6",))
+    tx = db.plan("match", "2-1", 44 if scenario == "different_turn" else 45, {"mv": ["B6", "R3"]}, initial.facts())
+    db.transition(tx, "attempted")
+    db.transition(tx, "verified", after=board.facts())
+    tx = db.plan("match", "2-1", 45, {"eq": ["和平手枪", "R3"]}, board.facts())
+    db.transition(tx, "attempted")
+    db.transition(tx, "unknown", after=board.facts())
+    calls = []
+
+    def read_check(before, src, dst):
+        calls.append((src, dst))
+        return replace(board, inventory=()) if scenario == "changed_inventory" and len(calls) == 2 else board
+
+    backend = SimpleNamespace(read_equipment_check=read_check, read=lambda: replace(board, pieces=()))
+
+    def confirm():
+        return recover(backend, db, "match", lambda: None, Wait(0, 0, 2), confirmed_no_effect=tx)
+
+    if scenario == "ok":
+        assert confirm() == "no_effect" and db.pending() is None
+    else:
+        with pytest.raises(AdvisorError, match="inventory" if scenario == "changed_inventory" else "pieces"):
+            confirm()
+        assert db.pending().id == tx
+    assert calls == ([("B6", "R3")] * 2 if scenario in ("ok", "changed_inventory") else [])
+    assert not screen.events
+
+
+@pytest.mark.parametrize("case", ["target", "wrong_face", "raised", "gear_conflict", "cost_changed", "direct"])
+def test_equipment_check_verifies_source_portrait_and_raised_bench(monkeypatch, case):
+    from tasks.weekly.currency_advisor import edge_board
+    from tasks.weekly.currency_advisor.snapshot import Piece
+
+    bench = case in ("raised", "gear_conflict")
+    slot = ui.Slot("bench", 4, (940, 912), True) if bench else ui.Slot("back", 2, (889, 667), True)
+    roster = edge_board.EquipmentCheckRoster("B6", "R3")
+    roster.stage = "2-1"
+    key = edge_board.position(slot)
+    unit = Piece(key, "爻光", 1, 0, "R", cost=None if case == "direct" else 3, portrait="aa" * 32)
+    roster.entries[key] = unit, None
+    frame = SimpleNamespace(page=ui.Page.BOARD, stage="2-1", crop=lambda area: np.full((3, 104, 3), 230),
+                            card_cost=lambda s: 2 if case == "cost_changed" else 3,
+                            card_equipment=lambda s: int(case == "gear_conflict" and s == slot),
+                            card_stars=lambda s, **kw: 1)
+
+    def matches(frame, card, reference, mark):
+        if case == "direct":
+            return reference.slot == "R3"
+        if bench:
+            return card.point == (940, 900) and reference.slot == "B5"
+        return reference.slot == "B6" and case != "wrong_face"
+
+    monkeypatch.setattr(edge_board, "_matches", matches)
+    assert roster.identify(frame, slot) == (unit if case in ("target", "raised", "direct") else None)
+
+
 def test_precision_wrench_stays_on_toolbar_and_requires_returned_gear(game):
     screen, db = game
     screen.tool = "s2_precision_wrench.png"

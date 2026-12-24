@@ -414,6 +414,12 @@ class EdgeBackend(BoundBackend):
     def restore_garden(self, target):
         self._garden_target = target
 
+    def read_equipment_check(self, before, source, target):
+        roster = edge_board.EquipmentCheckRoster(source, target)
+        roster.restore(before)
+        reader = EdgeReader(self.reader.capture, lambda frame: read_visible(frame, roster))
+        return BoundBackend(reader, self.bindings).read()
+
     def restore_rail(self, facts):
         self._rail_roster = edge_board.Roster()
         self._rail_roster.restore(facts)

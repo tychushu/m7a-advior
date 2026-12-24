@@ -5,7 +5,8 @@ from time import monotonic, sleep
 
 from . import AdvisorError, InvalidPlan, StalePlan, UnstableFrame
 from .planner import History, mergeable, price, validate
-from .ports import Backend, Check, GardenRestoration, Journal, MultiView, RailRestoration, Restoration, Selection
+from .ports import (Backend, Check, EquipmentCheck, GardenRestoration, Journal, MultiView,
+                    RailRestoration, Restoration, Selection)
 from .protocol import Advice, Op
 from .snapshot import Snapshot
 from .telemetry import silent
@@ -145,6 +146,27 @@ def _back_swap_second(journal, swap):
     return None
 
 
+def _equipment_move(journal, pending):
+    """只有紧邻的已核实上场才能证明后台肖像摘要来自哪个备席。"""
+    if pending.before.get("page") != "BOARD" or "eq" not in pending.action:
+        return None
+    history = journal.history(pending.match, pending.stage)
+    if len(history) < 2 or history[-1] != pending:
+        return None
+    move = history[-2]
+    if (move.status != "verified" or move.turn != pending.turn or move.after != pending.before
+            or "mv" not in move.action):
+        return None
+    source, target = move.action["mv"]
+    if not (source.startswith("B") and target.startswith("R") and pending.action["eq"][-1] == target
+            and target in move.before["empty"] and source in pending.before["empty"]):
+        return None
+    old = next((p for p in move.before["pieces"] if p["slot"] == source), None)
+    if old and old.get("portrait") and dict(old, slot=target, sale=None) in pending.before["pieces"]:
+        return source, target
+    return None
+
+
 def recover(game: Backend, journal: Journal, match: str, check: Check, wait=Wait(), *,
             confirmed_no_effect: int | None = None, emit=silent) -> str:
     """换人中断后仅在整盘站位已复原或已完成时解除意图，半完成须人工核对。"""
@@ -171,10 +193,17 @@ def recover(game: Backend, journal: Journal, match: str, check: Check, wait=Wait
                 or pending.status not in ("unknown", "attempted")):
             raise AdvisorError("人工确认的交易编号或对局不匹配")
         # 人工核对也不能跳过原盘面比对。只能处理明确指定的一笔，绝不自动补点。
+        move = _equipment_move(journal, pending) if not swap and isinstance(game, EquipmentCheck) else None
         for _ in range(2):
             check()
-            if game.read().facts() != pending.before:
-                raise AdvisorError("当前盘面与交易前不同，不能确认未生效")
+            current = game.read_equipment_check(pending.before, *move) if move else game.read()
+            facts = current.facts()
+            if facts != pending.before:
+                # 仅报告已知字段名，不输出肖像、装备或账本内容。
+                missing = object()
+                changed = sorted(k for k in Snapshot.__dataclass_fields__
+                                 if facts.get(k, missing) != pending.before.get(k, missing))
+                raise AdvisorError("当前盘面与交易前不同，不能确认未生效（差异字段：" + "、".join(changed) + "）")
             sleep(wait.interval)
         check()
         journal.transition(pending.id, "no_effect", after=pending.before, reason="operator_confirmed")

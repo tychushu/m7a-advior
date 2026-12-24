@@ -61,6 +61,13 @@ class RailRestoration(Protocol):
 
 
 @runtime_checkable
+class EquipmentCheck(Protocol):
+    def read_equipment_check(self, before: dict, source: str, target: str) -> Snapshot:
+        """人工穿戴对账时，按上一笔已确认的备席上场校正肖像。"""
+        ...
+
+
+@runtime_checkable
 class GardenRestoration(Protocol):
     def restore_garden(self, target: str) -> None:
         """仅在奇兽花园已经收起时观察被遮挡的上场位置，不产生输入。"""
