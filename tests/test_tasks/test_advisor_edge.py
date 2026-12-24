@@ -267,7 +267,40 @@ def _add_rail_bench_copies(screen, monkeypatch, case):
     assert (distance(other, precise) <= 24) == (case == "rail_ambiguous")
 
 
+def _raise_rail_card(screen, monkeypatch, case):
+    # 与实机一样，另一张备席卡上抬，换人源和目标都不受影响。
+    x, y = ui.BENCH_POINTS[2]
+    monkeypatch.setitem(CELLS, "B3", (x, y))
+    screen.units["B3"] = "丁"
+    screen.worn["丁"] = []
+    screen.marks["丁"] = np.random.default_rng(302).integers(0, 255, (61, 60, 3), dtype=np.uint8)
+    mark, crop, gear = screen.slot_mark, screen.crop, screen.card_equipment
+    pixels = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    pixels[y-75:y-72, x-54:x+54] = 245
+    if case != "lift_half":
+        pixels[y+48:y+51, x-54:x+54] = 245
+    face = screen.marks["甲" if case == "lift_wrong" else "丁"]
+    pixels[y-43:y+18, x-30:x+30] = face
+
+    def read_mark(point):
+        cx, cy = point
+        if cx == x and screen.page == ui.Page.RAIL_SHOP:
+            return pixels[cy-31:cy+30, cx-30:cx+30]
+        return mark(point)
+
+    def read_gear(slot):
+        if slot.point == (x, y - 12):
+            return 0
+        if slot.point == (x, y) and screen.page == ui.Page.RAIL_SHOP and case == "lift_gear":
+            return 1
+        return gear(slot)
+
+    screen.slot_mark, screen.card_equipment = read_mark, read_gear
+    screen.crop = lambda a: pixels[a[1]:a[3], a[0]:a[2]] if screen.page == ui.Page.RAIL_SHOP else crop(a)
+
+
 @pytest.mark.parametrize("case", ["live", "recover", "board_duplicate", "wrong_stage", "gold", "level",
+                                  "lift_ok", "lift_half", "lift_wrong", "lift_gear",
                                   "experience", "catalog", "rail_copy", "rail_ambiguous", "rail_other", "rail_role",
                                   "occupied_source", "wrong_target", "wrong_spare", "gear", "cost", "missing"])
 def test_back_swap_under_rail_shop_requires_visible_rows_and_stops_old_plan(game, monkeypatch, case):
@@ -279,6 +312,8 @@ def test_back_swap_under_rail_shop_requires_visible_rows_and_stops_old_plan(game
         screen.units["B3"] = "丙"
     if case.startswith("rail_"):
         _add_rail_bench_copies(screen, monkeypatch, case)
+    if case.startswith("lift_"):
+        _raise_rail_card(screen, monkeypatch, case)
     screen.worn["丙"] = []
     screen.marks["丙"] = np.random.default_rng(94).integers(0, 255, (61, 60, 3), dtype=np.uint8)
     screen.back_row = lambda: (605,)
@@ -331,13 +366,23 @@ def test_back_swap_under_rail_shop_requires_visible_rows_and_stops_old_plan(game
         elif case == "gear":
             screen.worn["乙"].append(PRODUCT)
         elif case == "cost":
-            screen.card_cost = lambda slot: 2
+            screen.card_cost = lambda slot: 2 if slot.zone == "back" else 1
         elif case == "missing":
             del screen.units["B2"]
         events = list(screen.events)
-        outcome = run(screen, db).recover()
+        recovery = run(screen, db)
+        polls = []
+        recovery.session.emit = lambda event, **data: polls.append(data) if event == "recover_poll" else None
+        outcome = recovery.recover()
         assert screen.events == events
-        if case not in ("recover", "board_duplicate", "rail_copy"):
+        expected_issue = {"lift_half": ("rail_identity", "B3"), "lift_wrong": ("rail_card_changed", "B3"),
+                          "lift_gear": ("rail_gear", "B3"), "missing": ("rail_occupancy", "B2"),
+                          "cost": ("rail_cost", "R1"), "gold": ("rail_resources", "R1")}
+        if case in expected_issue:
+            assert polls and all((row["trigger"], row["slot"]) == expected_issue[case] for row in polls)
+            state = recovery.game.read()
+            assert "rail_issue" not in state.facts() and "rail_issue" not in state.public_facts()
+        if case not in ("recover", "board_duplicate", "rail_copy", "lift_ok"):
             assert outcome == "unknown" and db.pending() and db.interrupted_swap()
             return
         assert outcome == "verified"

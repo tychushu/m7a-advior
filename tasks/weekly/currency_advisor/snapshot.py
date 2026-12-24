@@ -1,6 +1,6 @@
 """只读当前帧。不打开详情、不切换商店、不传递截图或整屏 OCR。"""
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 import json
 from typing import TYPE_CHECKING
 
@@ -69,6 +69,8 @@ class Snapshot:
     investment_results: tuple[str, ...] = ()
     uncollected_columns: tuple[int, ...] = ()
     bench_marks: tuple[tuple[str, str], ...] = ()  # 仅溢出回执使用
+    # 只供恢复日志定位整排核对失败的卡位，不参与盘面比较、账本或顾问协议。
+    rail_issue: tuple[str, str] | None = field(default=None, compare=False, repr=False)
 
     def public_facts(self) -> dict:
         facts = self.facts()
@@ -92,6 +94,7 @@ class Snapshot:
     def facts(self) -> dict:
         """与 SQLite JSON 读回的结构一致，空值也保留以表达字段删除。"""
         fields = asdict(self)
+        fields.pop("rail_issue")
         if not self.uncollected_columns:
             fields.pop("uncollected_columns")
         if not self.investment_results:

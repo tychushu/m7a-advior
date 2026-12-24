@@ -124,6 +124,19 @@ def _matches(frame, slot, unit, mark):
     return False
 
 
+def _rail_card(frame, slot):
+    """开拓商店下的高亮备席卡会上抬 12 像素。只校正读图位置，不改变操作坐标。"""
+    if slot.zone != "bench":
+        return slot
+    x, y = slot.point
+    # 1080p 上抬卡的上、下白框均须横贯卡面，避免把星标或肖像亮斑当作卡框。
+    for top in (y - 75, y + 48):
+        band = frame.crop((x - 52, top, x + 52, top + 3))
+        if np.count_nonzero((band.min(axis=2) >= 200).sum(axis=1) >= 70) < 2:
+            return slot
+    return replace(slot, point=(x, y - 12))
+
+
 def _sale_offer(detail, name):
     """区分报价暂时读不到和明确不可售。后者不能靠等待跳过。"""
     if (not name or name in SPECIAL or detail.employee_deployment_locked()
@@ -351,17 +364,24 @@ class Roster:
                 or not frame.has("星穹列车", area=ui.RAIL_LAUNCH, contains=True)):
             return state
         slots = [s for s in frame.slots() if s.zone in ("back", "bench")]
-        if not slots or any(s.blocked or s.point in frame.locked_bench_slots for s in slots):
+        if not slots:
             return state
         pieces, empty, occupied = [], [], []
         for slot in slots:
+            if slot.blocked or slot.point in frame.locked_bench_slots:
+                return replace(state, rail_issue=("rail_blocked", position(slot)))
             if not slot.occupied:
                 empty.append(position(slot))
                 continue
-            unit = self.identify(frame, slot)
-            if (unit is None or unit.gear is None or unit.cost is None
-                    or frame.card_cost(slot) != unit.cost):
-                return state
+            card = _rail_card(frame, slot)
+            unit = self.identify(frame, card)
+            if unit is None:
+                return replace(state, rail_issue=("rail_identity", position(slot)))
+            # 上抬时下方装备栏可能留在原处，两个读数冲突时不得按无装备放行。
+            if unit.gear is None or (card != slot and frame.card_equipment(slot) != unit.gear):
+                return replace(state, rail_issue=("rail_gear", position(slot)))
+            if unit.cost is None or frame.card_cost(card) != unit.cost:
+                return replace(state, rail_issue=("rail_cost", position(slot)))
             pieces.append(unit)
             occupied.append((slot.zone, slot.index + 1, unit.stars, unit.gear))
         return replace(state, gold=frame.gold, level=frame.level, exp=frame.experience,
@@ -459,7 +479,7 @@ def _confirm_sale(io, frame, slot, unit, stage):
 
 def receipt(op, before, after):
     if op.code == "mv" and after.page == "RAIL_SHOP":
-        return _rail_move_receipt(op, before, after)
+        return "unknown" if rail_move_issue(op, before, after) else "verified"
     if before["page"] == "BENCH_FULL" and after.page == "BOARD":
         # 溢出解除时仍按原节点、原位置和余额验收。
         after = replace(after, page="BENCH_FULL")
@@ -487,32 +507,38 @@ def receipt(op, before, after):
     return "unknown"
 
 
-def _rail_move_receipt(op, before, after):
-    """只验收备席到后台的上场。所有可见格必须与这一步唯一预期的变化完全相符。"""
+def rail_move_issue(op, before, after):
+    """只验收备席到后台的上场。返回未通过的条件和卡位，供回执和恢复日志共用。"""
     src, dst = op.arg
+    if after.rail_issue is not None:
+        return after.rail_issue
     capacity = before["capacity"]
     if (before["page"] != "BOARD" or not after.stage or after.stage != before["stage"]
             or not src.startswith("B") or not dst.startswith("R") or dst not in before["empty"]
-            or not capacity or capacity[0] >= capacity[1] or after.move_refused or after.allowed
-            or after.gold is None or after.gold != before["gold"]
+            or not capacity or capacity[0] >= capacity[1] or after.move_refused or after.allowed):
+        return "rail_context", dst
+    if not after.pieces:
+        return "rail_rows_unreadable", dst
+    if (after.gold is None or after.gold != before["gold"]
             or after.level is None or after.level != before["level"]
             or not after.exp or list(after.exp) != before["exp"]):
-        return "unknown"
+        return "rail_resources", dst
     expected = {p["slot"]: p for p in before["pieces"] if p["slot"].startswith(("B", "R"))}
     occupied = {("B" if zone == "bench" else "R") + str(i): (stars, gear)
                 for zone, i, stars, gear in before["occupied"] or () if zone in ("back", "bench")}
     if (src not in expected or dst in expected or "R" not in expected[src]["roles"]
             or occupied != {k: (p["stars"], p["gear"]) for k, p in expected.items()}):
-        return "unknown"
+        return "rail_before", src
     expected[dst] = expected.pop(src)
     empty = {k for k in before["empty"] if k.startswith(("B", "R"))}
-    if (set(after.empty) != (empty - {dst}) | {src} or len(after.pieces) != len(expected)
-            or {p.slot for p in after.pieces} != expected.keys()):
-        return "unknown"
+    changed = set(after.empty) ^ ((empty - {dst}) | {src})
+    changed.update({p.slot for p in after.pieces} ^ expected.keys())
+    if changed or len(after.pieces) != len(expected):
+        return "rail_occupancy", min(changed, default=dst)
     for unit in after.pieces:
         old = expected[unit.slot]
         if (not unit.portrait or unit.gear is None or unit.cost is None
                 or (unit.name, unit.stars, unit.gear, unit.cost, unit.portrait) !=
                 (old["name"], old["stars"], old["gear"], old["cost"], old["portrait"])):
-            return "unknown"
-    return "verified"
+            return "rail_card_changed", unit.slot
+    return None

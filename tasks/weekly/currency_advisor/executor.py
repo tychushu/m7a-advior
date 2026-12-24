@@ -67,6 +67,10 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
             identified = any(p.slot == slot for p in state.pieces)
             fields.update(slot=slot, trigger="target_empty" if slot in state.empty else
                           "target_identified" if identified else "target_unconfirmed")
+            if state.page == "RAIL_SHOP" and status == "unknown":
+                from .edge_board import rail_move_issue
+                if issue := rail_move_issue(op, before, state):
+                    fields.update(trigger=issue[0], slot=issue[1], page=state.page)
         emit("recover_poll", tx=tx, op=op.code, polls=index + 1, status=status,
              elapsed_ms=round((monotonic() - start) * 1000), **fields)
 
