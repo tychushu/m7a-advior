@@ -54,6 +54,26 @@ def test_equipment_frames_ignore_adjacent_card_and_badge(count):
     assert frame.card_equipment(Slot("front", 0, (x, y), True)) == count
 
 
+@pytest.mark.parametrize("side,variant,expected", [
+    (1, "pair", 2), (-1, "pair", 2), (1, "open", 1), (1, "neighbor", 1),
+    (1, "gold_patch", 1), (1, "centered", 1),
+])
+def test_mixed_equipment_requires_two_aligned_frames(side, variant, expected):
+    image = Image.new("RGB", (1920, 1080), (35, 30, 74))
+    draw = ImageDraw.Draw(image)
+    # R5c F1：银框中心约 719，金框中心约 761，单独金边宽 36。
+    silver = 740 - side * 21 - (42 if variant == "neighbor" else 0)
+    gold = 736 if variant == "centered" else 740 + side * 21
+    dark = (26, 24, 42)
+    draw.rectangle((silver - 19, 465, silver + 19, 500), fill=dark, outline=(155, 151, 180), width=2)
+    draw.line((silver - 10, 493, silver + 7, 473), fill=(210, 210, 240), width=6)
+    if variant == "open":
+        draw.rectangle((silver - 8, 465, silver + 8, 468), fill=dark)
+    bottom = 485 if variant == "gold_patch" else 500
+    draw.rectangle((gold - 18, 465, gold + 17, bottom), outline=(232, 186, 70), width=2)
+    assert Frame(image, ()).card_equipment(Slot("front", 0, (745, 405), True)) == expected
+
+
 def test_refresh_traits_and_catalog_use_explicit_evidence(monkeypatch):
     image = Image.new("RGB", (1920, 1080), (35, 30, 74))
     frame = Frame(image, (Label("免费刷新还剩10次", (1618, 490)), Label("羁绊：连击", (100, 100)),

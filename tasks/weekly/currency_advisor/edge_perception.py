@@ -89,6 +89,18 @@ def _colored_equipment_centers(strip):
             yield bx + w / 2
 
 
+def _mixed_equipment_pair(strip, center, gold_center):
+    """单件金边偏在一侧时，核实另一侧的基础装备和金边自身的完整方框。"""
+    offset = 20.75 if gold_center > center else -20.75
+    silver = [(lo + hi) / 2 for lo, hi in _silver_equipment_boxes(strip)
+              if abs((lo + hi) / 2 - center) <= 63]
+    if len(silver) != 1 or abs(silver[0] - (center - offset)) > 6:
+        return False
+    colored = [cx for cx in _colored_equipment_centers(strip) if abs(cx - center) <= 63]
+    return bool(colored) and all(abs(cx - (center + offset)) <= 6 and abs(cx - gold_center) <= 4
+                                 and abs(abs(cx - silver[0]) - 41.5) <= 5 for cx in colored)
+
+
 def equipment_count(frame, slot):
     """按金框宽度或卡片正下方的成组装备框读取件数。"""
     x, y = slot.point
@@ -108,6 +120,12 @@ def equipment_count(frame, slot):
         width = matches[0][1] - matches[0][0] + 1
         candidates = [n for n in range(1, 4) if abs(width - n * 41.5) <= 12]
         if len(candidates) == 1:
+            # 银框和金框并排时，金色宽度只覆盖其中一件。
+            gold_center = sum(matches[0]) / 2
+            if candidates == [1] and len(matches) == 1 and abs(abs(gold_center - center) - 20.75) <= 6:
+                strip = frame.crop((left, y + 53, x + 110, y + 105))
+                if _mixed_equipment_pair(strip, center, gold_center):
+                    return 2
             return candidates[0]
         if width >= 41.5 - 12 or len(matches) != 1:
             return None
