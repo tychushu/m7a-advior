@@ -218,7 +218,9 @@
     const blocks = [...body.querySelectorAll("code,pre,code-block,.code-container,.code-block-decoration + div")]
       .map(x => x.textContent)
       .reverse();
-    const raws = blocks.concat([messageText(body), body.innerText]);
+    // Gemini can append this footer directly to the JSON even after buttons are removed.
+    const text = messageText(body).replace(/Gemini is AI and can make mistakes\.$/, "");
+    const raws = blocks.concat([text, body.innerText]);
     const api = window.__gfParseAdvice;
     if (!api || typeof api.parseAdviceV4 !== "function") return null;
     const wantTurn = protoMeta && Number.isInteger(protoMeta.turn) ? protoMeta.turn : undefined;

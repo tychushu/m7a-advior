@@ -291,6 +291,23 @@ function makeMessageNode(text) {
   };
 }
 
+test("content.js accepts the R5a Gemini footer only at the end of a valid reply", () => {
+  const parseAdvice = loadContentParseAdvice();
+  const reply = { t: 34, ms: 0, rg: 30, ops: [{ fight: true }] };
+  const json = JSON.stringify(reply);
+  const footer = "Gemini is AI and can make mistakes.";
+  const meta = { turn: 34, allowed: ["xp", "s", "mv", "swap", "fight", "use", "b", "rf"] };
+  const parse = (text, overrides) => parseAdvice(makeMessageNode(text), "prep_plan", { ...meta, ...overrides });
+  assert.deepStrictEqual(parse(json + footer), reply);
+  assert.deepStrictEqual(parse(json + "\n\n" + footer), reply);
+  assert.strictEqual(parse(json + footer, { turn: 35 }), null);
+  assert.strictEqual(parse(json + footer, { allowed: ["xp"] }), null);
+  for (const text of [json + "extra", footer + json, json + footer + "extra",
+                      json + json + footer, json.slice(0, -1) + footer]) {
+    assert.strictEqual(parse(text), null);
+  }
+});
+
 test("content.js parseAdvice validates M7A V4 payloads with allowed, image requests, and forwards state", () => {
   const parseAdvice = loadContentParseAdvice();
   const reply = {
