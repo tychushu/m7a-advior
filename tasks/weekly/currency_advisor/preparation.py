@@ -111,7 +111,17 @@ def _switch(io, current, read, *, shop):
         return visible.shop == current.shop and visible.refresh_cost == current.refresh_cost
 
     switch_panel(io.frame, lambda _, point: io.inspect(point), current, shop=shop, validate=matches, emit=io.emit)
-    fresh = read()
+    # 面板已连续两帧到位，但随后的多帧 OCR 仍可能遇到动画。只补读，不再点击或重新询问顾问。
+    try:
+        fresh = read()
+    except UnstableFrame:
+        io.check()
+        io.emit("navigation", op="shop_open" if shop else "shop_close",
+                status="reread", stage=current.stage, page=page.name)
+        sleep(0.2)
+        io.check()
+        fresh = read()
+    io.check()
     if fresh.page != page.name or not _same_node(current, fresh):
         raise ViewChanged("商店和棋盘不属于同一备战状态")
     return fresh

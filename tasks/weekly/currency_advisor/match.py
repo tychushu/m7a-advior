@@ -15,6 +15,8 @@ from .snapshot import Snapshot
 
 
 SETTLED_PAGES = {"HOME", "WEEKLY", "MODES", "REWARD_RECEIPT", "REWARD_LIMIT"}
+# 商店计划会跨页扫描两次，并逐笔核对购买。单次顾问请求仍有独立的 45 秒上限。
+SHOP_PLAN_SECONDS = 240
 
 
 @dataclass(frozen=True)
@@ -225,8 +227,10 @@ class MatchFlow:
             if counts[key] > self.node_plans:
                 raise AdvisorError("当前节点已达决策次数上限，已停止继续操作")
             try:
-                result = runtime.step(timeout=self._time(120), expected_view=(page, view.stage))
+                budget = SHOP_PLAN_SECONDS if page == "SHOP" else 120
+                result = runtime.step(timeout=self._time(budget), expected_view=(page, view.stage))
             except ViewChanged:
+                runtime.session.emit("replan", page=page, stage=view.stage, trigger="view_changed")
                 changes += 1
                 if changes > 2:
                     raise
@@ -235,6 +239,7 @@ class MatchFlow:
             except UnstableFrame:
                 if self.db.pending() or self.db.interrupted_swap():
                     raise
+                runtime.session.emit("replan", page=page, stage=view.stage, trigger="unstable_frame")
                 runtime.refresh()
                 continue
             changes = 0

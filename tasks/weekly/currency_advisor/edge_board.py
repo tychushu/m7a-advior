@@ -203,6 +203,31 @@ class Roster:
         io.emit("scan", page=initial_page.name, stage=self.stage, scanned=scanned, reused=reused,
                 elapsed_ms=round((monotonic() - started) * 1000))
 
+    def _deployed_copy(self, frame, slot, matches, stars, gear):
+        """同名卡的肖像不足以区分来源。只接受一个新场位、一个空出的备席及其余副本原位不变。"""
+        target = position(slot)
+        if (frame.page != ui.Page.BOARD or slot.zone == "bench" or target in self.entries
+                or gear != 0 or any(not u.slot.startswith("B") or u.stars != stars
+                                    or u.gear != 0 or u.equipment for u in matches)):
+            return None
+        slots = available(frame)
+        occupied = {k for k, s in slots.items() if s.occupied}
+        vacated = self.entries.keys() - occupied
+        if occupied - self.entries.keys() != {target} or len(vacated) != 1:
+            return None
+        source = vacated.pop()
+        if source not in slots or not any(u.slot == source for u in matches):
+            return None
+        for unit in matches:
+            if unit.slot == source:
+                continue
+            original = slots[unit.slot]
+            if (frame.card_stars(original, separate_glow=True) != stars
+                    or frame.card_equipment(original) != 0
+                    or not _matches(frame, original, *self.entries[unit.slot])):
+                return None
+        return self.entries[source][0]
+
     def identify(self, frame, slot):
         if not slot.occupied or self.stage != frame.stage:
             return None
@@ -217,14 +242,13 @@ class Roster:
                        if unit.slot != key and _matches(frame, slot, unit, mark)]
         if not matches or len({u.name for u in matches}) != 1:
             return None
-        same = next((u for u in matches if u.slot == key), None)
-        if not same and len(matches) > 1:
-            return None
-        unit = same or matches[0]
         gear = frame.card_equipment(slot)
+        unit = matches[0] if len(matches) == 1 else self._deployed_copy(frame, slot, matches, stars, gear)
+        if unit is None:
+            return None
         unchanged = gear == unit.gear and stars == unit.stars
         return replace(unit, slot=key, stars=stars, gear=gear,
-                       sale=unit.sale if same and unchanged else None,
+                       sale=unit.sale if unit.slot == key and unchanged else None,
                        equipment=unit.equipment if unchanged else ())
 
     def halo_target(self, frame):

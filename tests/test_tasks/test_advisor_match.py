@@ -327,6 +327,50 @@ def test_combined_shop_without_actions_preserves_board(db):
     game.close_shop.assert_not_called()
 
 
+@pytest.mark.parametrize(("limit", "seconds", "timeout"), [(105, 23, True), (600, 23, False), (600, 55, True)])
+def test_shop_plan_budget_and_match_deadline(db, monkeypatch, limit, seconds, timeout):
+    from tasks.weekly.currency_advisor.backend import economic_receipt
+
+    clock = [0]
+    monkeypatch.setattr("tasks.weekly.currency_advisor.match.monotonic", lambda: clock[0])
+    monkeypatch.setattr("tasks.weekly.currency_advisor.session.monotonic", lambda: clock[0])
+    game = Game()
+    game.view = View("SHOP", "1-2")
+    flow = game.flow(db, "resume")
+    flow.lease = Lease.acquire(game.control, limit)
+    read, dispatch, decide, verify = game.read, game.dispatch, game.decide, game.verify
+    bought = []
+    cards = tuple(Card(i, str(i), 1, 1) for i in range(1, 5))
+
+    def shop_read():
+        if game.view.page != "SHOP":
+            return read()
+        if not clock[0]:
+            clock[0] += 35  # 先读商店、切回棋盘并扫描角色
+        return replace(read(), gold=10 - len(bought), shop_version="shop", shop=cards[len(bought):], sold_out=tuple(bought),
+                       empty=tuple(f"B{i}" for i in range(len(bought) + 1, 6)))
+
+    def buy(op, before, check):
+        if op.code != "b":
+            return dispatch(op, before, check)
+        check()
+        bought.append(op.arg)
+        clock[0] += seconds
+
+    game.read, game.dispatch = shop_read, buy
+    game.verify = lambda op, before, after: (economic_receipt if op.code == "b" else verify)(op, before, after)
+    game.decide = lambda q: (dict(t=q.turn, ms=4, rg=0, ops=[{"b": c.column} for c in cards])
+                             if q.scene == "shop_decision" else decide(q))
+    if timeout:
+        with pytest.raises(AdvisorError, match="超时"):
+            flow.run()
+        assert db.pending() and not game.actions
+    else:
+        assert flow.run()
+        assert bought == [1, 2, 3, 4] and not db.pending()
+        assert game.actions == [{"fight": True}]
+
+
 def test_rank_metadata_is_saved_before_start(db):
     game = Game()
     enter = game.enter

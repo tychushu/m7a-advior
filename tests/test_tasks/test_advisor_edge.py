@@ -393,6 +393,42 @@ def test_bench_to_back_portrait_with_board_perspective(restored, x):
     assert roster.identify(screen, slot) is None
 
 
+@pytest.mark.parametrize("restored", [False, True])
+def test_identical_bench_copies_need_one_vacancy_and_all_other_copies_confirmed(restored):
+    from dataclasses import asdict, replace
+    from tasks.weekly.currency_advisor.edge_board import Roster, signature
+    from tasks.weekly.currency_advisor.snapshot import Piece
+
+    screen = Screen()
+    target = ui.Slot("back", 2, (889, 667), True)
+    source = ui.Slot("bench", 2, (690, 912), False)
+    other = ui.Slot("bench", 3, (815, 912), True)
+    slots = [target, source, other]
+    screen.slots = lambda: tuple(slots)
+    mark = screen.marks["乙"]
+    marks = {target.point: mark, other.point: mark}
+    screen.slot_mark = marks.__getitem__
+    screen.card_equipment = lambda _: 0
+    roster = Roster()
+    units = [Piece(key, "乙", 1, 0, "R", 1, portrait=signature(mark)) for key in ("B3", "B4")]
+    roster.restore({"stage": screen.stage, "pieces": [asdict(u) for u in units]})
+    if not restored:
+        roster.entries = {u.slot: (u, mark) for u in units}
+    assert roster.identify(screen, target) == replace(units[0], slot="R3", sale=None)
+    assert roster.identify(screen, other) == units[1]
+    slots[2] = replace(other, occupied=False)
+    assert roster.identify(screen, target) is None
+    slots[2] = other
+    slots.append(replace(target, index=3, point=(1031, 667)))
+    assert roster.identify(screen, target) is None
+    slots.pop()
+    marks[other.point] = screen.marks["甲"]
+    assert roster.identify(screen, target) is None
+    marks[other.point] = mark
+    screen.card_stars = lambda slot, **kw: 2 if slot == other else 1
+    assert roster.identify(screen, target) is None
+
+
 def test_unconfirmed_tool_receipt_stops_following_fight(game):
     screen, db = game
     screen.tool = "s2_wrench.png"
@@ -770,9 +806,11 @@ def test_crash_between_swap_steps_can_only_restore_verified_intermediate_board(g
 
 
 @pytest.mark.parametrize("changed", [False, True])
-def test_combined_prep_one_plan_across_panels(game, changed):
-    from tasks.weekly.currency_advisor import ViewChanged
+@pytest.mark.parametrize("unstable", [0, 1, 2])
+def test_combined_prep_one_plan_across_panels(game, changed, unstable, monkeypatch):
+    from tasks.weekly.currency_advisor import UnstableFrame, ViewChanged
 
+    monkeypatch.setattr("tasks.weekly.currency_advisor.preparation.sleep", lambda _: None)
     screen, db = game
     screen.page, screen.shop_open = ui.Page.SHOP, True
     screen.items = PARTS.copy()
@@ -818,18 +856,31 @@ def test_combined_prep_one_plan_across_panels(game, changed):
                 "ops": [{"b": 2}, {"s": 1}, {"eq": [PARTS[0], "F1"]}, {"fight": True}]}
 
     backend = EdgeBackend(screen, lambda: screen, combined=True)
+    read = backend.views.read
+    failures = []
+
+    def read_panel():
+        if queries and screen.shop_open and len(failures) < unstable:
+            failures.append(screen.page)
+            raise UnstableFrame("切页动画")
+        return read()
+
+    backend.views.read = read_panel
     runtime = Runtime(backend, LocalAdvisor(choose), PauseController(), db, "match", wait=Wait(0, 0, 3))
-    if changed:
-        with pytest.raises(ViewChanged):
+    if changed or unstable == 2:
+        with pytest.raises(UnstableFrame if unstable == 2 else ViewChanged):
             runtime.step(expected_view=("SHOP", screen.stage))
         assert offer_point not in screen.events and ADVANCE not in screen.events
+        assert screen.events.count(toggle) == 2
         assert not db.pending()
     else:
         result = runtime.step(expected_view=("SHOP", screen.stage))
         assert result.status == "verified" and result.spent == 2
+        assert screen.events.count(toggle) == 3 and screen.events.count(offer_point) == 1
         assert screen.worn["甲"] == [PARTS[0]] and screen.page == ui.Page.BATTLE
         assert [r.before["page"] for r in db.history("match", screen.stage)] == ["BOARD", "SHOP", "BOARD", "BOARD"]
     assert queries == ["prep_plan"]
+    assert len(failures) == unstable
 
 
 def test_precision_wrench_stays_on_toolbar_and_requires_returned_gear(game):
