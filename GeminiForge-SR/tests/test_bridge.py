@@ -159,7 +159,36 @@ class Protocol(unittest.TestCase):
         adv.stop()
         self.assertFalse(g.ADVISOR_SOCKET.exists())
 
-    def test_v4_advise_forwards_rotate_session_and_turn(self):
+    def test_cancel_forwards_only_matching_request_with_original_epoch(self):
+        sent = []
+        adv = g.Adviser(sent.append, lambda *a: None)
+        adv.armed = True
+        adv.pending["r"] = {"reply": None, "session_epoch": 9}
+        self.assertFalse(adv.cancel("r", 8))
+        self.assertFalse(adv.cancel("other", 9))
+        self.assertEqual(sent, [])
+        self.assertTrue(adv.cancel("r"))
+        self.assertFalse(adv.cancel("r", 9))
+        self.assertEqual(sent, [{"kind": "cancel", "req_id": "r", "session_epoch": 9}])
+
+    def test_same_connection_cancel_must_match_request_and_epoch(self):
+        sent = []
+        adv = g.Adviser(sent.append, lambda *a: None)
+        adv.armed = True
+        frames = [
+            {"kind": "cancel", "req_id": "other", "session_epoch": 1},
+            {"kind": "cancel", "req_id": "current", "session_epoch": True},
+            {"kind": "cancel", "req_id": "current", "session_epoch": 1},
+        ]
+        with patch.object(g.select, "select", return_value=([1], [], [])), \
+                patch.object(adv, "_read_frame", side_effect=frames) as read:
+            result = adv.advise({"req_id": "current", "scene": "prep_plan", "prompt": "test",
+                                 "session_epoch": 1, "timeout_sec": 1}, conn=Mock())
+        self.assertEqual(read.call_count, 3)
+        self.assertEqual(result["error"], "advisor_cancelled")
+        self.assertEqual(sent[-1], frames[-1])
+
+    def test_v4_advise_ignores_legacy_rotation_and_preserves_turn(self):
         sent = []
         adv = g.Adviser(sent.append, lambda *a: None)
         adv.start()
@@ -186,7 +215,7 @@ class Protocol(unittest.TestCase):
             g.time.sleep(0.01)
         self.assertEqual(len(sent), 1)
         self.assertEqual(sent[0]["protocol"], "v4")
-        self.assertTrue(sent[0]["rotate_session"])
+        self.assertNotIn("rotate_session", sent[0])
         self.assertEqual(sent[0]["turn"], 3)
         adv.resolve({"req_id": "v4req001", "decision": {"v": 4, "t": 3, "ops": ["go"], "r": "开战"}})
         t.join(5)

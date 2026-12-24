@@ -78,6 +78,8 @@ say "  扩展：${EXT}（v${VER}）"
 
 say ""
 say "== 3. 准备遥测 =="
+say "  M7A V4 在另一个终端使用 M7A_ADVISOR_STATS=1，事件写入 M7A 日志。"
+say "  以下文件报告仅适用于旧版 M4。"
 run mkdir -p "${RUNTIME}/logs"
 if [ "$DRY" = 1 ]; then
   say "  [dry-run] 报告将写入 $STATS"
@@ -95,21 +97,20 @@ if [ "$GEMINI" = 1 ]; then
   if [ "$DRY" = 1 ]; then
     say "  [dry-run] exec \"$BROWSER\" --user-data-dir=\"$RUNTIME/profile\" \\"
     say "            --disable-extensions-except=\"$EXT\" --load-extension=\"$EXT\" \\"
-    say "            --proxy-server=\"$PROXY\" https://gemini.google.com/app"
+    say "            --proxy-server=\"$PROXY\""
   else
-    say "  启动后请在 Gemini 新对话里：点扩展图标 → 选「M7A 决策顾问」→ 连接。"
+    say "  请手动打开已关联 Notebook 的原对话，点扩展图标 → 选「M7A 决策顾问」→ 连接。"
     say "  关闭该窗口即结束顾问会话。"
     exec "$BROWSER" --user-data-dir="$RUNTIME/profile" --no-first-run --no-default-browser-check \
       --disable-extensions-except="$EXT" --load-extension="$EXT" \
-      --proxy-server="$PROXY" \
-      https://gemini.google.com/app
+      --proxy-server="$PROXY"
   fi
 else
   say "== 4. 跳过浏览器（--no-gemini）=="
 fi
 
 say ""
-say "== 5. 启动 M7A 前导出（另开终端）=="
+say "== 5. 旧版 M4 启动参数（V4 请参考 M7A 接入说明）=="
 say ""
 if [ "$GEMINI" = 1 ]; then
   say "  export M7A_GEMINI_ADVISOR=1"
@@ -119,5 +120,5 @@ fi
 say "然后双击「启动游戏门户.command」进游戏，照常跑「货币战争」。"
 say "跑完一局：$HERE/report_advisor.sh"
 say ""
-say "提示：顾问不可用不会中断对局——每次决策都会自动回退到 M7A 本地规则。"
+say "V4 提示：请核对原 Notebook 对话。若有未决交易，先在原局执行 recover 对账。"
 say "      报告里的 declined 是模型主动说「不用改」，不算失败。"

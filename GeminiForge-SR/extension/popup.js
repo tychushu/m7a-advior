@@ -34,6 +34,7 @@ async function update(action="status") {
   el("status").textContent=!s.active?s.note:!here?"另一标签页正在使用":s.pending?"等待批准":
     s.busy?"本机执行中":("已连接 · "+(MODES[s.mode]||s.mode)+" · "+s.seq+" 轮");
   el("detail").textContent=here?(s.pending?JSON.stringify(s.pending,null,2):
+    s.mode==="advisor"?"如有初始化草稿，请手动发送。就绪后由 M7A 发起决策请求。":
     "添加任务并手动发送。工具栏出现 ? 时在此核对操作。"):formatStop(s.lastStop);
 }
 (async()=>{

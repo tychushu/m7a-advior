@@ -303,24 +303,22 @@ class Adviser:
 
     def cancel(self, req_id, session_epoch=None) -> bool:
         """Cancel one pending request and forward the cancel to the page."""
-        epoch = session_epoch if (isinstance(session_epoch, int) and
-                                   not isinstance(session_epoch, bool)) else 0
         with self.state:
             entry = self.pending.get(req_id) if isinstance(req_id, str) else None
-            matched = False
-            if entry is not None:
-                if session_epoch is None or session_epoch == entry.get("session_epoch", 0):
-                    matched = True
-                    self.pending.pop(req_id, None)
-                    if entry["reply"] is None:
-                        entry["reply"] = {"ok": False, "fallback": True,
-                                          "error": "advisor_cancelled"}
-                    self.state.notify_all()
+            if entry is None:
+                return False
+            epoch = entry.get("session_epoch", 0)
+            if session_epoch is not None and (type(session_epoch) is not int or session_epoch != epoch):
+                return False
+            self.pending.pop(req_id)
+            if entry["reply"] is None:
+                entry["reply"] = {"ok": False, "fallback": True, "error": "advisor_cancelled"}
+            self.state.notify_all()
             armed = self.armed
         if armed:
             with suppress(Exception):
                 self.send({"kind": "cancel", "req_id": req_id, "session_epoch": epoch})
-        return matched
+        return True
 
     def advise(self, req: dict, conn: socket.socket | None = None) -> dict:
         """Forward one request to the page and wait for its answer."""
@@ -371,8 +369,6 @@ class Adviser:
             value = req.get(key)
             if isinstance(value, str):
                 push[key] = value[:128]
-        if req.get("rotate_session") is True:
-            push["rotate_session"] = True
         raw_turn = req.get("turn")
         if isinstance(raw_turn, int) and not isinstance(raw_turn, bool) and raw_turn >= 0:
             push["turn"] = raw_turn
@@ -402,9 +398,8 @@ class Adviser:
                         inbound = self._read_frame(conn)
                         if isinstance(inbound, dict) and inbound.get("kind") == "cancel":
                             cancel_epoch = inbound.get("session_epoch", epoch)
-                            if (not isinstance(cancel_epoch, int) or
-                                    isinstance(cancel_epoch, bool) or
-                                    cancel_epoch == epoch):
+                            if (inbound.get("req_id") == req_id and
+                                    type(cancel_epoch) is int and cancel_epoch == epoch):
                                 self.pending.pop(req_id, None)
                                 entry["reply"] = {"ok": False, "fallback": True,
                                                   "error": "advisor_cancelled"}

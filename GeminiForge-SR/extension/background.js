@@ -1,5 +1,5 @@
 // Session lives only while the explicitly armed Gemini document stays connected.
-const BUILD = "1.3.1";
+const BUILD = "1.3.2";
 const HOST = "local.geminiforge.starrail";
 const STOP_KEY = "gfsr_last_stop";
 const read = new Set(["sr_observe","sr_battle","sr_wait","sr_lookup","sr_guide"]);
@@ -53,15 +53,16 @@ function onPage(s,m) {
   // The page answered one pushed advise request. A reply for an unknown or
   // already-expired request is dropped silently: M7A has moved on already.
   if (m.kind==="advise_result") {
-    if (s.mode!=="advisor" || typeof m.req_id!=="string") return;
-    if (s.handedTo===m.req_id) s.handedTo=null;
+    if (s.mode!=="advisor" || !s.handedTo || s.handedTo!==m.req_id ||
+        (m.session_epoch??0)!==s.epoch) return;
+    s.handedTo=null;
     if (typeof m.rounds==="number") s.rounds=m.rounds;
     // Back to the long advisor idle window. Leaving the 90s per-request timer
     // armed killed the session whenever M7A sat in a battle for over a minute.
     badge("ADV");
     expire(s, 3600);
     s.native.postMessage({seq:++s.seq,tool:"advise_result",
-      args:{req_id:m.req_id,decision:m.decision,error:m.error}});
+      args:{req_id:m.req_id,session_epoch:s.epoch,decision:m.decision,error:m.error}});
     return;
   }
   if (m.kind==="stop") return stop(s,m.reason || "会话结束或已暂停，请检查页面");
@@ -98,7 +99,14 @@ function advise(s, m) {
   if (typeof m.req_id!=="string" || m.req_id.length>64 || s.handedTo===m.req_id) return;
   if (typeof m.prompt!=="string" || !m.prompt || m.prompt.length>4000) return;
   if (m.image!==null && typeof m.image!=="string") return;
+  const epoch=Number.isInteger(m.session_epoch) ? m.session_epoch : 0;
+  if (s.handedTo) {
+    s.native.postMessage({seq:++s.seq,tool:"advise_result",
+      args:{req_id:m.req_id,session_epoch:epoch,error:"advisor_busy"}});
+    return;
+  }
   s.handedTo = m.req_id;
+  s.epoch = epoch;
   s.lastTool = "advise";
   // The bridge enforces the real deadline; this only clears the badge if the
   // page never answers at all.
@@ -113,9 +121,8 @@ function advise(s, m) {
   if (m.tag) fwd.tag = m.tag;
   if (m.state && typeof m.state === "object" && !Array.isArray(m.state)) fwd.state = m.state;
   if (Number.isInteger(m.turn)) fwd.turn = m.turn;
-  if (m.rotate_session === true) fwd.rotate_session = true;
   if (typeof m.deadline_ms==="number") fwd.deadline_ms = m.deadline_ms;
-  if (typeof m.session_epoch==="number") fwd.session_epoch = m.session_epoch;
+  fwd.session_epoch = epoch;
   s.page.postMessage(fwd);
 }
 function begin(tab,mode,resume=false,opts={}) {
@@ -139,6 +146,13 @@ function begin(tab,mode,resume=false,opts={}) {
     if (active!==s) return;
     // A pushed advise task: no round of the pull protocol was consumed.
     if (result && result.kind==="advise") return advise(s,result);
+    if (result?.kind==="cancel" && s.mode==="advisor") {
+      if (!s.handedTo || result.req_id!==s.handedTo || result.session_epoch!==s.epoch) return;
+      s.handedTo=null;
+      expire(s,3600);
+      page.postMessage({kind:"cancel",req_id:result.req_id,session_epoch:s.epoch});
+      return;
+    }
     // Advisor control replies (arm/stop/result) are host bookkeeping, not tool
     // results. Forwarding them to the page used to trip its "existing draft"
     // guard and kill the session ~50ms after connecting.

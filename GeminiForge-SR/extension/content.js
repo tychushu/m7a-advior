@@ -88,7 +88,7 @@
     return input;
   }
 
-  async function uploadImage(b64, active) {
+  async function uploadImage(b64, active, owner) {
     const bin = atob(b64);
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
@@ -101,6 +101,7 @@
     const dt = new DataTransfer();
     dt.items.add(file);
     if (!active()) throw new Error("会话已切换");
+    if (owner) owner.filename=file.name;
     input.files = dt.files;
     input.dispatchEvent(new Event("change", { bubbles: true }));
     await sleep(300);
@@ -149,20 +150,19 @@
       el=>el.offsetParent!==null && UPLOAD_ERR_RE.test(el.innerText||"")
     );
   }
-  async function clearFailedUploads() {
-    const box=form() || document;
-    const btns=[...box.querySelectorAll("button")].filter(
-      b=>/remove (file|image|attachment|upload)|delete|clear|close|移除|删除|清除|取消/i.test(b.ariaLabel||b.title||"")
-        && (b.closest("uploader-file-preview, [data-testid*='attachment'], [class*='preview'], [class*='attachment']")
-          || /remove (file|image|attachment|upload)|删除附件|移除图片/i.test(b.ariaLabel||""))
-    );
-    for (const b of btns) b.click();
-    if (btns.length) await sleep(200);
-  }
-  async function clearOwnAdvisorDraft() {
+  async function clearOwnAdvisorDraft(owner) {
+    // Never clear a human draft, setup message, or an unidentified attachment.
     const ed=editor();
-    const cur=draft();
-    if (ed && cur.startsWith("[SR-ADV-")) {
+    if (!ed || !owner || (draft() && draft()!==owner.text)) return;
+    if (owner.filename) {
+      const remove=buttons().find(b=>{
+        const preview=b.closest("uploader-file-preview, [data-testid*='attachment'], [class*='preview'], [class*='attachment']");
+        return preview && /remove|delete|clear|移除|删除|清除/i.test(b.ariaLabel||b.title||"") &&
+          [preview.innerText,preview.title,b.ariaLabel,b.title].some(v=>v?.includes(owner.filename));
+      });
+      remove?.click();
+    }
+    if (owner.text && draft()===owner.text) {
       const clearReq = new CustomEvent("geminiforge-clear", { bubbles: true, cancelable: true });
       ed.dispatchEvent(clearReq);
       if (draft()) {
@@ -177,9 +177,7 @@
         ed.dispatchEvent(new InputEvent("input", { bubbles: true }));
       }
     }
-    await clearFailedUploads();
     await sleep(100);
-    return !draft() && !previews();
   }
 
   function consentDialogOpen() {
@@ -273,7 +271,7 @@
     // Advisor state: which request we are waiting on, and whether the strict
     // JSON arrived. Advisory rounds are independent of `turn`/`seq`.
     let advReq=null, advScene=null, advRounds=0, advStarted=0;
-    let advEpoch=0, advReqEpoch=0, advTimeoutMs=50000, advGen=0;
+    let activeRequest=null, advReqEpoch=0, advTimeoutMs=50000, advGen=0;
     let advProtoMeta=null;
     document.querySelectorAll("[data-gfsr-notice]").forEach(n=>n.remove());
     const notice=document.createElement("div");
@@ -403,12 +401,14 @@
     port.onMessage.addListener(async msg=>{
       try {
         if (msg.kind==="cancel") {
-          if (Number.isInteger(msg.session_epoch)) advEpoch=msg.session_epoch;
+          const owner=activeRequest;
+          if (!owner || msg.req_id!==owner.id || msg.session_epoch!==owner.epoch) return;
           advGen++;
-          if (msg.req_id && advReq!==null && msg.req_id!==advReq) return;
+          activeRequest=null;
           clearAdviseWait();
-          await clearOwnAdvisorDraft();
-          status("顾问请求已取消");
+          if (!current()) return halt("对话已切换","stop");
+          if (!owner.submitted) await clearOwnAdvisorDraft(owner);
+          if (!activeRequest) status("顾问请求已取消");
           return;
         }
         if (msg.kind==="stop") return halt(msg.reason,"stop");
@@ -419,18 +419,12 @@
           // Push mode: M7A asked a question. One screenshot, one prompt, one
           // strict JSON answer -- no tool loop, no game input.
           resetStaleAdvise();
-          if (Number.isInteger(msg.session_epoch)) advEpoch=msg.session_epoch;
-          const reqEpoch=advEpoch;
+          const reqEpoch=Number.isInteger(msg.session_epoch) ? msg.session_epoch : 0;
           if (waiting || stopButton()) {
             const code=waiting?"advisor_busy":"advisor_not_ready";
             try {port.postMessage({kind:"advise_result",req_id:msg.req_id,
               session_epoch:reqEpoch,error:code});} catch {}
             return status(waiting?"顾问仍在等待上一请求，本次已回退":"页面未就绪，本次已回退");
-          }
-          // A busy page is a per-request miss, not a reason to tear down the
-          // advisor session: M7A falls back for this decision and keeps going.
-          if (!waiting && !stopButton() && (draft().startsWith("[SR-ADV-") || (!draft() && previews()))) {
-            await clearOwnAdvisorDraft();
           }
           if (!editor() || draft() || previews() || stopButton()) {
             const why=!editor()?"noEditor":draft()?"draft":previews()?"previews":"stopButton";
@@ -438,78 +432,19 @@
               session_epoch:reqEpoch,error:"advisor_not_ready"});} catch {}
             return status(`页面未就绪(${why})，本次已回退`);
           }
+          const owner={id:msg.req_id,epoch:reqEpoch};
+          activeRequest=owner;
+          const gen=++advGen;
           advTimeoutMs=clampDeadline(msg.deadline_ms);
-          advGen++;
-          const gen=advGen;
-          const formatSessionTime=(d=new Date())=>{
-            const pad=n=>String(n).padStart(2,"0");
-            return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-          };
-          const renderPromptTemplate=(text,sessionTime)=>String(text||"").replace(/\{\{SESSION_TIME\}\}/g,sessionTime);
-          const findNotebookNewChatButton=()=>{
-            const candidates=$$("button, a, [role='button']").filter(el=>{
-              if (el.offsetParent===null || el.disabled) return false;
-              const edBox=form();
-              if (edBox && edBox.contains(el)) return false;
-              const label=((el.getAttribute("aria-label")||"")+" "+(el.getAttribute("title")||"")+" "+(el.dataset?.testid||"")+" "+(el.innerText||"")).trim();
-              return /(?:^|\s)(?:new chat|start new chat|新对话|新建对话|开启新对话|发起新对话)(?:\s|$)/i.test(label);
-            });
-            return candidates[0] || null;
-          };
-          const rotateNotebookSession=async(gen)=>{
-            const btn=findNotebookNewChatButton();
-            if (!btn) return false;
-            const prevReplies=responses().length;
-            status("会话轮换：开启新对话");
-            btn.click();
-            const readyEd=await waitFor(()=>gen===advGen && !stopButton() && editor() && !draft() ? editor() : null, 8000, 200);
-            if (!readyEd || gen!==advGen) return false;
-            url=chat();baseline=0;queryCount=0;lastQueryNode=null;lastReplyNode=null;
-            const sessionTime=formatSessionTime();
-            const sys=renderPromptTemplate(await (await fetch(chrome.runtime.getURL("advisor.txt"))).text(), sessionTime);
-            const kbHint=isExternalKnowledgePage()
-              ? "\n本对话已挂载 Notebook 外部知识库 `starrail_cw_notebook_kb.md` 与 `s2add.md`（跳过附件上传），"
-              : "\n";
-            const initText=`[SR-ADV-SETUP ${sessionTime}] 会话轮换初始化\n${sys}${kbHint}请只回复一句「顾问就绪」，不要输出 JSON。\n`;
-            insertText(initText, true);
-            await sleep(300);
-            const sBtn=await waitFor(()=>{
-              if (gen!==advGen || stopButton()) return null;
-              const b=sendButton();
-              return b && !b.disabled && b.getAttribute("aria-disabled")!=="true" ? b : null;
-            }, 6000, 200);
-            if (!sBtn || gen!==advGen) { await clearOwnAdvisorDraft(); return false; }
-            const baseReplies=responses().length;
-            sBtn.click();
-            const settled=await waitFor(()=>{
-              if (gen!==advGen) return "abort";
-              if (stopButton()) return null;
-              const r=responses();
-              if (r.length<=Math.max(baseReplies, prevReplies === r.length ? baseReplies : 0)) return null;
-              const txt=(r.at(-1)?.innerText||"").trim();
-              return txt && /就绪/.test(txt) ? true : null;
-            }, 20000, 300);
-            if (settled===true) {
-              advRounds=0;
-              status("会话轮换完成，发送首轮请求");
-              return true;
-            }
-            return false;
-          };
-          if (msg.rotate_session===true && !waiting && !stopButton()) {
-            try { await rotateNotebookSession(gen); } catch {}
-            if (gen!==advGen) return;
-          }
           const tag="[SR-ADV-"+msg.req_id+"]";
-          if (advRounds>=25) status("本对话已 25 轮顾问请求，建议新开对话");
           if (msg.image) {
             status("上传顾问截图");
-            await clearFailedUploads();
             try {
-              await uploadImage(msg.image,()=>gen===advGen&&current()&&!draft()&&!previews());
+              await uploadImage(msg.image,()=>gen===advGen&&current()&&!draft()&&!previews(),owner);
             } catch (err) {
               if (gen!==advGen) return;
-              await clearOwnAdvisorDraft();
+              if (!current()) return halt("对话已切换","stop");
+              await clearOwnAdvisorDraft(owner);
               const code=err instanceof UploadConsentError ? "advisor_upload_consent" : "advisor_upload_failed";
               try {port.postMessage({kind:"advise_result",req_id:msg.req_id,
                 session_epoch:reqEpoch,error:code});} catch {}
@@ -523,11 +458,14 @@
               session_epoch:reqEpoch,error:"advisor_busy"});} catch {}
             return status("页面正在等待上一回复，本次已回退");
           }
+          if (draft() || (msg.image ? previews()!==1 : previews()!==0))
+            return halt("草稿或附件已变化，请检查");
           const text=tag+" "+msg.prompt;
+          owner.text=text.trim();
           insertText(text);
           await sleep(350);
           const ready=()=>gen===advGen&&current() && canonical(draft())===canonical(text) &&
-            (msg.image ? previews() >= 1 : previews() === 0);
+            (msg.image ? previews() === 1 : previews() === 0);
           let btn=null;
           try {
             btn=await waitFor(()=>{
@@ -540,11 +478,12 @@
             btn=null;
           }
           if (gen!==advGen) return;
+          if (!current()) return halt("对话已切换","stop");
           if (!btn || !ready()) {
-            await clearOwnAdvisorDraft();
+            await clearOwnAdvisorDraft(owner);
             try {port.postMessage({kind:"advise_result",req_id:msg.req_id,
               session_epoch:reqEpoch,error:"advisor_send_failed"});} catch {}
-            return status("未能发送顾问请求，已清理草稿并回退");
+            return status("未能发送顾问请求，请检查草稿");
           }
           if (waiting || stopButton()) {
             try {port.postMessage({kind:"advise_result",req_id:msg.req_id,
@@ -562,8 +501,9 @@
           };
           arm(tag, msg.scene || null);
           status("等待顾问决策");
+          owner.submitted=true;
           btn.click(); // primary submit
-          const stillUnsent = () => gen===advGen && waiting && !stopButton() &&
+          const stillUnsent = () => gen===advGen && current() && waiting && !stopButton() &&
             queriesOnPage().length===queryCount && canonical(draft())===canonical(text);
           await waitFor(() => !stillUnsent(), msg.image ? 3000 : 800, 250);
           const maxRetries = msg.image ? 2 : 1;
@@ -583,10 +523,10 @@
           }
           if (stillUnsent()) {
             clearAdviseWait();
-            await clearOwnAdvisorDraft();
+            await clearOwnAdvisorDraft(owner);
             try {port.postMessage({kind:"advise_result",req_id:msg.req_id,
               session_epoch:reqEpoch,error:"advisor_send_failed"});} catch {}
-            return status("草稿未能发送，已清理并回退");
+            return status("草稿未能发送，请检查页面");
           }
           return;
         }
@@ -617,6 +557,15 @@
             // to answer with tool calls instead of a decision.
             const sys=renderPromptTemplate(await (await fetch(chrome.runtime.getURL("advisor.txt"))).text(), sessionTime);
             const skipKnowledge=msg.externalKnowledge!==false || isExternalKnowledgePage();
+            // A reconnect to the same visible, initialized chat needs no extra setup round.
+            const prior=queriesOnPage().filter(q=>q.innerText?.includes("[SR-ADV-SETUP ")).at(-1);
+            const normalizedSetup=text=>canonical(text.replace(/\d{4}-\d{2}-\d{2} \d{2}:\d{2}/g,""));
+            if (skipKnowledge && prior?.innerText.includes("本对话已挂载 Notebook 外部知识库") &&
+                current() && sys.trim() && normalizedSetup(prior.innerText).includes(normalizedSetup(sys))) {
+              status("已续接当前顾问对话");
+              startWatchers();
+              return;
+            }
             let knowledge="";
             if (!skipKnowledge) {
               try {

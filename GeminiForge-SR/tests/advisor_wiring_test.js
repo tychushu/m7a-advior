@@ -179,10 +179,7 @@ test("P0-2: duplicate advise_result for the same req_id is not resent", () => {
   port.page({ kind: "advise_result", req_id: "dup00001", decision: { decision: "choice_pick", index: 1 } });
   port.page({ kind: "advise_result", req_id: "dup00001", decision: { decision: "choice_pick", index: 1 } });
   const results = native.sent.filter((m) => m.tool === "advise_result");
-  // `handedTo` only guards re-pushing the same request; the host treats an
-  // unmatched result as stale, so both are harmless. Assert the host saw them
-  // as separate seq numbers rather than silently reusing one.
-  assert.ok(results.length >= 1);
+  assert.strictEqual(results.length, 1);
   assert.strictEqual(new Set(native.sent.map((m) => m.seq)).size, native.sent.length,
     "every host frame must carry a unique seq");
 });
@@ -333,23 +330,52 @@ test("content.js parseAdvice validates M7A V4 payloads with allowed, image reque
   assert.ok(advMsg);
   assert.strictEqual(advMsg.protocol, "v4");
   assert.strictEqual(advMsg.turn, 7);
-  assert.strictEqual(advMsg.rotate_session, true);
+  assert.ok(!("rotate_session" in advMsg));
   assert.deepStrictEqual(advMsg.state, { allowed: ["b", "mv", "rf", "image"] });
 });
 
-test("content.js auto-clears stale [SR-ADV- drafts on cancel and advise", () => {
-  const src = fs.readFileSync(path.join(__dirname, "..", "extension", "content.js"), "utf8");
-  const pageSrc = fs.readFileSync(path.join(__dirname, "..", "extension", "page.js"), "utf8");
-  assert.match(pageSrc, /addEventListener\("geminiforge-clear"/);
-  assert.match(pageSrc, /quill\.setText\("",\s*"user"\)/);
-  assert.match(src, /async function clearOwnAdvisorDraft\(\)/);
-  assert.match(src, /cur\.startsWith\("\[SR-ADV-"\)/);
-  assert.match(src, /new CustomEvent\("geminiforge-clear"/);
-  assert.match(src, /msg\.kind==="cancel"[\s\S]{0,240}await clearOwnAdvisorDraft\(\)/);
-  assert.match(src, /msg\.kind==="advise"[\s\S]{0,1000}await clearOwnAdvisorDraft\(\)/);
-  assert.match(src, /queriesOnPage\(\)\.length===queryCount\s*&&\s*canonical\(draft\(\)\)===canonical\(text\)[\s\S]{0,1500}advisor_send_failed/);
-  // Pre-send failure must clean up draft and NOT halt the advisor session.
-  assert.match(src, /if \(!btn \|\| !ready\(\)\) \{\s*await clearOwnAdvisorDraft\(\);[\s\S]{0,240}advisor_send_failed[\s\S]{0,120}return status\(/);
+test("one armed tab handles 150 requests including legacy rotation flags", () => {
+  const bg = loadBackground();
+  bg.start();
+  const { native, port } = bg;
+  native.host({ ok: true, status: "armed" });
+  for (let turn=1; turn<=150; turn++) {
+    const epoch = Math.ceil(turn/50);
+    const req = {kind:"advise", req_id:"r"+turn, session_epoch:epoch, turn,
+      prompt:"prep_plan "+epoch+"-1", image:null};
+    if (turn%3) req.rotate_session = turn%3 === 1;
+    native.host(req);
+    const m = port.sent.at(-1);
+    assert.strictEqual(m.req_id, req.req_id);
+    assert.ok(!("rotate_session" in m));
+    port.page({kind:"advise_result",req_id:m.req_id,session_epoch:epoch,
+      decision:{t:turn,ms:0,rg:0,ops:[]}});
+    assert.strictEqual(native.sent.at(-1).args.session_epoch,epoch);
+    native.host({ok:true,status:"resolved"});
+  }
+  assert.strictEqual(port.sent.filter(m=>m.kind==="start").length,1);
+  assert.strictEqual(native.sent.filter(m=>m.tool==="advise_result").length,150);
+  assert.strictEqual(bg.call({action:"status"}).tab,7);
+  const content=fs.readFileSync(path.join(__dirname,"..","extension","content.js"),"utf8");
+  assert.doesNotMatch(content,/rotate_session|rotateNotebookSession|findNotebookNewChatButton|新开对话初始化/);
+});
+
+test("cancel and late replies must match the active request and epoch", () => {
+  const bg=loadBackground();
+  bg.start();
+  const {native,port}=bg;
+  native.host({ok:true,status:"armed"});
+  const req={kind:"advise",req_id:"r",session_epoch:8,prompt:"p",image:null};
+  native.host(req);
+  native.host({kind:"cancel",req_id:"r",session_epoch:7});
+  assert.strictEqual(port.sent.at(-1).kind,"advise");
+  native.host({kind:"cancel",req_id:"r",session_epoch:8});
+  assert.strictEqual(port.sent.at(-1).kind,"cancel");
+  native.host({...req,session_epoch:9});
+  port.page({kind:"advise_result",req_id:"r",session_epoch:8,error:"late"});
+  assert.strictEqual(native.sent.length,1);
+  port.page({kind:"advise_result",req_id:"r",session_epoch:9,decision:{t:1}});
+  assert.strictEqual(native.sent.at(-1).args.session_epoch,9);
 });
 
 test("externalKnowledge flag is forwarded by background.js and skips upload in content.js", () => {
@@ -366,4 +392,90 @@ test("externalKnowledge flag is forwarded by background.js and skips upload in c
   assert.match(src, /if\s*\(!skipKnowledge\s*&&\s*knowledge\)/);
 });
 
-if (passed) console.log("advisor wiring: " + passed + " tests passed");
+// Exercise real content.js without sending messages to a browser or a model.
+function loadAdvisorPage() {
+  let connect, receive;
+  const page = {sent:[], queries:[], attachments:[], clicks:0, removed:0};
+  const box = {querySelectorAll: s => s==="button" ? page.attachments : []};
+  const ed = page.editor = {
+    innerText:"", closest:()=>box, focus(){},
+    dispatchEvent(e) {
+      if (e.type==="geminiforge-insert") this.innerText=JSON.parse(e.detail).text;
+      if (e.type==="geminiforge-clear") this.innerText="";
+      return false;
+    },
+  };
+  const send = {getAttribute:()=>null, click() {
+    page.clicks++;
+    page.queries.push({innerText:ed.innerText});
+    ed.innerText="";
+  }};
+  const context = {
+    window:{getSelection:()=>({removeAllRanges(){},addRange(){}})},
+    location:{pathname:"/app/original"},
+    document:{
+      querySelector:s=>s==="rich-textarea .ql-editor"?ed:s==="button.send-button"?send:null,
+      querySelectorAll:s=>s.startsWith("user-query,")?page.queries:s==="uploader-file-preview"?page.attachments:[],
+      createElement:()=>({dataset:{},style:{}}), documentElement:{append(){}},
+      createRange:()=>({selectNodeContents(){},collapse(){}}),
+    },
+    chrome:{runtime:{onMessage:{addListener(){}},onConnect:{addListener:f=>{connect=f;}},getURL:s=>s}},
+    CustomEvent:class {constructor(type,opts){Object.assign(this,opts,{type});}},
+    setTimeout:fn=>queueMicrotask(fn), clearTimeout(){}, setInterval:()=>1, clearInterval(){},
+    fetch:async url=>({text:async()=>url==="advisor.txt"?"V4 {{SESSION_TIME}}":""}),
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname,"..","extension","content.js"),"utf8"), context);
+  connect({name:"sr-session",onMessage:{addListener:f=>{receive=f;}},onDisconnect:{addListener(){}},
+    postMessage:m=>page.sent.push(m)});
+  page.receive=receive;
+  page.attach=()=>page.attachments.push({ariaLabel:"Remove file",closest:()=>({innerText:"my file"}),
+    click:()=>page.removed++});
+  return page;
+}
+
+async function testContent() {
+  const ask = {kind:"advise",req_id:"r1",session_epoch:8,prompt:"prep",rotate_session:true};
+  const cancel = {kind:"cancel",req_id:"r1",session_epoch:8};
+  for (const edit of [false,true]) {
+    const page=loadAdvisorPage();
+    const pending=page.receive(ask);
+    assert.strictEqual(page.editor.innerText,"[SR-ADV-r1] prep");
+    if (edit) page.editor.innerText+=" user edit";
+    await page.receive(cancel);
+    await pending;
+    assert.strictEqual(page.editor.innerText,edit?"[SR-ADV-r1] prep user edit":"");
+    assert.strictEqual(page.clicks,0);
+    assert.deepStrictEqual(page.sent,[]);
+    passed++;
+  }
+  const page=loadAdvisorPage();
+  const pending=page.receive(ask);
+  await page.receive({...cancel,session_epoch:7});
+  await pending;
+  assert.strictEqual(page.clicks,1);
+  page.attach();
+  await page.receive(cancel);
+  await page.receive({...ask,req_id:"r2"});
+  assert.strictEqual(page.removed,0);
+  assert.strictEqual(page.sent.at(-1).error,"advisor_not_ready");
+  assert.strictEqual(page.clicks,1);
+  passed++;
+
+  for (const [externalKnowledge,previous,skip] of [[true,"V4",true],[false,"V4",false],[true,"V3",false]]) {
+    const p=loadAdvisorPage();
+    p.queries.push({innerText:"[SR-ADV-SETUP 2026-12-22 07:10] "+previous+" 2026-12-22 07:10 本对话已挂载 Notebook 外部知识库"});
+    await p.receive({kind:"start",mode:"advisor",externalKnowledge});
+    assert.strictEqual(p.editor.innerText.startsWith("[SR-ADV-SETUP "),!skip);
+    assert.deepStrictEqual(p.sent,[]);
+    assert.strictEqual(p.clicks,0);
+    if (!skip) {
+      const draft=p.editor.innerText;
+      await p.receive(ask);
+      assert.strictEqual(p.editor.innerText,draft);
+      assert.strictEqual(p.sent.at(-1).error,"advisor_not_ready");
+    }
+    passed++;
+  }
+}
+testContent().then(()=>console.log("advisor wiring: "+passed+" tests passed"))
+  .catch(err=>{console.error(err);process.exitCode=1;});
