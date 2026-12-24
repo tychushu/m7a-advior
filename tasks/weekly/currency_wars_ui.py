@@ -497,7 +497,11 @@ class Frame:
             return None
 
         whole = parse(self.value(pattern, BOARD_CAPACITY))
-        if not self.stage or not self.has("备战阶段", area=BOARD_STAGE):
+        # 收起花园后标题变为节点类型，整帧 OCR 仍可能把人数图标并入数字（6/6 → 16/6）。
+        if not self.stage:
+            return whole
+        if not self.has("备战阶段", area=BOARD_STAGE) and not (
+                whole is None and self.a820 and self._prep_expand):
             return whole
         # 单读数字，避免把左侧人形并作 1。整帧的 12/3 实际可能是 2/3。
         digits = parse(self.read_local(BOARD_CAPACITY_DIGITS, recognition_only=True))
@@ -884,12 +888,16 @@ class Frame:
         return buttons[0] if len(buttons) == 1 else None
 
     @cached_property
-    def collapsed_preparation(self) -> Label | None:
+    def _prep_expand(self) -> Label | None:
         expand = self.find("展开", area=PREP_EXPAND)
         if (expand and self.stage and self.has("战斗节点", "遭遇节点", area=BOARD_STAGE)
-                and self.board_advance and self.capacity):
+                and self.board_advance):
             return expand
         return None
+
+    @cached_property
+    def collapsed_preparation(self) -> Label | None:
+        return self._prep_expand if self._prep_expand and self.capacity else None
 
     def _board_rows_visible(self):
         front_area = (850, 304, 1100, 326)

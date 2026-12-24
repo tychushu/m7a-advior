@@ -291,6 +291,32 @@ def test_capacity_recovers_when_the_person_icon_is_read_as_a_digit(monkeypatch):
     read.assert_called_once_with(ui.BOARD_CAPACITY_DIGITS, recognition_only=True)
 
 
+@pytest.mark.parametrize("case", ["encounter", "battle", "no_expand", "no_stage", "no_button",
+                                  "other_title", "bad_digits", "valid_whole", "legacy"])
+def test_collapsed_capacity_rechecks_invalid_count_only_on_identified_panel(monkeypatch, case):
+    title = {"battle": "战斗节点", "other_title": "其他"}.get(case, "遭遇节点")
+    values = [(title, 322, 70), ("5/6" if case == "valid_whole" else "16/6", 942, 262)]
+    if case != "no_expand":
+        values.append(("展开", 565, 74))
+    if case != "no_stage":
+        values.append(("1-7", 324, 109))
+    if case != "no_button":
+        values.append(("出战", 1818, 750))
+    frame = Frame(CANVAS, labels(*values))
+    frame.a820 = case != "legacy"
+    read = Mock(return_value="16/6" if case == "bad_digits" else "6/6")
+    monkeypatch.setattr(frame, "read_local", read)
+    if case in ("encounter", "battle"):
+        assert frame.capacity == (6, 6)
+        read.assert_called_once_with(ui.BOARD_CAPACITY_DIGITS, recognition_only=True)
+        assert frame.page == Page.PREP_COLLAPSED
+    elif case == "bad_digits":
+        assert frame.capacity is None and not frame.collapsed_preparation
+    else:
+        assert frame.capacity == ((5, 6) if case == "valid_whole" else None)
+        read.assert_not_called()
+
+
 @pytest.mark.parametrize(("whole", "local", "expected"), [
     ("9", "91", 91),
     ("1", "1", 1),
