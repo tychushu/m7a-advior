@@ -355,7 +355,35 @@ def test_equipment_recovery_tolerates_slow_reads_and_never_replays_input(game, m
     polls = [row for row in map(json.loads, logs) if row["event"] == "recover_poll"]
     assert [row["polls"] for row in polls] == [1, 2]
     assert all((row["gear_before"], row["gear_now"], row["item_delta"]) == (0, 1, -1) for row in polls)
+    assert all(row["trigger"] == "target_identified" for row in polls)
     assert all("折叠小刀" not in line for line in logs)
+
+
+@pytest.mark.parametrize("fault", ["gear_unreadable", "target_unconfirmed", "target_empty"])
+def test_equipment_recovery_reports_missing_evidence_without_unlocking(game, fault):
+    import json
+    from tasks.weekly.currency_advisor.telemetry import Stats
+
+    screen, db = game
+    screen.items = ["光能电池"]
+    screen.crash = True
+    with pytest.raises(RuntimeError, match="断线"):
+        run(screen, db, {"eq": ["光能电池", "F1"]}).step()
+    events = list(screen.events)
+    if fault == "gear_unreadable":
+        original = screen.card_equipment
+        screen.card_equipment = lambda slot: None if slot.zone == "front" else original(slot)
+    elif fault == "target_unconfirmed":
+        screen.marks["甲"] = np.random.default_rng(114).integers(0, 255, (61, 60, 3), dtype=np.uint8)
+    else:
+        del screen.units["F1"]
+    runtime = run(screen, db)
+    logs = []
+    runtime.session.emit = Stats(logs.append)
+    assert runtime.recover() == "unknown" and db.pending() and screen.events == events
+    polls = [row for row in map(json.loads, logs) if row["event"] == "recover_poll"]
+    assert polls and all(row["trigger"] == fault and "gear_now" not in row and row["item_delta"] == -1
+                         for row in polls)
 
 
 def test_equipment_missing_from_bag_alone_does_not_unlock(game):

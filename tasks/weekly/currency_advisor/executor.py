@@ -55,9 +55,12 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
         fields = {}
         if state is not None and op.code == "eq":
             item, slot = op.arg
-            fields.update(slot=slot,
+            target = next((p for p in state.pieces if p.slot == slot), None)
+            fields.update(slot=slot, trigger="target_empty" if slot in state.empty else
+                          "target_unconfirmed" if target is None else
+                          "gear_unreadable" if target.gear is None else "target_identified",
                           gear_before=next((p["gear"] for p in before["pieces"] if p["slot"] == slot), None),
-                          gear_now=next((p.gear for p in state.pieces if p.slot == slot), None),
+                          gear_now=target.gear if target else None,
                           item_delta=state.inventory.count(item) - before["inventory"].count(item))
         elif state is not None and op.code == "mv":
             _, slot = op.arg

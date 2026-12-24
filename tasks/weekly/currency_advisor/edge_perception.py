@@ -73,7 +73,20 @@ def _silver_equipment_boxes(strip):
             continue
         inner = strip[y + 4:y + h - 4, x + 4:x + w - 4]
         if (inner.max(axis=2) < 95).mean() >= 0.20 and inner.std(axis=(0, 1)).max() >= 24:
-            yield x + w / 2
+            yield x, x + w
+
+
+def _colored_equipment_centers(strip):
+    """特殊改件的边框不一定是金色。只认可完整方框，排除文字。"""
+    import cv2
+
+    edges = np.uint8((strip.max(axis=2) >= 180) & (np.ptp(strip, axis=2) >= 45))
+    contours, _ = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+    for contour in contours:
+        bx, by, w, h = cv2.boundingRect(contour)
+        if (32 <= w <= 42 and 32 <= h <= 42 and abs(w - h) <= 4
+                and cv2.contourArea(contour) >= w * h * 0.80 and 19 <= by + h / 2 <= 32):
+            yield bx + w / 2
 
 
 def equipment_count(frame, slot):
@@ -91,26 +104,32 @@ def equipment_count(frame, slot):
             groups.append([column, column])
     center = x + (x - 960) * 0.04 - left
     matches = [(start, end) for start, end in groups if start - 12 <= center <= end + 12]
-    if not matches:
-        # 特殊改件的边框不一定是金色。只认可居中的完整方框，排除相邻卡和文字。
-        import cv2
+    if matches:
+        width = matches[0][1] - matches[0][0] + 1
+        candidates = [n for n in range(1, 4) if abs(width - n * 41.5) <= 12]
+        if len(candidates) == 1:
+            return candidates[0]
+        if width >= 41.5 - 12 or len(matches) != 1:
+            return None
 
-        strip = frame.crop((left, y + 53, x + 110, y + 105))
-        edges = np.uint8((strip.max(axis=2) >= 180) & (np.ptp(strip, axis=2) >= 45))
-        contours, _ = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
-        boxes = list(_silver_equipment_boxes(strip))
-        for contour in contours:
-            bx, by, w, h = cv2.boundingRect(contour)
-            if (32 <= w <= 42 and 32 <= h <= 42 and abs(w - h) <= 4
-                    and cv2.contourArea(contour) >= w * h * 0.80 and 19 <= by + h / 2 <= 32):
-                boxes.append(bx + w / 2)
-        aligned = [n for n in range(1, 4)
-                   if all(any(abs(cx - (center + (i - (n - 1) / 2) * 41.5)) <= 6 for cx in boxes)
-                          for i in range(n))]
-        return max(aligned, default=0)
-    width = matches[0][1] - matches[0][0] + 1
-    candidates = [n for n in range(1, 4) if abs(width - n * 41.5) <= 12]
-    return candidates[0] if len(candidates) == 1 else None
+    strip = frame.crop((left, y + 53, x + 110, y + 105))
+    silver = list(_silver_equipment_boxes(strip))
+    boxes = [(lo + hi) / 2 for lo, hi in silver]
+    boxes.extend(_colored_equipment_centers(strip))
+    # 光能电池、幸运星的图案也含金色。只有过窄的色带完全落在单个
+    # 居中银框内时，才按一件计数。三件装备范围内另有框或金边则存疑。
+    if matches:
+        half_span = 63  # 三件装备总宽约 3 × 41.5 像素
+        centered = [(lo, hi) for lo, hi in silver if abs((lo + hi) / 2 - center) <= 6]
+        if len(centered) != 1 or any(6 < abs(cx - center) <= half_span for cx in boxes):
+            return None
+        lo, hi = centered[0]
+        local = [(start, end) for start, end in groups if start <= center + half_span and end >= center - half_span]
+        return 1 if all(lo + 2 <= start <= end < hi - 2 for start, end in local) else None
+    aligned = [n for n in range(1, 4)
+               if all(any(abs(cx - (center + (i - (n - 1) / 2) * 41.5)) <= 6 for cx in boxes)
+                      for i in range(n))]
+    return max(aligned, default=0)
 
 
 class Frame(ui.Frame):

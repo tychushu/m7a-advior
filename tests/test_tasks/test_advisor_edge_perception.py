@@ -121,6 +121,37 @@ def test_silver_equipment_requires_closed_occupied_frame_under_target(variant):
     assert Frame(image, ()).card_equipment(Slot("front", 0, (745, 405), True)) == 0
 
 
+@pytest.mark.parametrize("variant", ["battery", "star", "open", "no_frame", "spill", "neighbor",
+                                     "extra", "extra_shifted", "cyan"])
+def test_gold_icon_inside_silver_equipment_needs_complete_centered_frame(variant):
+    image = Image.new("RGB", (1920, 1080), (72, 47, 150))
+    draw = ImageDraw.Draw(image)
+    silver, dark, gold = (155, 151, 180), (26, 24, 42), (232, 186, 70)
+    # R1 图标的金色部分宽 12，F2 宽 29，均不足一件金框的宽度。
+    if variant == "star":
+        slot, x, y, width = Slot("front", 1, (888, 405), True), 887, 465, 29
+    else:
+        slot, x, y, width = Slot("back", 0, (605, 667), True), 595, 727, 12
+    if variant != "no_frame":
+        center = x + 42 if variant == "neighbor" else x
+        draw.rectangle((center - 19, y, center + 19, y + 35), fill=dark, outline=silver, width=2)
+        draw.line((center - 10, y + 28, center + 7, y + 8), fill=(210, 210, 240), width=6)
+        if variant == "open":
+            draw.rectangle((center - 8, y, center + 8, y + 3), fill=dark)
+    left = x - width // 2
+    draw.rectangle((left, y + 10, left + width - 1, y + 19), fill=gold)
+    if variant == "spill":
+        draw.line((x - 21, y + 9, x - 21, y + 20), fill=gold)
+    if variant in ("extra", "extra_shifted"):
+        other = x + (43 if variant == "extra_shifted" else 42)
+        draw.rectangle((other - 19, y, other + 19, y + 35), outline=silver, width=2, fill=dark)
+        draw.line((other - 10, y + 28, other + 7, y + 8), fill=(210, 210, 240), width=6)
+    if variant == "cyan":
+        draw.rectangle((x - 61, y, x - 24, y + 35), outline=(70, 225, 255), width=2)
+    expected = 1 if variant in ("battery", "star") else None
+    assert Frame(image, ()).card_equipment(slot) == expected
+
+
 @pytest.mark.parametrize("stars, cost", [(2, "4"), (3, "11"), (4, "3")])
 def test_shop_rejects_impossible_price_for_stars(stars, cost):
     assert shop_quote(labels("飞霄"), cost, stars=stars) is None
