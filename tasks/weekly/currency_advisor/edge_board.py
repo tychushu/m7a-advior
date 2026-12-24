@@ -278,7 +278,7 @@ class Roster:
     def _restored_bench(self, frame, slot, stars):
         """重启后原位肖像未命中时，避免灰度和缩小图像两次取整翻转微弱的明暗差。"""
         # 溢出解除时原位可能已经自动补入新卡，不能据此追认原角色。
-        if self.overflow or frame.page != ui.Page.BOARD or slot.zone != "bench":
+        if self.overflow or frame.page not in (ui.Page.BOARD, ui.Page.RAIL_SHOP) or slot.zone != "bench":
             return None
         unit, mark = self.entries[position(slot)]
         if (mark is not None or unit.stars != stars or unit.gear != 0 or unit.equipment
@@ -308,6 +308,13 @@ class Roster:
         else:
             matches = [unit for unit, mark in self.entries.values()
                        if unit.slot != key and _matches(frame, slot, unit, mark)]
+            if frame.page == ui.Page.RAIL_SHOP and slot.zone == "bench" and key in self.entries:
+                # 叠层只验收备席上场。仍在原格的备席卡可能因取整误中相邻同名卡，
+                # 只有其他候选都是等价备席副本时，才用浮点摘要复核原格的唯一匹配。
+                original = self.entries[key][0]
+                if all(u.slot.startswith("B") and replace(u, slot=key, portrait=original.portrait) == original
+                       for u in matches):
+                    return self._restored_bench(frame, slot, stars)
         if not matches and key in self.entries:
             return self._restored_bench(frame, slot, stars)
         if not matches or len({u.name for u in matches}) != 1:

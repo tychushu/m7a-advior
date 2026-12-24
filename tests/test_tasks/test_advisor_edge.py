@@ -233,8 +233,42 @@ def test_swap_uses_vacant_bench_then_equips_new_target(game):
                                  (ITEMS[0], CELLS["F1"])]
 
 
+def _add_rail_bench_copies(screen, monkeypatch, case):
+    from tasks.weekly.currency_advisor.edge_board import signature
+
+    # B3 原位的整数摘要误中 B4，浮点摘要只应命中 B3。两个格子始终没有移动。
+    rng = np.random.default_rng(19)
+    original = rng.integers(70, 94, (61, 60, 3), dtype=np.uint8)
+    original[:, 30:] += 65
+    fresh = (original.astype(int) + rng.integers(-2, 3, original.shape)).astype(np.uint8)
+    other = (fresh.astype(int) + np.random.default_rng(1110).integers(-1, 2, fresh.shape)).astype(np.uint8)
+    if case == "rail_ambiguous":
+        other = fresh
+    for k, point, name in (("B3", (685, 850), "丁"), ("B4", (820, 850), "戊" if case == "rail_other" else "丁")):
+        monkeypatch.setitem(CELLS, k, point)
+        screen.units[k] = name
+        screen.worn[name] = []
+    mark = screen.slot_mark
+
+    def slot_mark(point):
+        if point == CELLS["B3"]:
+            return fresh if screen.page == ui.Page.RAIL_SHOP else original
+        return other if point == CELLS["B4"] else mark(point)
+
+    screen.slot_mark = slot_mark
+    screen.card_role = lambda slot: (True, case != "rail_role")
+
+    def distance(a, b):
+        return (int(signature(a), 16) ^ int(signature(b), 16)).bit_count()
+
+    assert distance(original, fresh) > 24 >= distance(other, fresh)
+    precise = fresh.astype(np.float32)
+    assert distance(original, precise) <= 24
+    assert (distance(other, precise) <= 24) == (case == "rail_ambiguous")
+
+
 @pytest.mark.parametrize("case", ["live", "recover", "board_duplicate", "wrong_stage", "gold", "level",
-                                  "experience", "catalog",
+                                  "experience", "catalog", "rail_copy", "rail_ambiguous", "rail_other", "rail_role",
                                   "occupied_source", "wrong_target", "wrong_spare", "gear", "cost", "missing"])
 def test_back_swap_under_rail_shop_requires_visible_rows_and_stops_old_plan(game, monkeypatch, case):
     screen, db = game
@@ -243,6 +277,8 @@ def test_back_swap_under_rail_shop_requires_visible_rows_and_stops_old_plan(game
     if case == "board_duplicate":
         monkeypatch.setitem(CELLS, "B3", (685, 850))
         screen.units["B3"] = "丙"
+    if case.startswith("rail_"):
+        _add_rail_bench_copies(screen, monkeypatch, case)
     screen.worn["丙"] = []
     screen.marks["丙"] = np.random.default_rng(94).integers(0, 255, (61, 60, 3), dtype=np.uint8)
     screen.back_row = lambda: (605,)
@@ -301,7 +337,7 @@ def test_back_swap_under_rail_shop_requires_visible_rows_and_stops_old_plan(game
         events = list(screen.events)
         outcome = run(screen, db).recover()
         assert screen.events == events
-        if case not in ("recover", "board_duplicate"):
+        if case not in ("recover", "board_duplicate", "rail_copy"):
             assert outcome == "unknown" and db.pending() and db.interrupted_swap()
             return
         assert outcome == "verified"
