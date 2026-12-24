@@ -20,3 +20,4 @@
 | 2026-12-23 | `R4顾问通信失败日志包_20261223_0818.zip` | ~1.91 MiB | R4 顾问通信失败日志包（含 `R4c_log_report_20261223.md`、m7a/bridge/ledger 日志与 3 张关键截图） |
 | 2026-12-23 | `R4重启测试日志_20261223_2148.zip` | ~3.4 MiB | f360a227 实机复测：tx=6 recover 与 tx=7 step 通过、顾问通信恢复；tx=8 `mv B2→R2` 回执 unknown（画面已移动，after 漏 R2）且 recover 超时；含报告、日志与 4 张脱敏截图 |
 | 2026-12-23 | `R4e_recover复测与1-2续测_20261223_2218.zip` | ~2.5 MiB | c0eb2f26 实机复测：第 8 笔 recover 通过（slot=R2 target_identified）；step tx=10 移动回执仍 unknown 但 recover 通过（slot=R3）；resume 推进至 1-2，fight 与 4 笔购买 verified；shop_close 后约 243 秒触发“等待顾问或动作回执超时”；含报告、脱敏日志、账本摘要与 7 张脱敏截图 |
+| 2026-12-23 | `R4f_1-2备战拖动未确认_20261223_2248.zip` | ~3.7 MiB | 7b0d982a 实机续测：1-2 棋盘原状态未变，`resume` 两次均在备战奖励收集的首次拖动前报“拖动未确认/CurrencyWarsActionUnready”，未发送输入、未请求顾问；含脱敏 debug 日志、账本状态与 3 张脱敏截图 |
