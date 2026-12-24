@@ -116,13 +116,14 @@ class CdpInput(BaseCdpInput):
 
     def mouse_move(self, x, y):
         check_input_guard()
-        if not self._has_driver() or input_deadline_reached(time.monotonic()):
+        started = time.monotonic()
+        if not self._has_driver() or input_deadline_reached(started):
             return False
         self.cloud_game.execute_cdp_cmd("Input.dispatchMouseEvent", {
             "type": "mouseMoved", "x": x, "y": y, "pointerType": "mouse", "buttons": 0,
         })
         self.last_x, self.last_y = x, y
-        self.logger.debug(f"V4 鼠标移动 ({x}, {y})")
+        self.logger.debug(f"V4 鼠标移动 ({x}, {y})，CDP 耗时 {time.monotonic() - started:.3f} 秒")
         return True
 
     def mouse_drag(self, start_x, start_y, end_x, end_y, duration=0.5, end_pause=0.0, repeats=1):

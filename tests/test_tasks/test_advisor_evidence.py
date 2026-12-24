@@ -2,14 +2,16 @@
 
 from dataclasses import replace
 import json
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import numpy as np
 from PIL import Image
 import pytest
 
-from tasks.weekly import currency_wars_ui as ui
-from tasks.weekly.currency_advisor import affixes, edge_board
+from module.automation import cdp_input
+from tasks.weekly import currency_wars as cw, currency_wars_ui as ui
+from tasks.weekly.currency_advisor import adapter, affixes, edge_board, edge_input, session
 from tasks.weekly.currency_advisor.edge_match import EdgeMatch
 from tasks.weekly.currency_advisor.edge_perception import Frame
 from tasks.weekly.currency_advisor.rewards import OrbRewards
@@ -91,6 +93,54 @@ def reward_frame(collected, cost=5):
     frame.bench_slots = lambda: (Slot("bench", 0, (x, y), collected),)
     frame.halo_preview = lambda: False
     return frame
+
+
+@pytest.mark.parametrize("case", ["slow_park", "late_frame", "late_park", "no_receipt", "match_timeout"])
+def test_edge_reward_sweep_uses_one_bounded_drag(monkeypatch, case):
+    clock = SimpleNamespace(now=0.0)
+    clock.monotonic = lambda: clock.now
+    clock.sleep = lambda seconds: setattr(clock, "now", clock.now + max(0.001, seconds))
+    for module in (cw, cdp_input, edge_input):
+        monkeypatch.setattr(module, "time", clock)
+    monkeypatch.setattr(session, "monotonic", clock.monotonic)
+    events = []
+
+    def dispatch(command, event):
+        assert command == "Input.dispatchMouseEvent"
+        if not events:
+            # 实机移开指针约需 5 秒。命令返回前可能已经过了动作或整局时限。
+            clock.sleep(15 if case == "late_park" else 5)
+        events.append(event["type"])
+
+    device = edge_input.CdpInput(SimpleNamespace(execute_cdp_cmd=dispatch), Mock())
+    monkeypatch.setattr(cw, "auto", SimpleNamespace(input_handler=device, press_key=Mock()))
+    driver = EdgeMatch(Lease.acquire(PauseController(), 3 if case == "match_timeout" else 60))
+    driver.reset("normal", None, Mock())
+    viewport = Mock()
+    driver._edge_input = adapter.EdgeInput(device, viewport=viewport)
+    before, after = reward_frame(False), reward_frame(True)
+    driver.frame = before
+
+    def capture():
+        clock.sleep(15 if case == "late_frame" else 0.5)
+        return after if "mouseReleased" in events and case != "no_receipt" else before
+
+    driver._capture = capture
+    if case == "slow_park":
+        assert not driver.prepare_board(False)
+        assert driver.frame is after
+    elif case == "no_receipt":
+        with pytest.raises(cw.CurrencyWarsReceiptTimeout):
+            driver.prepare_board(False)
+    else:
+        error = session.AdvisorError if case == "match_timeout" else cw.CurrencyWarsActionUnready
+        with pytest.raises(error):
+            driver.prepare_board(False)
+        if case == "late_frame":
+            viewport.assert_not_called()
+        assert events == ([] if case == "late_frame" else ["mouseMoved"])
+        return
+    assert events.count("mousePressed") == events.count("mouseReleased") == 1
 
 
 @pytest.mark.parametrize("cost", [4, 5])

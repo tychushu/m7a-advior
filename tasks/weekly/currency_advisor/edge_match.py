@@ -12,6 +12,9 @@ from .rewards import OrbRewards
 
 
 class EdgeMatch(cw.CurrencyWars):
+    # Edge 实机在拖动前移开指针可能耗时约 5 秒，还要留出复读和分段拖动的时间。
+    REWARD_SWEEP_SECONDS = 12
+
     # 原版中只涉及导航或领取的处理器。新增决策页面须由顾问适配后再开放。
     NAVIGATION = frozenset({
         Page.REVEAL, Page.PREP_COLLAPSED, Page.EQUIPMENT,

@@ -306,6 +306,8 @@ class HaloSelection:
 
 
 class CurrencyWars:
+    REWARD_SWEEP_SECONDS = 4
+
     def __init__(self):
         self.deadline = None
         self.frame = None
@@ -645,7 +647,8 @@ class CurrencyWars:
                 stable_since = None
             elif stable_since is None:
                 stable_since = now
-            if (stable and sent < attempts and (until is None or now < deadline)
+            # 观察和目标定位也会消耗时间，超期后不再进入输入后端。
+            if (stable and sent < attempts and time.monotonic() < deadline
                     and (not sent or now - stable_since >= retry_after)):
                 dispatched = False
 
@@ -2087,7 +2090,7 @@ class CurrencyWars:
                 )
 
             frame = self._drag_to(frame, sweep, collected, "拖动后未确认收集节点奖励",
-                                  seconds=4, attempts=1, track_control=False)
+                                  seconds=self.REWARD_SWEEP_SECONDS, attempts=1, track_control=False)
             if blocked(frame) and frame.page not in PREP_OVERLAYS:
                 if swept is not None and not near_blocked(swept):
                     blocked_orbs.append(swept)
