@@ -161,9 +161,22 @@
 - 本次 `recover` 的 16 次轮询均为 `target_identified`，识别到 R2，用时 41.412 秒后 tx33 仍为 unknown。pending 和 `interrupted_swap` 两锁保留，未发送输入。
 - 用 R4n 图 02 和 R4m 账本回放，复现 B6 误匹配同名 B7，两张均为波提欧。原整数摘要差分别为 26、20 位，浮点摘要差为 24、26 位。实机日志未逐帧记录卡位差异。
 - 修复 `95c67551` 仅改 M7A。叠层下若整数摘要只命中其他同条件备席副本，改用浮点摘要复核原位。仍要求站位资格、星级、费用一致，无装备且原位唯一匹配，保持 24 位上限。
-- **tx33 待实机复测**。537 项离线测试通过。使用本地 OpenVINO OCR 和临时账本，重复回放 R4n 图 02、交替回放 R4m 图 02/03 和 R4n 图 02 均为 verified。R4n 图 01 为 720p 压缩图，放大后仍为 unknown。全程未发送输入。
+- **R4o 实机复测仍未确认 tx33**。537 项离线测试通过。使用本地 OpenVINO OCR 和临时账本，重复回放 R4n 图 02、交替回放 R4m 图 02/03 和 R4n 图 02 均为 verified。R4n 图 01 为 720p 压缩图，放大后仍为 unknown。全程未发送输入。
 
-### R4n 下一次实机复测
+### R4n 历史复测要点（见 R4o）
 
 1. 拉取包含 `95c67551` 的版本，保留原局和 Notebook。按 R4m 现场条件核对后，已有授权时仅运行一次 `recover`。
 2. 回传版本、pending、`interrupted_swap`、`receipt` 和 `recover_poll`。失败时保留现场，附 1920×1080 原尺寸脱敏 PNG。
+
+## R4o tx33 仍未确认
+
+- 日志包为 `R4o_95c67551下tx33开拓商店recover回退target_unconfirmed_20261224_0454.zip`，实测 `6efc6848`，包含 `95c67551`。SHA-256 为 `631080dff68052edd20487c927545c9e1332d739eb8f43aac76f6689737ea2f2`。
+- 一次 `recover` 的 16 次轮询均为 `target_unconfirmed`，40.497 秒后 tx33 仍为 unknown。pending 和 `interrupted_swap` 两锁保留，未发送输入。未确认同名分支的实机结果。
+- 用 R4o 图 02 和 R4m 账本回放，R2 正常，B5 大黑塔白框上抬 12 像素，导致整排证据丢失。实机日志没有逐帧卡位记录，无法认定为同名分支回归。
+- 修复 `af5c21cf` 仅改 M7A，利用双白边校正叠层下的备席读图，装备冲突时保留锁。`recover_poll` 记录失败条件和卡位，顾问协议不变。
+- **tx33 待实机复测**。541 项离线测试通过。本地 OpenVINO OCR 和临时账本回放中，B5 差异从 125 位降至 10 位，低于 24 位上限。关闭校正时为 `rail_identity/B5`，锁保留。重复图 02 及交替回放 R4m、R4n、R4o 的四张原图均 verified。图 01 压缩图仍为 unknown，未发送输入。
+
+### R4o 下一次实机复测
+
+1. 拉取包含 `af5c21cf` 的版本，保留原局和 Notebook。确认 1-3、金币 10、Lv5、经验 2/20、B1 白露、B9 空、R2 三月七，开拓商店 0 费未启动，pending 为 33 且 `interrupted_swap` 存在。现场相符且已有授权时仅运行一次 `recover`。
+2. 不手动关闭或启动商店，不重拖或强行解锁。预期 tx33 为 verified，pending 和 `interrupted_swap` 均清空。回传版本、`recover_poll`（含 `trigger`、`slot`）、`receipt` 和两锁状态。失败时保留现场，附 1920×1080 原尺寸脱敏 PNG。
