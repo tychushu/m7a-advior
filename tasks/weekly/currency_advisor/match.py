@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from . import AdvisorError, BoardRewardsPending, UnstableFrame, ViewChanged
 from .controller import RECOVERY_SECONDS, Runtime
-from .ports import Journal
+from .ports import Journal, MultiView
 from .provider import LocalAdvisor
 from .session import Lease
 from .checkpoints import Progress, parse_run
@@ -15,8 +15,9 @@ from .snapshot import Snapshot
 
 
 SETTLED_PAGES = {"HOME", "WEEKLY", "MODES", "REWARD_RECEIPT", "REWARD_LIMIT"}
-# 商店计划会跨页扫描两次，并逐笔核对购买。顾问决策另有独立时限。
 SHOP_PLAN_SECONDS = 240
+# 跨页计划还要在购买后重扫棋盘。实机约第 195 秒才返回棋盘，首扫耗时 71 秒。
+COMBINED_SHOP_PLAN_SECONDS = 360
 # 整局恢复还可能包含一次换人回滚。实机一次分段拖动曾耗时 40 秒。
 SWAP_RECOVERY_SECONDS = 120
 
@@ -233,7 +234,9 @@ class MatchFlow:
             if counts[key] > self.node_plans:
                 raise AdvisorError("当前节点已达决策次数上限，已停止继续操作")
             try:
-                budget = SHOP_PLAN_SECONDS if page == "SHOP" else 120
+                budget = 120
+                if page == "SHOP":
+                    budget = COMBINED_SHOP_PLAN_SECONDS if isinstance(runtime.game, MultiView) else SHOP_PLAN_SECONDS
                 result = runtime.step(timeout=self._time(budget), expected_view=(page, view.stage))
             except BoardRewardsPending:
                 # 尚未请求顾问，不占节点决策次数，也不重置同一会话的上下文。

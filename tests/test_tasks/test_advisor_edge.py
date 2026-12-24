@@ -1402,13 +1402,8 @@ def test_direct_shop_checks_rewards_before_scan_and_one_plan(game, case, monkeyp
         assert screen.events.count(ADVANCE) == 1
 
 
-@pytest.mark.parametrize("changed", [False, True])
-@pytest.mark.parametrize("unstable", [0, 1, 2])
-def test_combined_prep_one_plan_across_panels(game, changed, unstable, monkeypatch):
-    from tasks.weekly.currency_advisor import UnstableFrame, ViewChanged
-
+def setup_combined_shop(screen, monkeypatch, changed=False):
     monkeypatch.setattr("tasks.weekly.currency_advisor.preparation.sleep", lambda _: None)
-    screen, db = game
     screen.page, screen.shop_open = ui.Page.SHOP, True
     screen.items = PARTS.copy()
     screen.board_traits = ("羁绊甲",)
@@ -1442,6 +1437,73 @@ def test_combined_prep_one_plan_across_panels(game, changed, unstable, monkeypat
     screen.click = put
     screen.find = lambda *args, area: (ui.Label(args[0], toggle) if args in (("收起",), ("商店",))
                                       else find(*args, area=area))
+    return offer_point, toggle
+
+
+@pytest.mark.parametrize(("limit", "rescan", "success"), [(600, 65, True), (250, 65, False), (600, 166, False)])
+def test_combined_shop_rescan_budget(game, monkeypatch, limit, rescan, success):
+    from tasks.weekly.currency_advisor.edge_match import EdgeMatch
+    from tasks.weekly.currency_advisor.match import MatchFlow, View
+    from tasks.weekly.currency_advisor.session import Lease
+    from tests.test_tasks.test_advisor_runtime import Advisor
+
+    screen, db = game
+    offer_point, _ = setup_combined_shop(screen, monkeypatch)
+    clock = [0]
+    monkeypatch.setattr("tasks.weekly.currency_advisor.match.monotonic", lambda: clock[0])
+    monkeypatch.setattr("tasks.weekly.currency_advisor.session.monotonic", lambda: clock[0])
+    control = PauseController()
+    driver = EdgeMatch(Lease.acquire(control, limit))
+    driver._observe = lambda: screen
+    backend = EdgeBackend(screen, lambda: screen, combined=True)
+    scan = backend.roster.scan
+
+    def observe():
+        driver.frame = screen
+        if screen.page == ui.Page.BATTLE:
+            driver._record(True)
+            return View("HOME", None, active=False)
+        return View(screen.page.name, screen.stage)
+
+    def timed_scan(io, initial):
+        # R4t 从商店开始约 87 秒发问，195 秒左右返回棋盘，重扫跨过第 240 秒。
+        assert not screen.shop_open
+        if not screen.offers:
+            assert clock[0] == 117 and not db.pending()
+            clock[0] = 195 + rescan
+        else:
+            clock[0] += 87
+        io.check()
+        scan(io, initial)
+
+    def answer(message):
+        clock[0] += 30
+        return dict(ok=True, decision=dict(t=message["turn"], ms=2, rg=0, ops=[{"s": 1}, {"b": 2}, {"fight": True}]))
+
+    driver.observe = observe
+    backend.roster.scan = timed_scan
+    advisor = Advisor(answer)
+    runtime = Runtime(backend, advisor, control, db, "series", wait=Wait(0, 0, 3))
+    flow = MatchFlow(driver, db, lambda _: runtime, driver.lease, series="series", mode="normal",
+                     kind="resume", node_plans=1)
+    if success:
+        assert flow.run()
+    else:
+        with pytest.raises(AdvisorError, match="超时"):
+            flow.run()
+    assert [m["scene"] for m in advisor.requests] == ["prep_plan"]
+    assert screen.events.count(SELL) == screen.events.count(offer_point) == 1
+    assert screen.events.count(ADVANCE) == int(success)
+    assert not db.pending() and not db.interrupted_swap()
+
+
+@pytest.mark.parametrize("changed", [False, True])
+@pytest.mark.parametrize("unstable", [0, 1, 2])
+def test_combined_prep_one_plan_across_panels(game, changed, unstable, monkeypatch):
+    from tasks.weekly.currency_advisor import UnstableFrame, ViewChanged
+
+    screen, db = game
+    offer_point, toggle = setup_combined_shop(screen, monkeypatch, changed)
     queries = []
 
     def choose(q):
