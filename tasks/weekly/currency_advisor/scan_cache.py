@@ -26,7 +26,7 @@ class ScanCache:
                 or not 0 <= time() - data.get("time", 0) <= 600):
             return None
         prior = data["units"].get(key)
-        if (not prior or prior["slot"] != key or prior["portrait"] != token
+        if (not prior or prior["slot"] != key or prior["gear"] != 0 or prior["equipment"]
                 or prior["stars"] != stars or prior["cost"] != frame.card_cost(slot)
                 or frame.card_equipment(slot) != 0):
             return None
@@ -34,12 +34,27 @@ class ScanCache:
             front, back = frame.card_role(slot)
             if ("F" if front else "") + ("R" if back else "") != prior["roles"]:
                 return None
-        return Piece(**{**prior, "equipment": ()})
+        if prior["portrait"] != token:
+            # 云游戏相邻帧的明暗差会改变少量摘要位。近似命中还须能核对定位和唯一来源。
+            if not hasattr(frame, "card_role") or not prior["roles"] or prior["cost"] is None:
+                return None
+            try:
+                fingerprint = int(token, 16)
+                matches = [k for k, unit in data["units"].items()
+                           if (int(unit["portrait"], 16) ^ fingerprint).bit_count() <= 24]
+            except (TypeError, ValueError):
+                return None
+            if matches != [key]:
+                return None
+        return Piece(**{**prior, "equipment": (), "portrait": token})
 
     def update(self, stage, page, entries, reused):
         units = {k: asdict(unit) for k, (unit, _) in entries.items()
                  if unit.gear == 0 and not unit.equipment and unit.roles and unit.cost is not None
                  and unit.portrait and unit.name}
+        # 对账使用最新肖像，缓存仍与上次读取详情时的肖像比较，避免逐帧漂移。
+        for key in reused:
+            units[key] = self.data["units"][key]
         # 命中缓存时不延长原有效期。报价在实际出售前仍须打开详情重新核实。
         data = dict(stage=stage, page=page, time=self.data["time"] if reused else time(), units=units)
         if data != self.data:

@@ -161,7 +161,8 @@ class Roster:
         if overflow and (initial.gold is None or not initial.capacity):
             raise UnstableFrame("备席溢出时无法核实余额或部署人数")
         started = monotonic()
-        scanned = reused = 0
+        scanned = 0
+        reused = set()
         cacheable = not overflow and not front_only and not initial.halo_preview()
         slots = current_slots = available(initial)
         frame = initial
@@ -185,7 +186,7 @@ class Roster:
             cached = self.cache.lookup(frame, slot, key, token, stars) if cacheable else None
             if cached:
                 self.entries[key] = cached, mark
-                reused += 1
+                reused.add(key)
                 continue
             scanned += 1
             cost = frame.card_cost(slot)
@@ -216,7 +217,7 @@ class Roster:
         io.check()
         if cacheable:
             self.cache.update(self.stage, initial_page.name, self.entries, reused)
-        io.emit("scan", page=initial_page.name, stage=self.stage, scanned=scanned, reused=reused,
+        io.emit("scan", page=initial_page.name, stage=self.stage, scanned=scanned, reused=len(reused),
                 elapsed_ms=round((monotonic() - started) * 1000))
 
     def _moved_copy(self, frame, slot, matches, stars, gear):

@@ -1221,6 +1221,42 @@ def test_r4_scan_reuses_verified_slots_across_step_processes(game, change, monke
     assert "roster_cache" not in db.load_context("match")
 
 
+def test_scan_reuses_unique_noisy_portrait_without_drifting_cache(game):
+    from tasks.weekly.currency_advisor.edge_board import signature
+
+    screen, db = game
+    screen.card_role = lambda _: (True, False)
+    run(screen, db).step()
+    saved = db.load_scan("match")
+    screen.events.clear()
+    mark = screen.marks["乙"]
+    mark[2:7, 10:29] = 255 - mark[2:7, 10:29]
+    token = signature(mark)
+    assert 0 < (int(token, 16) ^ int(saved["units"]["B1"]["portrait"], 16)).bit_count() <= 24
+    result = run(screen, db).step()
+    assert not screen.events
+    assert next(p.portrait for p in result.state.pieces if p.slot == "B1") == token
+    assert db.load_scan("match") == saved
+
+
+@pytest.mark.parametrize("fault", ["ambiguous", "mismatch", "no_role", "different_role"])
+def test_scan_near_match_requires_unique_portrait_and_visible_role(fault):
+    from tasks.weekly.currency_advisor.scan_cache import ScanCache
+    from tasks.weekly.currency_advisor.snapshot import Piece
+
+    screen = Screen()
+    if fault != "no_role":
+        screen.card_role = lambda _: (fault != "different_role", fault == "different_role")
+    cache = ScanCache()
+    unit = Piece("B1", "乙", 1, 0, "F", cost=1, portrait="ab" * 32)
+    entries = {"B1": (unit, None)}
+    if fault == "ambiguous":
+        entries["B2"] = (Piece("B2", "甲", 1, 0, "F", cost=1, portrait="a9" + "ab" * 31), None)
+    cache.update(screen.stage, screen.page.name, entries, set())
+    token = "54" * 32 if fault == "mismatch" else "aa" + "ab" * 31
+    assert cache.lookup(screen, screen.slots()[1], "B1", token, 1) is None
+
+
 def test_r4_cached_sale_rechecks_live_price(game):
     screen, db = game
     run(screen, db).step()
