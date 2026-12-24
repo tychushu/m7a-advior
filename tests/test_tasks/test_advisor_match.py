@@ -411,6 +411,76 @@ def test_edge_capture_uses_v4_frame_and_checks_dimensions(monkeypatch):
         driver._capture()
 
 
+@pytest.mark.parametrize("case", [
+    "launch", "shop", "board", "missing", "moved", "gold", "stage", "back_to_launch",
+    "stuck", "one_hit", "residual", "other_node", "changed_gold", "other_page",
+])
+def test_edge_rail_catalog_only_switches_once_and_requires_two_receipts(monkeypatch, case):
+    from PIL import Image
+
+    monkeypatch.setattr(cw.time, "sleep", lambda _: None)
+    driver = EdgeMatch(Lease.acquire(PauseController(), 10))
+    driver.reset("normal", None, Mock())
+    image = Image.new("RGB", (1920, 1080))
+    point = (1624, 982)
+    title = ui.Label("开拓商店", (1046, 75))
+    details = tuple(ui.Label("详情", (x, 442)) for x in ui.RAIL_COLUMNS)
+
+    def view(page, *labels, stage="1-3", gold=10):
+        frame = ui.Frame(image, labels)
+        frame.__dict__.update(page=page, stage=stage, gold=gold, capacity=(5, 5))
+        return frame
+
+    def catalog(button=point, **kwargs):
+        buttons = (ui.Label("商店", button),) if button else ()
+        return view(ui.Page.RAIL_SHOP, title, *details, ui.Label("累计消耗解锁", (1550, 331)),
+                    *buttons, **kwargs)
+
+    first = catalog()
+    launch = view(ui.Page.RAIL_SHOP, title, ui.Label("星穹列车，跃迁！", (1012, 380)), ui.Label("商店", point))
+    launch.number = lambda *a, **kw: 0
+    shop = view(ui.Page.SHOP, ui.Label("收起", point), ui.Label("刷新", (1602, 484)))
+    board = view(ui.Page.BOARD, ui.Label("商店", point))
+    before = {"missing": catalog(None), "moved": catalog((1600, 982)), "gold": catalog(gold=9),
+              "stage": catalog(stage="1-4"), "back_to_launch": launch}
+    after = {"stuck": first, "one_hit": first, "board": board, "other_page": view(ui.Page.BATTLE),
+             "residual": view(ui.Page.BOARD, title, ui.Label("商店", point)),
+             "other_node": view(ui.Page.BOARD, ui.Label("商店", point), stage="1-4"),
+             "changed_gold": view(ui.Page.BOARD, ui.Label("商店", point), gold=9)}
+    frames = [first, before.get(case, catalog())]
+    if case == "launch":
+        frames[:0] = [launch, launch]
+    frames.append(shop if case == "one_hit" else view(ui.Page.UNKNOWN))
+    driver.frame = launch if case == "launch" else first
+    driver._observe = Mock(side_effect=lambda: frames.pop(0) if frames else after.get(case, shop))
+    driver.emit = Mock()
+    taps = []
+
+    def tap(frame, target, *, mark_sent=None, before_click=None, **kwargs):
+        if mark_sent:
+            mark_sent()
+        if before_click:
+            before_click()
+        taps.append(target)
+        return True
+
+    driver._tap = tap
+    driver._dispatch_input = Mock(side_effect=AssertionError("禁止盲按退出键"))
+    if case in ("launch", "shop", "board"):
+        driver.advance_page("RAIL_SHOP")
+        assert driver._next is (board if case == "board" else shop)
+        status = "verified"
+    else:
+        with pytest.raises(AdvisorError, match="开拓商店"):
+            driver.advance_page("RAIL_SHOP")
+        assert driver._next is None
+        status = "changed" if case in before else "unconfirmed"
+    assert driver.emit.call_args.kwargs["status"] == status
+    assert taps == ([(1012, 380)] if case == "launch" else []) + ([] if case in before else [point])
+    assert driver._observe.call_count <= 16
+    driver._dispatch_input.assert_not_called()
+
+
 def test_edge_navigation_input_uses_guarded_cdp():
     driver = EdgeMatch(Lease.acquire(PauseController(), 10))
     frame = SimpleNamespace(page=ui.Page.BOARD)

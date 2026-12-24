@@ -285,6 +285,52 @@ class EdgeMatch(cw.CurrencyWars):
             frame = switch_panel(self._observe, self._tap, frame, shop=False, emit=self.emit)
         self._next = frame
 
+    def _close_rail_catalog(self, frame, catalog, advanced):
+        """云游戏的开拓商店目录不响应左上角空白和 Esc。只尝试已核实的普通商店入口。"""
+        stage, gold = frame.stage, frame.gold
+
+        def button(f):
+            if (stage and gold is not None and catalog(f) and not f.shop_open and f.gold == gold
+                    and not f.has("收起", area=ui.BOARD_SHOP)):
+                return ui.point(f.find("商店", area=ui.BOARD_SHOP))
+
+        def trace(status, f):
+            self.emit("navigation", op="rail_exit", status=status, stage=stage, page=f.page.name)
+
+        original = button(frame)
+        fresh = self._observe()
+        point = button(fresh)
+        if not original or not point or not fresh.same_control(point, frame, original):
+            trace("changed", fresh)
+            raise AdvisorError("开拓商店目录、余额或普通商店按钮未连续确认，未点击")
+
+        trace("click", fresh)
+        self._tap(fresh, point)
+        # 普通商店交给原有联合备战流程。转场期间不补点，避免误收起已打开的商店。
+        previous = None
+        for _ in range(12):
+            cw.time.sleep(0.2)
+            fresh = self._observe()
+            page = fresh.page
+            if (fresh.stage and fresh.stage != stage) or page not in (
+                    Page.RAIL_SHOP, Page.UNKNOWN, Page.BOARD, Page.SHOP):
+                break
+            if (advanced(fresh) and fresh.stage == stage and fresh.gold == gold
+                    and not fresh.preparation_banner and not fresh.has("开拓商店", area=ui.RAIL_TITLE)
+                    and not fresh.rail_catalog_ready()
+                    and (page == Page.SHOP and fresh.shop_open and not fresh.shop_auto_refreshing
+                         and fresh.find("收起", area=ui.BOARD_SHOP)
+                         or page == Page.BOARD and not fresh.shop_open and fresh.capacity
+                         and fresh.find("商店", area=ui.BOARD_SHOP))):
+                if previous == page:
+                    trace("verified", fresh)
+                    return fresh
+                previous = page
+            else:
+                previous = None
+        trace("unconfirmed", fresh)
+        raise AdvisorError("未确认从开拓商店切换到普通商店或棋盘，已停止输入并保留现场")
+
     def advance_page(self, page):
         before = self.frame
         try:

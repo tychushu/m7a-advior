@@ -2176,6 +2176,25 @@ class CurrencyWars:
                 return ui.RAIL_LAUNCH_CENTER if key in self.deferred_operations else card.point
             return None
 
+        try:
+            frame = self._expect(
+                lambda f: advanced(f) or catalog(f) or key not in self.deferred_operations and launch(f) is not None,
+                10, "未确认开拓商店商品或免费启动项",
+            )
+            if current_shop(frame) and not catalog(frame):
+                frame = self._click_to(
+                    frame, launch, lambda f: advanced(f) or catalog(f),
+                    "未确认免费开拓商店启动项到账", seconds=10, attempts=2, retry_after=4,
+                    before_click=lambda: self.deferred_operations.add(key),
+                )
+                log.info("已确认免费开拓商店启动项或新的备战页面")
+            if not current_shop(frame):
+                return frame
+            return self._close_rail_catalog(frame, catalog, advanced)
+        except CurrencyWarsRecoverable as error:
+            raise CurrencyWarsUnavailable(f"{stage} {error}，已保留当前现场") from error
+
+    def _close_rail_catalog(self, frame, catalog, advanced):
         closes = 0
 
         def close_target(f):
@@ -2194,25 +2213,9 @@ class CurrencyWars:
 
             return self._tap(f, target[0], mark_sent=mark_sent, before_click=remember_click)
 
-        try:
-            frame = self._expect(
-                lambda f: advanced(f) or catalog(f) or key not in self.deferred_operations and launch(f) is not None,
-                10, "未确认开拓商店商品或免费启动项",
-            )
-            if current_shop(frame) and not catalog(frame):
-                frame = self._click_to(
-                    frame, launch, lambda f: advanced(f) or catalog(f),
-                    "未确认免费开拓商店启动项到账", seconds=10, attempts=2, retry_after=4,
-                    before_click=lambda: self.deferred_operations.add(key),
-                )
-                log.info("已确认免费开拓商店启动项或新的备战页面")
-            if not current_shop(frame):
-                return frame
-            return self._action(
-                frame, close_target, close, advanced, "未从开拓商店返回备战", seconds=6, attempts=3,
-            )
-        except CurrencyWarsRecoverable as error:
-            raise CurrencyWarsUnavailable(f"{stage} {error}，已保留当前现场") from error
+        return self._action(
+            frame, close_target, close, advanced, "未从开拓商店返回备战", seconds=6, attempts=3,
+        )
 
     def _refresh_shop(self, before, price, refreshes, stage):
         minimum_gold = before.gold - price
