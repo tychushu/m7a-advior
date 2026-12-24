@@ -5,6 +5,7 @@ import json
 import re
 from uuid import uuid4
 
+from ..currency_wars_equipment import BASIC
 from . import AdvisorError, InvalidPlan, StalePlan
 from .snapshot import Snapshot
 
@@ -63,17 +64,27 @@ def request(snapshot: Snapshot, *, turn: int, epoch: int, timeout: float, scene:
         elif scene == "prep_plan" and "fight" in fields.get("allowed", ()):
             rule = "只用 allowed，一次排完确定动作，准备就绪则末尾显式 fight。"
         scope = "增量，null 清除" if fields.get("delta") else "全量，清空旧观测"
-        prefix = f"V4 {scene} t={turn}。{rule}返回 t,ms,rg,ops。观测（{scope}）\n"
-        if fields.get("pieces") and (len(fields["pieces"]) >= 2 or len(prefix) + len(data) > 4000):
+        prefix = f"V4 {scene} t={turn}。{rule}返回 t,ms,rg,ops。"
+        observation = f"观测（{scope}）\n"
+        base_length = len(prefix) + len(observation)
+        if fields.get("pieces") and (len(fields["pieces"]) >= 2 or base_length + len(data) > 4000):
             # 大阵容只省略重复的列名，保留顺序、报价、未知值和完整装备。
             columns = list(fields["pieces"][0])
             fields["piece_fields"] = columns
             fields["pieces"] = [[piece[key] for key in columns] for piece in fields["pieces"]]
             data = encode()
-        if fields.get("knowledge") and len(prefix) + len(data) > 4000:
+        if fields.get("knowledge") and base_length + len(data) > 4000:
             fields["knowledge"] = None
             data = encode()
-        prompt = prefix + data
+        # 旧 Notebook 对话仍沿用原始设定。只在本条列出材料且存在混穿风险时提示。
+        if "eq" in snapshot.allowed and fields.get("inventory") and any(p.gear in (1, 2) for p in snapshot.pieces):
+            materials = sorted(BASIC.intersection(snapshot.inventory))
+            if materials:
+                hint = f"{'、'.join(materials)} 只能 eq 给 gear=0 的角色。"
+                # 扩展用 JS String.length 计数，非 BMP 字符占两个 UTF-16 单元。
+                if len((prefix + hint + observation + data).encode("utf-16-le")) <= 2 * 4000:
+                    prefix += hint
+        prompt = prefix + observation + data
     if len(prompt) > 4000:
         raise AdvisorError("盘面超出提示长度限制")
     return dict(kind="advise", protocol="v4", req_id=uuid4().hex, scene=scene, turn=turn,

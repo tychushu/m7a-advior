@@ -3,6 +3,7 @@
 from collections import Counter
 from dataclasses import dataclass, field, replace
 
+from ..currency_wars_equipment import BASIC
 from . import InvalidPlan
 from .protocol import Advice, Op, TOOLS
 from .snapshot import Snapshot
@@ -199,6 +200,8 @@ def validate(plan: Advice, state: Snapshot, history: History) -> list[dict]:
             else:
                 if target.gear >= 3:
                     raise InvalidPlan(code, "装备已满")
+                if code == "eq" and items[0] in BASIC and target.gear:
+                    raise InvalidPlan(code, f"{pos} 已有装备，{items[0]} 只能直接穿给 gear=0 的角色")
                 slots.subtract(items)
                 units[pos] = replace(target, gear=target.gear + 1)
                 if bag is not None:

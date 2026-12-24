@@ -407,6 +407,47 @@ def test_invalidated_during_request(journal):
     assert not game.inputs
 
 
+def test_basic_item_on_equipped_target_is_corrected_before_any_move(journal):
+    game = Game(page="BOARD", shop=None, capacity=(1, 2), inventory=("幸运星",), empty=("F2",),
+                pieces=(Piece("F1", "万敌", 1, 1, "F", equipment=("折叠小刀",)), Piece("B5", "大黑塔", 1, 0, "F")))
+    advisor = Advisor([{"mv": ["B5", "F2"]}, {"eq": ["幸运星", "F1"]}], [])
+    assert runtime(game, advisor, journal).step().status == "skipped"
+    first, correction = advisor.requests
+    assert "幸运星" in first["prompt"].splitlines()[0] and "gear=0" in first["prompt"]
+    assert "F1" in correction["prompt"] and "gear=0" in correction["prompt"]
+    assert all(not req["rotate_session"] for req in advisor.requests)
+    assert not game.inputs and not journal.history("match", "1-2")
+
+
+def test_optional_material_hint_respects_extension_utf16_limit():
+    from tasks.weekly.currency_advisor.protocol import request
+
+    state = board(page="BOARD", shop=None, inventory=("幸运星",), pieces=(Piece("F1", "万敌", 1, 1),))
+    facts = state.public_facts()
+    facts["memo"] = "💡"
+
+    def prompt():
+        return request(state, turn=1, epoch=1, timeout=40, state=facts)["prompt"]
+
+    short = prompt()
+    assert "gear=0" in short
+    facts["memo"] += "甲" * (4000 - len(short))
+    message = prompt()
+    assert "gear=0" not in message and len(message.encode("utf-16-le")) <= 8000
+    assert json.loads(message.splitlines()[-1])["memo"] == facts["memo"]
+
+
+def test_basic_equipment_uses_projected_gear_and_allows_finished_items():
+    state = board(inventory=("幸运星", "折叠小刀", "火力风暴潮"))
+
+    def plan(*items):
+        return parse_decision(dict(t=1, ms=0, rg=0, ops=[{"eq": [item, "F1"]} for item in items]), state, 1)
+
+    validate(plan("幸运星", "火力风暴潮"), state, History())
+    with pytest.raises(InvalidPlan, match="gear=0"):
+        validate(plan("幸运星", "折叠小刀"), state, History())
+
+
 def test_multisets_and_equipment_capacity():
     state = board(inventory=("A", "A", "B"), recipes=(("A", "A", "C"),))
     raw = dict(t=1, ms=0, rg=0, ops=[{"craft": ["A", "A", "F1"]}, {"eq": ["B", "F1"]}])
