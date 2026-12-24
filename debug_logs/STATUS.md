@@ -304,3 +304,10 @@
 - 日志包为 `R4z_26cb985b手工选奇美拉后recover确认tx55两锁清空_20261224_0928.zip`，实测 `26cb985b`，包含 `23256002`、`c18523de`。SHA-256 为 `ef14a9170a9b2c73b181e36c4e475fd20d6bd9569ee11c96b17199ee78ec22bb`。
 - 用户手工选择奇美拉后棋盘可见，1-7、金币 30、Lv6（0/40）、6/6，F4 有长夜月、B6 空。一次 recover 两次识别到 F4，6.344 秒后 BOARD 的 tx55 B6→F4 为 verified，pending 为空，`interrupted_swap=false`。未重放或运行 resume。
 - 无需重复 recover，R4x 授权已失效。本轮确认 BOARD 回执和两锁清空，OCR 读到 6/6，未单独确认人数局部复读分支。因用户手动选择，`c18523de` 收起页分支和花园顾问选择仍待自然复测。本文不授予新操作。
+
+## R5a 顾问回复含免责声明，V4 解析拒绝
+
+- 日志包为 `R5a_d01bc3b9重连后resume收到合法JSON但Gemini免责声明致advisor_bad_json_20261224_1006.zip`，实测 `d01bc3b9`。SHA-256 为 `62e782d643faf9d8deebf7ea5cb1daded98bd6e5a8448efd818baf5d5cc7088d`。
+- 首次续跑因初始化草稿未发送报 `advisor_not_ready`。原 Notebook 初始化就绪后，turn34 在 16.844 秒后返回合法 JSON，消息末尾带英文免责声明，扩展报 `advisor_bad_json`。未产生新交易，两锁为空，tx55 仍为 verified。
+- 修复 `4dc439af` 仅在移除按钮后，从文本末尾剥离精确匹配的英文免责声明，仍执行 V4 校验。原样例先失败后通过，扩展 JS 33 项、M7A JS 13 项、提示与解析 Python 2 项通过，两份 `advisor.txt` 一致。
+- 基线缺 `cloud_drive.py` 和 `knowledge/official_config.json`，宿主及知识构建全测未通过。实机待同步并重载扩展、刷新原 Notebook 标签并核实就绪；下一次获准自然交互时确认解析与回执，不重放旧决策。本文不授予新操作。
