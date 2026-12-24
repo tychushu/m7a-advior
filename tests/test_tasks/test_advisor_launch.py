@@ -98,7 +98,8 @@ def test_v4_match_enters_monitors_and_settles(runner, currency_wars_game, monkey
     monkeypatch.setattr(EdgeMatch, "_input", lambda self: MatchInput())
     monkeypatch.setattr(entry, "SocketAdvisor", lambda path: LocalAdvisor(choose))
 
-    def backend(capture, *, battle_transition):
+    def backend(capture, *, battle_transition, rewards_pending):
+        assert callable(rewards_pending)
         game = Backend()
         game.transition = battle_transition
         return game

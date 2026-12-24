@@ -23,5 +23,9 @@ class ViewChanged(StalePlan):
     """新画面已使本轮计划失效，尚未派发本轮业务动作。"""
 
 
+class BoardRewardsPending(ViewChanged):
+    """收起商店后发现待收晶矿。尚未扫描或请求顾问，交回整局调度。"""
+
+
 class UnstableFrame(AdvisorError):
     """操作后短暂转场，允许在同一回执窗口内重新取帧。"""

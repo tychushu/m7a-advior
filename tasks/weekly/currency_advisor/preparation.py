@@ -4,7 +4,7 @@ from dataclasses import replace
 from time import monotonic, sleep
 
 from .. import currency_wars_ui as ui
-from . import AdvisorError, UnstableFrame, ViewChanged
+from . import AdvisorError, BoardRewardsPending, UnstableFrame, ViewChanged
 from .planner import mergeable
 from .telemetry import silent
 
@@ -128,8 +128,9 @@ def _switch(io, current, read, *, shop):
 
 
 class PreparationViews:
-    def __init__(self, read):
+    def __init__(self, read, rewards_pending=None):
         self.read = read
+        self.rewards_pending = rewards_pending
         self.catalog = None
 
     def scan(self, io):
@@ -140,6 +141,10 @@ class PreparationViews:
         board = io.frame()
         if board.page != ui.Page.BOARD or board.stage != shop.stage or board.shop_open:
             raise ViewChanged("准备查看卡位时棋盘已改变")
+        # 选项可直达商店，绕过整局的棋盘入口。拾取可能改变余额、背包和卡位，
+        # 此时丢弃本次商店读数，在重新观察棋盘后沿用原有收取和回执流程。
+        if self.rewards_pending and self.rewards_pending(board):
+            raise BoardRewardsPending("收起商店后仍有晶矿，先返回棋盘核对奖励")
         io.roster.scan(io, board)
         self.catalog = shop
 

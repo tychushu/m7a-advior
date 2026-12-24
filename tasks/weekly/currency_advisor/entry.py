@@ -159,6 +159,7 @@ def _run_match(owner, control, log, limit, journal, series, kind, plans, advisor
         def factory(match):
             backend = adapter.edge_backend(
                 driver.capture_action,
+                rewards_pending=driver.rewards_pending,
                 battle_transition=lambda stage: driver.battle_transition(stage, flow.mark_confirmation),
             )
             return Runtime(backend, advisor, control, journal, match, kb=kb, emit=stats,

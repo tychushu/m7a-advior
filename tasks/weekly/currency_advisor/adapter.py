@@ -307,7 +307,8 @@ def _economic(op, before, frame, io):
 
 
 class EdgeBackend(BoundBackend):
-    def __init__(self, device, capture_frame, *, battle_transition=None, combined=False, expected_view=None):
+    def __init__(self, device, capture_frame, *, battle_transition=None, combined=False, expected_view=None,
+                 rewards_pending=None):
         self.emit = silent
         self.expected_view = expected_view
         self.battle_transition = battle_transition
@@ -323,7 +324,7 @@ class EdgeBackend(BoundBackend):
         ):
             bindings.update(dict.fromkeys(codes, Binding(self._guarded(send), receipt)))
         super().__init__(self.reader, bindings)
-        self.views = PreparationViews(self.read) if combined else None
+        self.views = PreparationViews(self.read, rewards_pending) if combined else None
 
     def configure_inspection(self, emit, cache, save):
         self.emit = emit
@@ -442,6 +443,7 @@ def edge_input():
     return EdgeInput(device, timing, viewport=device.check_viewport, click_seconds=click)
 
 
-def edge_backend(capture_frame=None, *, battle_transition=None, expected_view=None):
+def edge_backend(capture_frame=None, *, battle_transition=None, expected_view=None, rewards_pending=None):
     return EdgeBackend(edge_input(), capture_frame or capture, battle_transition=battle_transition,
-                       combined=battle_transition is not None, expected_view=expected_view)
+                       combined=battle_transition is not None, expected_view=expected_view,
+                       rewards_pending=rewards_pending)

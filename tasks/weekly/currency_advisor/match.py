@@ -5,7 +5,7 @@ from time import monotonic
 from typing import Callable, Protocol
 from uuid import uuid4
 
-from . import AdvisorError, UnstableFrame, ViewChanged
+from . import AdvisorError, BoardRewardsPending, UnstableFrame, ViewChanged
 from .controller import RECOVERY_SECONDS, Runtime
 from .ports import Journal
 from .provider import LocalAdvisor
@@ -163,6 +163,7 @@ class MatchFlow:
     def _play(self, runtime):
         s = self.state
         counts = {}
+        reward_returns = 0
         changes = 0
         stalls = 0
         settlement = previous = None
@@ -234,6 +235,14 @@ class MatchFlow:
             try:
                 budget = SHOP_PLAN_SECONDS if page == "SHOP" else 120
                 result = runtime.step(timeout=self._time(budget), expected_view=(page, view.stage))
+            except BoardRewardsPending:
+                # 尚未请求顾问，不占节点决策次数，也不重置同一会话的上下文。
+                counts[key] -= 1
+                reward_returns += 1
+                runtime.session.emit("navigation", op="reward_check", status="pending", stage=view.stage)
+                if reward_returns > 2:
+                    raise AdvisorError("多次收起商店后仍检测到晶矿，已停止切页并保留棋盘")
+                continue
             except ViewChanged:
                 runtime.session.emit("replan", page=page, stage=view.stage, trigger="view_changed")
                 changes += 1
@@ -247,7 +256,7 @@ class MatchFlow:
                 runtime.session.emit("replan", page=page, stage=view.stage, trigger="unstable_frame")
                 runtime.refresh()
                 continue
-            changes = 0
+            changes = reward_returns = 0
             if result.status in ("verified", "partial"):
                 previous = None
             if result.status == "no_effect" and result.state.page == "HALO_REPLACE":

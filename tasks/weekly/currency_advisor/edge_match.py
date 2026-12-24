@@ -244,6 +244,13 @@ class EdgeMatch(cw.CurrencyWars):
         # 原版会在此出售或部署。V4 把仍需腾位的棋盘交给顾问决定。
         return frame, True
 
+    def rewards_pending(self, frame):
+        # 若本节点已收到备席满提示，先让顾问决定如何腾位，避免反复开关商店。
+        if self.blocked_orbs.get(frame.stage) and not any(
+                not slot.occupied and not slot.blocked for slot in frame.bench_slots()):
+            return False
+        return bool(frame.reward_orbs())
+
     def prepare_board(self, visit_shop):
         frame = self.frame
         if frame.preparation_banner:

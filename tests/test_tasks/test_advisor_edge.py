@@ -951,6 +951,85 @@ def test_crash_between_swap_steps_can_only_restore_verified_intermediate_board(g
         assert run(screen, db).recover(rollback_swap=True) == "clear"
 
 
+@pytest.mark.parametrize("case", ["collected", "blocked", "persistent"])
+def test_direct_shop_checks_rewards_before_scan_and_one_plan(game, case, monkeypatch):
+    from tasks.weekly.currency_advisor.edge_match import EdgeMatch
+    from tasks.weekly.currency_advisor.match import MatchFlow, View
+    from tasks.weekly.currency_advisor.session import Lease
+
+    monkeypatch.setattr("tasks.weekly.currency_advisor.preparation.sleep", lambda _: None)
+    screen, db = game
+    screen.stage, screen.page, screen.shop_open = "1-3", ui.Page.SHOP, True
+    screen.shop_auto_refreshing = False
+    screen.shop_refresh_price = 2
+    screen.board_traits = ()
+    screen.texts = lambda area: ()
+    screen.offers = (SimpleNamespace(column=1, name="丙", cost=2, stars=1, point=(800, 310)),)
+    screen.shop_slot_empty = lambda i: i != 1
+    screen.bench_slots = lambda: tuple(s for s in screen.slots() if s.zone == "bench")
+    if case == "blocked":
+        screen.units["B2"] = "乙"
+    screen.reward_orbs = lambda: ((1406, 357),) if screen.gold == 10 else ()
+    toggle = (1650, 967)
+    find, click = screen.find, screen.click
+    screen.find = lambda *args, area: (ui.Label(args[0], toggle) if args in (("收起",), ("商店",))
+                                      else find(*args, area=area))
+
+    def put(point, check):
+        if point != toggle:
+            return click(point, check)
+        screen.events.append(point)
+        screen.shop_open = not screen.shop_open
+        screen.page = ui.Page.SHOP if screen.shop_open else ui.Page.BOARD
+
+    screen.click = put
+    control = PauseController()
+    driver = EdgeMatch(Lease.acquire(control, 20))
+    driver._observe = lambda: screen
+    driver._tap = lambda frame, point: screen.click(point, driver.lease.check)
+
+    def observe():
+        driver.frame = screen
+        if screen.page == ui.Page.BATTLE:
+            driver._record(True)
+            return View("HOME", None, active=False)
+        return View(screen.page.name, screen.stage)
+
+    def gather(frame, *, track_bench):
+        assert frame.page == ui.Page.BOARD and track_bench and CELLS["F1"] not in screen.events
+        screen.events.append("gather")
+        if case == "collected":
+            screen.gold += 2
+        if case == "blocked":
+            driver.blocked_orbs[screen.stage] = list(frame.reward_orbs())
+        return frame
+
+    driver.observe, driver._gather = observe, gather
+    requests = []
+
+    def choose(q):
+        requests.append((q.scene, q.snapshot.gold))
+        return dict(t=q.turn, ms=0, rg=0, ops=[{"fight": True}])
+
+    def factory(match):
+        backend = EdgeBackend(screen, lambda: screen, combined=True, rewards_pending=driver.rewards_pending)
+        runtime = Runtime(backend, LocalAdvisor(choose), control, db, match, wait=Wait(0, 0, 3))
+        runtime.remember(goal={"mode": "normal"})
+        return runtime
+
+    flow = MatchFlow(driver, db, factory, driver.lease, series="series", mode="normal", kind="resume", node_plans=1)
+    if case == "persistent":
+        with pytest.raises(AdvisorError, match="仍检测到晶矿"):
+            flow.run()
+        assert screen.events == [toggle, "gather", toggle] * 2 + [toggle]
+        assert not requests and not db.pending() and not screen.shop_open
+    else:
+        assert flow.run()
+        assert screen.events[:5] == [toggle, "gather", toggle, toggle, CELLS["F1"]]
+        assert requests == [("prep_plan", 12 if case == "collected" else 10)]
+        assert screen.events.count(ADVANCE) == 1
+
+
 @pytest.mark.parametrize("changed", [False, True])
 @pytest.mark.parametrize("unstable", [0, 1, 2])
 def test_combined_prep_one_plan_across_panels(game, changed, unstable, monkeypatch):
