@@ -51,6 +51,15 @@ def _back_as_bench(area, x):
     return cv2.warpAffine(area, transform, (92, 96), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP)
 
 
+def _bench_as_back(area, source_x):
+    """把备席画面投影到原后台格。倾斜方向取决于原格在棋盘上的位置。"""
+    # 1920×1080 实测后台宽约 1.12 倍，高度近似不变。按半像素中心采样，
+    # 保留原始肖像摘要所用的边缘方向，避免横纵等比缩放把五官错开。
+    tilt = (source_x - 960) / 3000
+    transform = np.float32([[1.12, tilt, 47.5 - 46 * 1.12 - 52 * tilt], [0, 1, 0.5]])
+    return cv2.warpAffine(area, transform, (92, 96))
+
+
 def _matches(frame, slot, unit, mark):
     if mark is not None and frame.slot_portrait_matches(slot.point, mark):
         return True
@@ -63,13 +72,20 @@ def _matches(frame, slot, unit, mark):
         return False
     x, y = slot.point
     area = frame.crop((x - 46, y - 56, x + 46, y + 40))
+    aligned = None
     if slot.zone == "back":
         aligned = _back_as_bench(area, x)
+    elif slot.zone == "bench" and unit.slot.startswith("R") and frame.page == ui.Page.BOARD:
+        # 后台有多种格数。只按本帧实际布局还原，不能从备席编号推断后台坐标。
+        source_x = next((cx for i, cx in enumerate(frame.back_row(), 1) if unit.slot == f"R{i}"), None)
+        if source_x is not None:
+            aligned = _bench_as_back(area, source_x)
+    if aligned is not None:
         if mark is not None:
             if cv2.matchTemplate(aligned, mark[1:47, 6:54], cv2.TM_CCOEFF_NORMED).max() >= 0.78:
                 return True
         else:
-            # 重启后只剩 256 位肖像摘要，必须先校正卡面，再取与备席相同的窗口。
+            # 重启后只剩 256 位肖像摘要，必须先校正卡面，再取与原格相同的窗口。
             for dy in (-4, 0, -8, -12, 4, 8):
                 for dx in (0, -1, 1, -2, 2):
                     token = signature(aligned[25 + dy:86 + dy, 16 + dx:76 + dx])

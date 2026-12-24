@@ -394,6 +394,51 @@ def test_bench_to_back_portrait_with_board_perspective(restored, x):
 
 
 @pytest.mark.parametrize("restored", [False, True])
+@pytest.mark.parametrize("index", [1, 4])
+def test_back_to_bench_uses_source_perspective_for_move_receipt(restored, index):
+    from dataclasses import asdict, replace
+
+    import cv2
+    from tasks.weekly.currency_advisor.edge_board import Roster, receipt, signature
+    from tasks.weekly.currency_advisor.protocol import Op
+    from tasks.weekly.currency_advisor.snapshot import Piece, Snapshot
+
+    screen = Screen()
+    row = (605, 747, 889, 1031, 1173, 1315)
+    screen.back_row = lambda: row
+    slot = ui.Slot("bench", 7, ui.BENCH_POINTS[7], True)
+    area = cv2.GaussianBlur(np.random.default_rng(17).integers(0, 255, (96, 92, 3), dtype=np.uint8),
+                            (5, 5), 0.9)
+    screen.crop = lambda _: area
+    screen.slot_mark = lambda _: area[25:86, 16:76]
+    screen.card_equipment = lambda _: 0
+    # 模拟同一张卡在后台的横向拉伸、左右倾斜和约四像素的高度差。
+    tilt = -0.07 if index == 1 else 0.07
+    matrix = np.float32([[1.12, tilt, 32.5 - 46 * 1.12 - 52 * tilt], [0, 1.012, -29.4]])
+    mark = cv2.warpAffine(area, matrix, (60, 61))
+    src = f"R{index + 1}"
+    unit = Piece(src, "白露", 1, 0, "R", portrait=signature(mark))
+    before = dict(stage=screen.stage, page="BOARD", capacity=[4, 4], pieces=[asdict(unit)])
+    roster = Roster()
+    roster.restore(before)
+    if not restored:
+        roster.entries[src] = unit, mark
+    moved = roster.identify(screen, slot)
+    assert moved == replace(unit, slot="B8")
+    after = Snapshot(screen.stage, 2, 82, 4, None, (3, 4), None, None, None,
+                     page="BOARD", pieces=(moved,), empty=(src,))
+    op = Op("mv", (src, "B8"))
+    assert receipt(op, before, after) == "verified"
+    assert receipt(op, before, replace(after, empty=())) == "unknown"
+    assert receipt(op, before, replace(after, capacity=(4, 4))) == "unknown"
+    screen.back_row = lambda: ()
+    assert roster.identify(screen, slot) is None
+    screen.back_row = lambda: row
+    area[:] = area[:, ::-1]
+    assert roster.identify(screen, slot) is None
+
+
+@pytest.mark.parametrize("restored", [False, True])
 def test_identical_bench_copies_need_one_vacancy_and_all_other_copies_confirmed(restored):
     from dataclasses import asdict, replace
     from tasks.weekly.currency_advisor.edge_board import Roster, signature
