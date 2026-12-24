@@ -318,6 +318,12 @@
 - `4dc439af` 解析链路实机通过，原 Notebook turn35–40 均有效。tx56–60 均 verified，从 1-7 推进到 1-9。tx61 合成后回执 unknown，recover 16 次均未确认，pending 为 tx61，`interrupted_swap=false`。
 - 修复 `784b2f66` 处理 F1 银框与金框并列时少计一件的问题。1966 项离线测试通过。独立比对 80 张图，仅图 02、03 的 F1 改为 2 件，图 01 仍为 1 件。账本副本仅替换 F1 件数后，两图回执均为 verified。实机尚未验证，交易锁保留。
 
-### R5c 待授权对账
+### R5c 历史对账条目（已由 R6a 关闭，不重复 recover）
 
 获准后，核对同局、身份与状态无变化、仅 tx61 未决且无中断换人时，运行一次 `recover`，回传版本、`recover_poll`、`receipt` 和两锁状态。不重放、不强行解锁或续跑。本文不授予新操作。
+
+## R6a tx61 合成恢复通过，两锁清空
+
+- 日志包为 `R6a_52114952下tx61合成recover通过两锁清空_20261224_1107.zip`，实测 `52114952`。SHA-256 为 `69bdace66b461cb1dbc89d648b971190745c12f1d5954f8815e84c782866c42b`。
+- 原局 1-9 仅运行一次 `recover`。两次 candidate 后，5.652 秒收到 BOARD 的 tx61 `craft verified`。两种材料已消耗，F1 装备数 1→2，pending 为空，`interrupted_swap=false`。
+- `784b2f66` 的 F1 双装备计数实机通过。对账前后两张截图本地均读为 2 件。未重放或续跑，无需重复 recover，本文不授权新操作。
