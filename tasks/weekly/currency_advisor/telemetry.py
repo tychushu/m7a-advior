@@ -28,7 +28,8 @@ class Stats:
         fields = {key: value for key, value in values.items()
                   if key in ("elapsed_ms", "sent", "received", "bytes_out", "bytes_in",
                              "op", "status", "scene", "turn", "trigger", "error")}
-        for key in ("attempts", "polls", "scanned", "reused", "tx", "input_chars", "gear_before", "gear_now", "item_delta"):
+        for key in ("attempts", "polls", "scanned", "reused", "tx", "input_chars", "timeout_ms",
+                    "gear_before", "gear_now", "item_delta"):
             if type(values.get(key)) is int:
                 fields[key] = values[key]
         for key, pattern in (("page", r"[A-Z_]{2,32}"), ("slot", r"[FRB][1-9][0-9]?"),

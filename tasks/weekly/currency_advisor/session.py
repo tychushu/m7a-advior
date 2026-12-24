@@ -98,7 +98,7 @@ class Session:
         start = monotonic()
         request_epoch = message["session_epoch"]
         self.emit("request", scene=message["scene"], turn=message["turn"], stage=stage,
-                  input_chars=len(message["prompt"]))
+                  input_chars=len(message["prompt"]), timeout_ms=round(message["timeout_sec"] * 1000))
         try:
             response = self.advisor.exchange(message, deadline=deadline, check=lease.check)
             lease.check()

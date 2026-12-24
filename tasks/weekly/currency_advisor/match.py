@@ -15,7 +15,7 @@ from .snapshot import Snapshot
 
 
 SETTLED_PAGES = {"HOME", "WEEKLY", "MODES", "REWARD_RECEIPT", "REWARD_LIMIT"}
-# 商店计划会跨页扫描两次，并逐笔核对购买。单次顾问请求仍有独立的 45 秒上限。
+# 商店计划会跨页扫描两次，并逐笔核对购买。顾问决策另有独立时限。
 SHOP_PLAN_SECONDS = 240
 # 整局恢复还可能包含一次换人回滚。实机一次分段拖动曾耗时 40 秒。
 SWAP_RECOVERY_SECONDS = 120

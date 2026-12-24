@@ -16,6 +16,7 @@ from tasks.weekly.currency_advisor.protocol import Op, parse_decision
 from tasks.weekly.currency_advisor.provider import LocalAdvisor
 from tasks.weekly.currency_advisor.snapshot import Card, Piece, Snapshot
 from tasks.weekly.currency_advisor.telemetry import Stats
+from tasks.weekly.currency_advisor.transport import SocketAdvisor
 from utils.pause import PauseController
 
 
@@ -102,6 +103,61 @@ def journal(tmp_path):
 
 def runtime(game, advisor, db, **kw):
     return Runtime(game, advisor, PauseController(), db, "match", wait=NOW, **kw)
+
+
+@pytest.mark.parametrize(("scene", "remaining", "delay", "budget", "accepted"), [
+    (None, 165, 52, 60, True),   # 商店及棋盘合并为 prep_plan，原 45 秒会取消
+    (None, 165, 60, 60, False),
+    (None, 49, 50, 49, False),
+    ("shop_decision", 165, 46, 45, False),
+])
+def test_socket_decision_deadline(journal, monkeypatch, scene, remaining, delay, budget, accepted):
+    clock = [0]
+    monkeypatch.setattr("tasks.weekly.currency_advisor.session.monotonic", lambda: clock[0])
+    game = Game()
+    events, messages = [], []
+
+    def exchange(message, *, deadline, check):
+        if message["kind"] == "advisor_health":
+            return {"ok": True, "pending": False, "ready": True}
+        messages.append(message)
+        if message["kind"] == "cancel":
+            return {"ok": True}
+        assert deadline == budget
+        clock[0] += delay
+        return {"ok": True, "decision": dict(t=message["turn"], ms=3, rg=0, ops=[{"b": 3}])}
+
+    advisor = SocketAdvisor("")
+    monkeypatch.setattr(advisor, "exchange", exchange)
+    run = runtime(game, advisor, journal, emit=Stats(events.append))
+    if accepted:
+        assert run.step(scene=scene, timeout=remaining).status == "verified"
+        assert game.inputs == [{"b": 3}]
+        assert len(messages) == 1
+    else:
+        with pytest.raises(AdvisorError, match="超时"):
+            run.step(scene=scene, timeout=remaining)
+        assert not game.inputs and not journal.pending()
+        assert [m["kind"] for m in messages] == ["advise", "cancel"]
+        assert messages[1]["req_id"] == messages[0]["req_id"]
+    assert messages[0]["scene"] == (scene or "prep_plan")
+    assert messages[0]["timeout_sec"] == budget and messages[0]["rotate_session"] is False
+    assert [e["timeout_ms"] for e in map(json.loads, events) if e["event"] == "request"] == [budget * 1000]
+
+
+def test_socket_prep_correction_shares_deadline(journal, monkeypatch):
+    clock = [0]
+    monkeypatch.setattr("tasks.weekly.currency_advisor.session.monotonic", lambda: clock[0])
+
+    def invalid(message):
+        clock[0] += 48
+        return {"ok": True, "decision": dict(t=message["turn"], ms=1, rg=0, ops=[{"b": 3}])}
+
+    fake = Advisor(invalid, [{"b": 3}])
+    advisor = SocketAdvisor("")
+    monkeypatch.setattr(advisor, "exchange", fake.exchange)
+    assert runtime(Game(), advisor, journal).step().status == "verified"
+    assert [m["timeout_sec"] for m in fake.requests] == [60, 12]
 
 
 def test_readonly_snapshot_requires_neither_browser_nor_journal():
