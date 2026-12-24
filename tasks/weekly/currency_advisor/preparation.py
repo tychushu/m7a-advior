@@ -15,8 +15,8 @@ def _same_node(a, b):
                     ((a.capacity, b.capacity), (a.level, b.level), (a.hp, b.hp))))
 
 
-def switch_panel(capture, tap, current, *, shop, validate=None, emit=silent):
-    """只对持续不变的原面板补点一次。任何过渡帧均取消补点资格。"""
+def switch_panel(capture, tap, current, *, shop, validate=None, emit=silent, allow_encounter=False):
+    """只对持续不变的原面板补点一次。整局首次开店前可交回自动弹出的遭遇页。"""
     source, target = (ui.Page.BOARD, ui.Page.SHOP) if shop else (ui.Page.SHOP, ui.Page.BOARD)
     overflow = not shop and current.page == ui.Page.BENCH_FULL
     if overflow:
@@ -49,6 +49,22 @@ def switch_panel(capture, tap, current, *, shop, validate=None, emit=silent):
              elapsed_ms=round((monotonic() - start) * 1000))
 
     frame = capture()
+    if allow_encounter and shop and frame.page == ui.Page.CHOICE and frame.choice == "遭遇节点":
+        # 进节点时棋盘可能只闪现一帧。遭遇动画先显示标题，卡片出现时节点号已被遮挡。
+        # 尚未点击商店，只等本页加载。已派发输入或执行计划中切页不能走此分支。
+        while (frame.page == ui.Page.CHOICE and frame.choice == "遭遇节点"
+               and frame.stage in (None, stage)):
+            if len(frame.encounter_levels) == len(ui.ENCOUNTER_CENTERS):
+                trace("encounter")
+                return frame
+            if polls >= 6:
+                trace("unconfirmed")
+                raise UnstableFrame("遭遇节点选项未显示完整，未点击商店或选项")
+            sleep(0.20)
+            polls += 1
+            frame = capture()
+        trace("changed")
+        raise ViewChanged("等待遭遇选项时页面或节点已改变，未点击商店")
     point = button(frame)
     if not point or (validate and not validate(frame)):
         trace("changed")

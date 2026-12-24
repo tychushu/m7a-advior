@@ -274,7 +274,8 @@ class EdgeMatch(cw.CurrencyWars):
                 self._next = frame
                 return True
         if visit_shop and frame.find("商店", area=ui.BOARD_SHOP):
-            self._next = switch_panel(self._observe, self._tap, frame, shop=True, emit=self.emit)
+            self._next = switch_panel(self._observe, self._tap, frame, shop=True, emit=self.emit,
+                                      allow_encounter=True)
             return True
         return False
 

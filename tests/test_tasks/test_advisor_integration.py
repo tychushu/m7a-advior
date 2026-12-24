@@ -116,6 +116,60 @@ def test_extra_choice_uses_visible_card(title):
     assert receipt(Op("pick", 1), state.facts(), read_choice(successor)) == "verified"
 
 
+@pytest.mark.parametrize("case", ["ready", "animation", "partial", "different_stage", "other_choice",
+                                  "changed_during_wait", "after_tap"])
+def test_board_shop_preflight_encounter(monkeypatch, case):
+    from tasks.weekly.currency_advisor import preparation
+
+    monkeypatch.setattr(preparation, "sleep", lambda _: None)
+    board = frame(Page.BOARD, board_advance=None, preparation_banner=False, gold=39, shop_open=False,
+                  halo_preview=lambda: False, reward_orbs=lambda: (), texts=lambda _: (),
+                  find=lambda *a, **kw: Label("商店", (1624, 982)))
+    board.stage = "1-7"
+    levels = ((1, Label("遭遇其一", (667, 390))), (3, Label("遭遇其三", (1252, 390))))
+
+    def encounter(visible):
+        return SimpleNamespace(page=Page.CHOICE, stage=None, choice="遭遇节点", encounter_levels=visible,
+                               encounter_refresh_count=1, find=lambda *a, **kw: None, gold=None, squad_health=None)
+
+    ready, partial = encounter(levels), encounter(levels[1:])
+    first = encounter(())
+    if case == "different_stage":
+        first.stage = "1-8"
+    if case == "other_choice":
+        first.choice = "投资环境"
+    frames = {"ready": [ready], "animation": [first, partial, ready], "after_tap": [board, ready],
+              "changed_during_wait": [first, board]}.get(case, [first])
+    driver = EdgeMatch(Lease.acquire(PauseController(), 20))
+    driver.reset("normal", None, Mock())
+    driver.frame = board
+    driver._observe = Mock(side_effect=lambda: frames.pop(0) if frames else partial)
+    driver._tap = Mock()
+    driver.emit = Mock()
+    if case in ("ready", "animation"):
+        assert driver.prepare_board(visit_shop=True)
+        view = driver.observe()
+        assert (view.page, view.title, view.stage) == ("CHOICE", "遭遇节点", None)
+        assert read_choice(ready).choices == ("遭遇其一", "遭遇其三")
+        assert driver.emit.call_args.kwargs["attempts"] == 0
+    else:
+        with pytest.raises(AdvisorError):
+            driver.prepare_board(visit_shop=True)
+        assert driver._next is None
+    assert driver._tap.call_count == int(case == "after_tap")
+    assert driver._observe.call_count <= 8
+
+
+def test_encounter_reread_does_not_renumber_right_card():
+    right = (3, Label("遭遇其三", (1252, 390)))
+    current = frame(Page.CHOICE, choice="遭遇节点", a820=True, encounter_levels=(right,),
+                    find=lambda *a, **kw: None, encounter_refresh_count=1, gold=None, squad_health=None)
+    with pytest.raises(UnstableFrame, match="全部选项"):
+        read_choice(current)
+    current.encounter_levels = (right, (1, Label("遭遇其一", (667, 390))))
+    assert read_choice(current).choices == ("遭遇其一", "遭遇其三")
+
+
 def test_halo_replace_is_never_accepted_as_pick():
     prompt = frame(Page.HALO_REPLACE, find=lambda *names, **kw: Label("取消", (720, 680)) if "取消" in names else None)
     after = read_choice(prompt)

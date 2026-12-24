@@ -63,6 +63,9 @@ def _options(frame):
     if title == "遭遇节点":
         levels = sorted(frame.encounter_levels, key=lambda entry: entry[1].point[0])
         if levels:
+            # 续跑和提交前都要再读页面。漏掉左卡时不能把右卡重新编号成选项 1。
+            if getattr(frame, "a820", False) and len(levels) != len(ui.ENCOUNTER_CENTERS):
+                return ()
             return tuple((label.text, label.point) for _, label in levels)
         easy = frame.find("普通遭遇", "普通挑战", "稳妥迎战", area=(215, 250, 1720, 1005))
         return ((easy.text, easy.point),) if easy else ()
