@@ -311,3 +311,13 @@
 - 首次续跑因初始化草稿未发送报 `advisor_not_ready`。原 Notebook 初始化就绪后，turn34 在 16.844 秒后返回合法 JSON，消息末尾带英文免责声明，扩展报 `advisor_bad_json`。未产生新交易，两锁为空，tx55 仍为 verified。
 - 修复 `4dc439af` 仅在移除按钮后，从文本末尾剥离精确匹配的英文免责声明，仍执行 V4 校验。原样例先失败后通过，扩展 JS 33 项、M7A JS 13 项、提示与解析 Python 2 项通过，两份 `advisor.txt` 一致。
 - 基线缺 `cloud_drive.py` 和 `knowledge/official_config.json`，宿主及知识构建全测未通过。实机待同步并重载扩展、刷新原 Notebook 标签并核实就绪；下一次获准自然交互时确认解析与回执，不重放旧决策。本文不授予新操作。
+
+## R5c 顾问解析通过，tx61 合成仍未确认
+
+- 日志包为 `R5c_9882f771免责声明修复后resume推进至1-9六回合有效tx61合成unknown_recover16次未确认_20261224_1045.zip`，实测 `9882f771`。SHA-256 为 `0f67ae5736c5ae08861bf3ebbe06b31310e0aeaa943fee92dae7a59a844fba87`。
+- `4dc439af` 解析链路实机通过，原 Notebook turn35–40 均有效。tx56–60 均 verified，从 1-7 推进到 1-9。tx61 合成后回执 unknown，recover 16 次均未确认，pending 为 tx61，`interrupted_swap=false`。
+- 修复 `784b2f66` 处理 F1 银框与金框并列时少计一件的问题。1966 项离线测试通过。独立比对 80 张图，仅图 02、03 的 F1 改为 2 件，图 01 仍为 1 件。账本副本仅替换 F1 件数后，两图回执均为 verified。实机尚未验证，交易锁保留。
+
+### R5c 待授权对账
+
+获准后，核对同局、身份与状态无变化、仅 tx61 未决且无中断换人时，运行一次 `recover`，回传版本、`recover_poll`、`receipt` 和两锁状态。不重放、不强行解锁或续跑。本文不授予新操作。
