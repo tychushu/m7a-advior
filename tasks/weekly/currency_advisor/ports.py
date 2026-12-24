@@ -60,6 +60,13 @@ class RailRestoration(Protocol):
         ...
 
 
+@runtime_checkable
+class GardenRestoration(Protocol):
+    def restore_garden(self, target: str) -> None:
+        """仅在奇兽花园已经收起时观察被遮挡的上场位置，不产生输入。"""
+        ...
+
+
 class Backend(Protocol):
     def read(self) -> Snapshot:
         """只读，必须返回新观察。空缺值不得用过期缓存补齐。"""

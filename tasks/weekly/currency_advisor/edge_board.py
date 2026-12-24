@@ -83,7 +83,7 @@ def _matches(frame, slot, unit, mark):
     aligned = None
     if slot.zone == "back":
         aligned = _back_as_bench(area, x)
-    elif (slot.zone == "front" and mark is None and frame.page == ui.Page.BOARD
+    elif (slot.zone == "front" and mark is None and frame.page in (ui.Page.BOARD, ui.Page.PREP_COLLAPSED)
           and "F" in unit.roles and unit.cost is not None and frame.card_cost(slot) == unit.cost
           and unit.gear == frame.card_equipment(slot) == 0
           and frame.card_stars(slot, separate_glow=True) == unit.stars):
@@ -384,6 +384,33 @@ class Roster:
                     candidates.append(unit.slot)
         return candidates[0] if len(candidates) == 1 else ""
 
+    def collapsed_view(self, frame, state, target):
+        """花园收起后只核对上场位置和全盘占用，不开放棋盘动作。"""
+        if (not frame.collapsed_preparation or frame.stage != self.stage or frame.shop_open
+                or frame.preparation_banner or not frame.capacity or frame.duplicate_deployment()):
+            return state
+        slots = frame.slots()
+        if not slots or not frame.field_count_matches(slots):
+            return state
+        occupied, empty, pieces = [], [], []
+        for slot in slots:
+            if slot.blocked or slot.point in frame.locked_bench_slots:
+                return state
+            key = position(slot)
+            if not slot.occupied:
+                empty.append(key)
+                continue
+            stars = frame.card_stars(slot, separate_glow=True)
+            gear = frame.card_equipment(slot)
+            occupied.append((slot.zone, slot.index + 1, stars, gear))
+            if key == target:
+                unit = self.identify(frame, slot)
+                if unit and unit.cost is not None and frame.card_cost(slot) == unit.cost:
+                    pieces.append(unit)
+        return replace(state, gold=frame.gold, level=frame.level, exp=frame.experience,
+                       capacity=frame.capacity, pieces=tuple(pieces), occupied=tuple(occupied),
+                       empty=tuple(empty), allowed=())
+
     def rail_view(self, frame, state):
         """开拓商店启动页遮住前台和人数。只读下方两排，不提供任何操作。"""
         if (not self.entries or self.stage != frame.stage or frame.shop_open
@@ -507,6 +534,8 @@ def _confirm_sale(io, frame, slot, unit, stage):
 
 
 def receipt(op, before, after):
+    if op.code == "mv" and after.page == "PREP_COLLAPSED":
+        return _collapsed_move(op, before, after)
     if op.code == "mv" and after.page == "RAIL_SHOP":
         return "unknown" if rail_move_issue(op, before, after) else "verified"
     if before["page"] == "BENCH_FULL" and after.page == "BOARD":
@@ -534,6 +563,29 @@ def receipt(op, before, after):
             and list(after.capacity) == before["capacity"]):
         return "verified"
     return "unknown"
+
+
+def _collapsed_move(op, before, after):
+    src, dst = op.arg
+    if (before["page"] != "BOARD" or not src.startswith("B") or not dst.startswith("F")
+            or dst not in before["empty"] or after.allowed or after.move_refused or len(after.pieces) != 1
+            or after.gold is None or after.gold != before["gold"] or after.level is None
+            or after.level != before["level"] or not after.exp or list(after.exp) != before["exp"]):
+        return "unknown"
+    old = next((p for p in before["pieces"] if p["slot"] == src), None)
+    unit, = after.pieces
+    if (not old or "F" not in old["roles"] or not unit.portrait or unit.portrait != old["portrait"]
+            or unit.cost is None or unit.cost != old["cost"] or unit.gear is None):
+        return "unknown"
+    zones = {"front": "F", "back": "R", "bench": "B"}
+    expected = {zones[z] + str(i): (stars, gear) for z, i, stars, gear in before["occupied"] or ()}
+    actual = {zones[z] + str(i): (stars, gear) for z, i, stars, gear in after.occupied or ()}
+    if dst in expected or expected.get(src) != (old["stars"], old["gear"]):
+        return "unknown"
+    expected[dst] = expected.pop(src)
+    if actual != expected or set(after.empty) != (set(before["empty"]) - {dst}) | {src}:
+        return "unknown"
+    return move_receipt(op, before, replace(after, page="BOARD"))
 
 
 def rail_move_issue(op, before, after):

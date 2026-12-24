@@ -233,6 +233,75 @@ def test_swap_uses_vacant_bench_then_equips_new_target(game):
                                  (ITEMS[0], CELLS["F1"])]
 
 
+@pytest.mark.parametrize("case", ["ok", "hidden", "missing_expand", "wrong_overlay", "stage", "wrong_card",
+                                  "source_occupied", "gear", "stars", "cost", "capacity", "gold", "level",
+                                  "experience", "another_move", "refused", "one_hit"])
+def test_garden_front_move_recovery_requires_visible_target(game, monkeypatch, case):
+    from tasks.weekly.currency_advisor.edge_board import signature
+    from tasks.weekly.currency_advisor.snapshot import Piece, Snapshot
+
+    screen, db = game
+    unit = Piece("B1", "乙", 1, 0, "F", cost=1, portrait=signature(screen.marks["乙"]))
+    before = Snapshot(screen.stage, 10, 65, 4, (0, 10), (0, 1), (("bench", 1, 1, 0),),
+                      None, None, pieces=(unit,), empty=("F1", "B2"), page="BOARD", allowed=("mv",))
+    tx = db.plan("match", screen.stage, 1, {"mv": ["B1", "F1"]}, before.facts())
+    db.transition(tx, "attempted")
+    db.transition(tx, "unknown", after={"page": "HACK" if case == "wrong_overlay" else "GARDEN",
+                                        "stage": screen.stage})
+    screen.page = ui.Page.PREP_COLLAPSED
+    screen.collapsed_preparation = None if case == "missing_expand" else ui.Label("展开", (490, 40))
+    screen.units = {"F1": "乙"}
+    if case == "hidden":
+        screen.page = ui.Page.GARDEN
+        screen.board_effect_cards = ((ui.Label("燕麦粥", (520, 320)), "速度提升"),)
+    elif case == "stage":
+        screen.stage = "1-3"
+    elif case == "wrong_card":
+        screen.units["F1"] = "甲"
+    elif case == "source_occupied":
+        screen.units["B1"] = "乙"
+    elif case == "another_move":
+        screen.units["B2"] = "甲"
+    elif case == "gear":
+        screen.worn["乙"].append(PRODUCT)
+    elif case == "stars":
+        screen.card_stars = lambda *a, **kw: 2
+    elif case == "cost":
+        screen.card_cost = lambda slot: 2
+    elif case == "capacity":
+        monkeypatch.setattr(Screen, "capacity", property(lambda self: (0, 1)))
+    elif case == "gold":
+        screen.gold += 1
+    elif case == "level":
+        screen.level += 1
+    elif case == "experience":
+        screen.experience = (1, 10)
+    elif case == "refused":
+        screen.duplicate_deployment = lambda: True
+    recovery = run(screen, db)
+    polls = []
+
+    def emit(event, **fields):
+        if event == "recover_poll":
+            polls.append(fields)
+            if case == "one_hit":
+                screen.gold += 1
+
+    recovery.session.emit = emit
+    assert recovery.recover() == ("verified" if case == "ok" else "unknown")
+    assert not screen.events
+    if case == "ok":
+        assert len(polls) == 2 and not db.pending()
+        after = db.history("match", screen.stage)[0].after
+        assert after["page"] == "PREP_COLLAPSED" and not after["allowed"]
+    else:
+        assert db.pending().id == tx
+        if case == "hidden":
+            assert polls[0]["trigger"] == "garden_hidden"
+        if case == "one_hit":
+            assert polls[0]["status"] == "candidate"
+
+
 def _add_rail_bench_copies(screen, monkeypatch, case):
     from tasks.weekly.currency_advisor.edge_board import signature
 

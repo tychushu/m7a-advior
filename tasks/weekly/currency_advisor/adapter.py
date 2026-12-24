@@ -317,6 +317,7 @@ class EdgeBackend(BoundBackend):
         self.device = device
         self.roster = edge_board.Roster()
         self._rail_roster = None
+        self._garden_target = None
         self.reader = EdgeReader(capture_frame, self._read_visible)
         bindings = {}
         for codes, send, receipt in (
@@ -345,10 +346,14 @@ class EdgeBackend(BoundBackend):
     def _read_visible(self, frame):
         if self._rail_roster and frame.page == ui.Page.RAIL_SHOP:
             return read_visible(frame, self._rail_roster)
-        return read_visible(frame, self.roster)
+        state = read_visible(frame, self.roster)
+        if self._garden_target and frame.page == ui.Page.PREP_COLLAPSED:
+            return self.roster.collapsed_view(frame, state, self._garden_target)
+        return state
 
     def prepare(self, check):
         self._rail_roster = None
+        self._garden_target = None
         io = Interaction(self.device, self.reader.capture, self.roster, check, emit=self.emit)
         if isinstance(self.device, EdgeInput):
             self.device.park(check)
@@ -403,7 +408,11 @@ class EdgeBackend(BoundBackend):
 
     def restore(self, facts):
         self._rail_roster = None
+        self._garden_target = None
         self.roster.restore(facts)
+
+    def restore_garden(self, target):
+        self._garden_target = target
 
     def restore_rail(self, facts):
         self._rail_roster = edge_board.Roster()

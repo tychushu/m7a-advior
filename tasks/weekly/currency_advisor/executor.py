@@ -5,7 +5,7 @@ from time import monotonic, sleep
 
 from . import AdvisorError, InvalidPlan, StalePlan, UnstableFrame
 from .planner import History, mergeable, price, validate
-from .ports import Backend, Check, Journal, MultiView, RailRestoration, Restoration, Selection
+from .ports import Backend, Check, GardenRestoration, Journal, MultiView, RailRestoration, Restoration, Selection
 from .protocol import Advice, Op
 from .snapshot import Snapshot
 from .telemetry import silent
@@ -67,6 +67,10 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
             identified = any(p.slot == slot for p in state.pieces)
             fields.update(slot=slot, trigger="target_empty" if slot in state.empty else
                           "target_identified" if identified else "target_unconfirmed")
+            if state.page in ("GARDEN", "PREP_COLLAPSED"):
+                fields["page"] = state.page
+                if state.page == "GARDEN" and slot.startswith("F"):
+                    fields["trigger"] = "garden_hidden"
             if state.page == "RAIL_SHOP" and status == "unknown":
                 from .edge_board import rail_move_issue
                 if issue := rail_move_issue(op, before, state):
@@ -155,6 +159,13 @@ def recover(game: Backend, journal: Journal, match: str, check: Check, wait=Wait
         # 仅在叠层使用原后台位置校正透视。普通战备页仍按首步完成后的卡位区分同名卡。
         if pending and swap and isinstance(game, RailRestoration) and _back_swap_second(journal, swap) == pending:
             game.restore_rail(swap["before"])
+        if (pending and not swap and pending.status == "unknown" and pending.before.get("page") == "BOARD"
+                and pending.after and pending.after.get("page") == "GARDEN"
+                and pending.after.get("stage") == pending.stage and "mv" in pending.action
+                and isinstance(game, GardenRestoration)):
+            src, dst = pending.action["mv"]
+            if src.startswith("B") and dst.startswith("F"):
+                game.restore_garden(dst)
     if confirmed_no_effect is not None:
         if (pending is None or pending.id != confirmed_no_effect or pending.match != match
                 or pending.status not in ("unknown", "attempted")):
