@@ -250,19 +250,30 @@ class Roster:
             scanned += 1
             cost = frame.card_cost(slot)
             detail = _detail(io, frame, slot)
+            precheck = None
             try:
                 if detail_page(detail) != ui.Page.DETAIL or detail.employee_deployment_locked():
                     continue
                 name = detail.employee_name(local=True)
-                # 详情滑入时首帧曾把「白露」读成「日露」。仅扫描补读，不设交易别名。
-                if name == "日露":
+                # 详情滑入首帧可能缺字（爻光→光）或误读白露。仅扫描补读，不设交易别名。
+                if not name or name == "日露":
                     io.emit("navigation", op="detail_name", status="reread", stage=self.stage, slot=key)
+                    expected = "白露" if name == "日露" else None
                     for _ in range(2):
                         fresh = io.frame()
                         if (fresh.stage not in (None, self.stage) or detail_page(fresh) != ui.Page.DETAIL
-                                or fresh.employee_deployment_locked() or fresh.employee_name(local=True) != "白露"):
+                                or fresh.employee_deployment_locked()):
                             raise ViewChanged("角色详情姓名未连续确认，已停止扫描")
-                    detail, name = fresh, "白露"
+                        observed = fresh.employee_name(local=True)
+                        if not observed and not expected:
+                            # 两帧都无姓名，按原流程跳过。刚取的第二帧就是关闭前的复核帧。
+                            precheck = fresh
+                            break
+                        if not observed or observed == "日露" or (expected and observed != expected):
+                            raise ViewChanged("角色详情姓名未连续确认，已停止扫描")
+                        expected = observed
+                    else:
+                        detail, name = fresh, expected
                 if not name:
                     continue
                 name = normalize_name(name)
@@ -274,7 +285,7 @@ class Roster:
                 sale = (_sale_offer(detail, name)[1] or None) if key.startswith("B") and gear == 0 else None
                 unit = Piece(key, name, stars, gear, roles, sale, equipment, cost, token)
             finally:
-                frame = close_detail(io, self.stage, detail, slot=key)
+                frame = close_detail(io, self.stage, detail, slot=key, precheck=precheck)
                 current_slots = available(frame)
                 if (frame.page != initial_page or frame.gold != initial.gold or frame.capacity != initial.capacity
                         or current_slots.get(key) != original):

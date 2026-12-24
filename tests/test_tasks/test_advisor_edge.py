@@ -1018,19 +1018,24 @@ def test_shop_closes_only_after_verified_purchase_and_new_plan(game):
     assert screen.events[:2] == [offer_point, collapse]
 
 
-@pytest.mark.parametrize("second,third", [("白露", "白露"), ("日露", "日露"), ("白露", "丙")])
-def test_scan_rechecks_suspect_first_name_before_recording(game, second, third):
+@pytest.mark.parametrize("first,second,third,expected", [
+    ("日露", "白露", "白露", "白露"), ("日露", "日露", "日露", None), ("日露", "白露", "丙", None),
+    # R6b 详情滑入时只读到“光”，employee_name 拒绝残缺的单字。
+    (None, "爻光", "爻光", "爻光"), (None, "爻光", "白露", None), (None, "爻光", None, None),
+    (None, "日露", None, None), (None, None, None, None), (None, None, "爻光", None),
+])
+def test_scan_rechecks_suspect_first_name_before_recording(game, first, second, third, expected):
     from copy import copy
     from tasks.weekly.currency_advisor import ViewChanged
 
     screen, db = game
     screen.stage = "1-3"
-    names = iter(["日露", second, third])
+    names = iter([first, second, third])
     reads = []
 
     def capture():
         if screen.page == ui.Page.DETAIL and screen.selected == "F1":
-            name = next(names, "白露" if second == third == "白露" else "日露")
+            name = next(names, expected or first)
             reads.append(name)
             frame = copy(screen)
             frame.employee_name = lambda **kw: name
@@ -1040,11 +1045,15 @@ def test_scan_rechecks_suspect_first_name_before_recording(game, second, third):
 
     runtime = run(screen, db)
     runtime.game.reader.capture = capture
-    if second == third == "白露":
+    if expected:
         result = runtime.step()
-        assert reads == ["日露", "白露", "白露", "白露"]
-        assert next(p.name for p in result.state.pieces if p.slot == "F1") == "白露"
-        assert db.load_scan("match")["units"]["F1"]["name"] == "白露"
+        assert reads == [first, expected, expected, expected]
+        assert next(p.name for p in result.state.pieces if p.slot == "F1") == expected
+        assert db.load_scan("match")["units"]["F1"]["name"] == expected
+    elif first is None and second is None:
+        result = runtime.step()
+        assert reads == [None, None]
+        assert all(p.slot != "F1" for p in result.state.pieces)
     else:
         with pytest.raises(ViewChanged):
             runtime.step()

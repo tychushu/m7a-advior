@@ -52,7 +52,7 @@ def _same_panel(frame, panel, stage, name):
     return _identity(frame, panel) == name
 
 
-def close(io, stage, opened, *, slot="", resume=False):
+def close(io, stage, opened, *, slot="", resume=False, precheck=None):
     """首次和补点前均重新取帧。过渡、身份变化和迟到回执不能触发额外点击。"""
     panel = detail_page(opened)
     if (not stage or panel not in PANELS or opened.stage not in (None, stage)
@@ -62,7 +62,7 @@ def close(io, stage, opened, *, slot="", resume=False):
     if resume and not name:
         raise AdvisorError("未核实残留的角色详情，已停止输入")
     start = monotonic()
-    frame = io.frame()
+    frame = io.frame() if precheck is None else precheck
     attempts = polls = 0
     previous = None
 
