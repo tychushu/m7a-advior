@@ -232,11 +232,15 @@ def send(op, before, frame, io):
     io.drag(*points)
 
     def prompt(f):
+        from ..currency_wars_ui import A820_RECIPES
+
         if f.page != Page.INVENTORY_CRAFT or f.stage != before.stage or not f.inventory_craft_prompt:
             return False
         _, _, recipe = f.inventory_craft_prompt
         observed = Counter(x for x in recipe.ingredients if x)
-        return (recipe.name == result and observed == Counter(parts))
+        recipes = A820_RECIPES if f.a820 else RECIPES
+        name = recipe.name or (recipes.get(frozenset(recipe.ingredients)) if all(recipe.ingredients) else None)
+        return name == result and observed == Counter(parts)
 
     # 等待失败时保留现场，账本可根据库存核对，不重发。
     prompt_frame = io.wait(prompt)
@@ -265,6 +269,14 @@ def send(op, before, frame, io):
 
 def receipt(op, before, after):
     """只用实际库存、次数和卡位变化核对，合成后未穿戴可返回 partial。"""
+    if (op.code == "craft" and before.get("page") == "BOARD" and after.page == "INVENTORY_CRAFT"
+            and after.stage == before.get("stage") and after.gold is not None
+            and after.gold == before.get("gold")):
+        parts = tuple(op.arg[:-1])
+        product = next((name for a, b, name in before["recipes"] if sorted((a, b)) == sorted(parts)), None)
+        if product and any(name == product and Counter((a, b)) == Counter(parts)
+                           for a, b, name in after.recipes):
+            return "no_effect"
     if after.stage != before.get("stage") or after.page != before.get("page"):
         return "unknown"
     old = Counter(x for x in before["inventory"] if x not in dict(before.get("tools", ())))

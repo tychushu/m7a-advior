@@ -89,6 +89,18 @@ def _visible(frame, roster=None):
                          frame.capacity, None, None, None, page="BENCH_FULL",
                          allowed=("xp",) if can_buy else (), xp_cost=xp)
         return (roster or edge_board.Roster()).enrich(frame, state)
+    if frame.page == ui.Page.INVENTORY_CRAFT:
+        prompt = frame.inventory_craft_prompt
+        if frame.preparation_banner or not frame.stage or frame.gold is None or not prompt:
+            raise UnstableFrame("请等待背包装备合成确认浮层稳定")
+        _, _, recipe = prompt
+        parts = tuple(p for p in recipe.ingredients if p)
+        recipes = ui.A820_RECIPES if frame.a820 else ui.RECIPES
+        name = recipe.name or (recipes.get(frozenset(parts)) if len(parts) == 2 else None)
+        confirmed = ((*parts, name),) if len(parts) == 2 and name else ()
+        return Snapshot(frame.stage, frame.gold, frame.squad_health, frame.level, frame.experience,
+                        frame.capacity, None, None, None, recipes=confirmed,
+                        page="INVENTORY_CRAFT", allowed=())
     choice = edge_choices.read_choice(frame)
     if choice is not None:
         if frame.page == ui.Page.RAIL_SHOP and roster:

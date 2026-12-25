@@ -2351,3 +2351,101 @@ def test_sale_tolerates_first_poll_unreadable_name_but_rejects_second(game, name
         assert SELL not in screen.events
         assert checks[-1]["status"] == "rejected" and checks[-1]["trigger"] == expected_trigger
     assert not db.pending()
+
+
+def test_craft_prompt_infers_product_from_ingredients_when_preview_name_missing(game):
+    from tasks.weekly.currency_advisor import adapter, edge_items
+    from tasks.weekly.currency_advisor.protocol import Op
+    from tasks.weekly.currency_advisor.snapshot import Piece, Snapshot
+
+    screen, _ = game
+    prompt_frame = SimpleNamespace(
+        image=screen.image,
+        page=ui.Page.INVENTORY_CRAFT,
+        stage="3-1",
+        gold=35,
+        squad_health=92,
+        level=9,
+        experience=(12, 84),
+        capacity=(9, 9),
+        preparation_banner=False,
+        a820=True,
+        inventory_craft_prompt=((1706, 404), (1821, 403),
+                                ui.Equipment(None, ("折叠小刀", "蓝钻"))),
+    )
+    state = adapter.read_visible(prompt_frame)
+    assert state.page == "INVENTORY_CRAFT" and state.allowed == ()
+    assert state.recipes == (("折叠小刀", "蓝钻", "连击星徽"),)
+
+    # 验证 send() 内部的 prompt 等待兜底：recipe.name 为 None 时可由材料反推连击星徽并点击确认
+    events = []
+    before = Snapshot("3-1", 35, 92, 9, (12, 84), (9, 9), (("front", 4, 1, 0),), None, None,
+                      pieces=(Piece("F4", "甲", 1, 0, "F"),),
+                      inventory=("折叠小刀", "蓝钻"),
+                      recipes=(("折叠小刀", "蓝钻", "连击星徽"),), page="BOARD")
+    stock_state = ["initial"]
+
+    class FakeIO:
+        def check(self): pass
+        def ensure_target(self, f, key, b):
+            return ui.Slot("front", 3, (1200, 420), True)
+        def drag(self, a, b):
+            events.append(("drag", a, b))
+            stock_state[0] = "prompt"
+        def wait(self, predicate):
+            if stock_state[0] == "prompt":
+                assert predicate(prompt_frame) is True
+                return prompt_frame
+            after = SimpleNamespace(page=ui.Page.BOARD, stage="3-1", a820=True)
+            assert predicate(after) is True
+            return after
+        def click(self, point):
+            events.append(("click", point))
+            stock_state[0] = "crafted"
+
+    old_inv = edge_items.inventory
+    old_tools = edge_items._tools
+    edge_items._tools = lambda f: {}
+    edge_items.inventory = lambda f: (
+        (((1800, 300), "折叠小刀"), ((1800, 380), "蓝钻"))
+        if stock_state[0] == "initial" else (((1800, 300), "连击星徽"),)
+    )
+    try:
+        edge_items.send(Op("craft", ("折叠小刀", "蓝钻", "F4")), before,
+                        SimpleNamespace(page=ui.Page.BOARD, stage="3-1", a820=True), FakeIO())
+    finally:
+        edge_items.inventory = old_inv
+        edge_items._tools = old_tools
+    assert ("click", (1821, 403)) in events
+    assert len([e for e in events if e[0] == "drag"]) == 2
+
+
+@pytest.mark.parametrize(("recipes", "gold", "stage", "expected"), [
+    ((("折叠小刀", "蓝钻", "连击星徽"),), 35, "3-1", "no_effect"),
+    ((("折叠小刀", "折叠小刀", "其他"),), 35, "3-1", "unknown"),
+    ((("折叠小刀", "蓝钻", "连击星徽"),), 34, "3-1", "unknown"),
+    ((("折叠小刀", "蓝钻", "连击星徽"),), 35, "3-2", "unknown"),
+])
+def test_craft_recover_closes_no_effect_on_matching_inventory_craft_overlay(game, recipes, gold, stage, expected):
+    from tasks.weekly.currency_advisor.adapter import EdgeBackend
+    from tasks.weekly.currency_advisor.controller import Runtime
+    from tasks.weekly.currency_advisor.executor import Wait
+    from tasks.weekly.currency_advisor.snapshot import Piece, Snapshot
+
+    _, db = game
+    before = Snapshot("3-1", 35, 92, 9, (12, 84), (9, 9), (("front", 4, 1, 0),), None, None,
+                      pieces=(Piece("F4", "甲", 1, 0, "F"),),
+                      inventory=("折叠小刀", "蓝钻"),
+                      recipes=(("折叠小刀", "蓝钻", "连击星徽"),), page="BOARD").facts()
+    tx = db.plan("match", "3-1", 78, {"craft": ["折叠小刀", "蓝钻", "F4"]}, before)
+    db.transition(tx, "attempted")
+    db.transition(tx, "unknown", after=None, reason="dispatch")
+    overlay = Snapshot(stage, gold, 92, 9, (12, 84), (9, 9), None, None, None,
+                       recipes=recipes, page="INVENTORY_CRAFT", allowed=())
+    backend = EdgeBackend(SimpleNamespace(), lambda: overlay)
+    backend.reader = lambda: overlay
+    backend.observe = lambda: overlay
+    rt = Runtime(backend, SimpleNamespace(), PauseController(), db, "match", wait=Wait(0, 0, 5))
+    status = rt.recover(rollback_swap=True)
+    assert status == expected
+    assert (db.pending() is None) == (expected == "no_effect")

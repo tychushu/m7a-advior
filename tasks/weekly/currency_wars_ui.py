@@ -307,7 +307,7 @@ def _equipment_icon_patterns():
         if name in ("反螺旋舞步", "蓄能帆", "生命之环"):
             # 以内侧图案定位，给装备格内的少量偏移留出余量。
             images += (images[-1][5:-5, 5:-5], images[-1][8:-8, 8:-8])
-        if name == DREAM_EMBLEM or name in ("冷笑话引擎", "动能激发剑", "很硬的甲", "痛觉阻断芯片", "永动机", "杀红眼"):
+        if name.endswith("星徽") or name in ("冷笑话引擎", "动能激发剑", "很硬的甲", "痛觉阻断芯片", "永动机", "杀红眼"):
             # 使用背包中放大后的内部图案，避开角标和裁切边缘。
             inventory_art = cv2.resize(art, (56, 56), interpolation=cv2.INTER_AREA)
             images += (inventory_art[10:-10, 10:-10], inventory_art[14:-14, 14:-14])
