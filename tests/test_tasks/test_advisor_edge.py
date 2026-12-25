@@ -2086,3 +2086,46 @@ def test_recover_strategy_one_matching_read_keeps_lock(game):
     backend = EdgeBackend(screen, lambda: next(frames))
     assert recover(backend, db, "match", lambda: None, Wait(0, 0, 2)) == "unknown"
     assert db.pending().status == "unknown" and not screen.events
+
+
+@pytest.mark.parametrize("fault", ["none", "both_match", "bench_only", "wrong_face", "original_changed",
+                                   "gear", "copy_gear", "cost", "role", "extra_move", "source_occupied",
+                                   "other_name", "different_stage", "unreadable"])
+def test_equipped_back_to_bench_needs_same_copy_and_unique_move(monkeypatch, fault):
+    from dataclasses import asdict, replace
+    from tasks.weekly.currency_advisor import edge_board as eb
+    from tasks.weekly.currency_advisor.snapshot import Piece
+    from tasks.weekly.currency_wars_strategy import Slot
+
+    rng = np.random.default_rng(109)
+    face, different = rng.integers(0, 256, (2, 61, 60, 3), dtype=np.uint8)
+    source = Piece("R3", "爻光", 1, 1, "R", equipment=("和平手枪",), cost=3, portrait=eb.signature(different))
+    copy = Piece("B7", "爻光", 1, 0, "R", cost=3, portrait=eb.signature(face))
+    if fault == "other_name":
+        copy = replace(copy, name="其他")
+    roster = eb.Roster()
+    roster.restore(dict(stage="2-4", pieces=[asdict(source), asdict(copy)]))
+    slots = {
+        "R3": Slot("back", 2, (889, 667), fault == "source_occupied"),
+        "B3": Slot("bench", 2, (690, 912), True),
+        "B7": Slot("bench", 6, (1190, 912), True),
+    }
+    if fault == "extra_move":
+        slots["B4"] = Slot("bench", 3, (815, 912), True)
+    monkeypatch.setattr(eb, "available", lambda _: slots)
+    monkeypatch.setattr(eb, "_matches", lambda f, s, u, m:
+                        fault == "both_match" or fault == "bench_only" and u.slot == "B7")
+    frame = SimpleNamespace(
+        page=ui.Page.BOARD, stage="2-5" if fault == "different_stage" else "2-4",
+        card_equipment=lambda s: (1 if fault == "copy_gear" else 0) if s.index == 6 else
+        (None if fault == "unreadable" else 0 if fault == "gear" else 1),
+        card_stars=lambda s, **kw: 1, card_cost=lambda s: 2 if fault == "cost" else 3,
+        card_role=lambda s: (fault == "role", True),
+        slot_mark=lambda p: face if p == (691, 912) and fault != "wrong_face" else different,
+        slot_portrait_score=lambda p, mark: 0.5 if fault == "original_changed" else 0.96,
+    )
+    result = roster.identify(frame, slots["B3"])
+    if fault in ("none", "both_match", "bench_only"):
+        assert result == replace(source, slot="B3")
+    else:
+        assert result is None

@@ -117,7 +117,8 @@ def equipment_count(frame, slot):
             groups[-1][1] = column
         else:
             groups.append([column, column])
-    center = x + (x - 960) * 0.04 - left
+    # 备席是平面卡槽，装备在卡片正下方。只有场上卡需要横向透视校正。
+    center = x - left if slot.zone == "bench" else x + (x - 960) * 0.04 - left
     matches = [(start, end) for start, end in groups if start - 12 <= center <= end + 12]
     if matches:
         width = matches[0][1] - matches[0][0] + 1

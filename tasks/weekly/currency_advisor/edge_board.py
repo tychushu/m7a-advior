@@ -325,6 +325,45 @@ class Roster:
                 return None
         return self.entries[source][0]
 
+    def _equipped_copy(self, frame, slot, stars, matches):
+        """只认后台唯一撤回的带装卡。原备席同名裸卡须仍在原位，并能互证肖像。"""
+        slots = available(frame)
+        occupied = {k for k, s in slots.items() if s.occupied}
+        vacated = self.entries.keys() - occupied
+        if occupied - self.entries.keys() != {position(slot)} or len(vacated) != 1:
+            return None
+        source = vacated.pop()
+        if source not in slots or not source.startswith("R"):
+            return None
+        unit = self.entries[source][0]
+        if (unit.gear != 1 or len(unit.equipment) != 1 or unit.stars != stars or unit.cost is None
+                or "R" not in unit.roles or any(p.name != unit.name for p in matches)):
+            return None
+        copies = [p for p, _ in self.entries.values() if p.name == unit.name and p.slot != source]
+        if len(copies) != 1:
+            return None
+        other = copies[0]
+        if (not other.slot.startswith("B") or other.gear != 0 or other.equipment
+                or (other.stars, other.cost, other.roles) != (stars, unit.cost, unit.roles)):
+            return None
+        original = slots[other.slot]
+        if frame.card_equipment(original) != 0 or frame.card_stars(original, separate_glow=True) != stars:
+            return None
+        for card in (slot, original):
+            front, back = frame.card_role(card)
+            if frame.card_cost(card) != unit.cost or ("F" if front else "") + ("R" if back else "") != unit.roles:
+                return None
+        if frame.slot_portrait_score(slot.point, frame.slot_mark(original.point)) < 0.90:
+            return None
+        # 备席格中心取整可能相差一像素。仍要求命中原备席摘要，且不能命中异名卡。
+        x, y = slot.point
+        tokens = {signature(frame.slot_mark((x + dx, y))) for dx in (-1, 0, 1)}
+        hits = {p.slot for p, _ in self.entries.values() if p.portrait and any(
+            token and (int(token, 16) ^ int(p.portrait, 16)).bit_count() <= 24 for token in tokens)}
+        if other.slot in hits and hits <= {other.slot, source}:
+            return unit
+        return None
+
     def _restored_bench(self, frame, slot, stars):
         """重启后原位肖像未命中时，避免灰度和缩小图像两次取整翻转微弱的明暗差。"""
         # 溢出解除时原位可能已经自动补入新卡，不能据此追认原角色。
@@ -367,10 +406,17 @@ class Roster:
                     return self._restored_bench(frame, slot, stars)
         if not matches and key in self.entries:
             return self._restored_bench(frame, slot, stars)
-        if not matches or len({u.name for u in matches}) != 1:
+        if len({u.name for u in matches}) > 1:
             return None
         gear = frame.card_equipment(slot)
-        unit = matches[0] if len(matches) == 1 else self._moved_copy(frame, slot, matches, stars, gear)
+        if (gear == 1 and frame.page == ui.Page.BOARD and slot.zone == "bench"
+                and key not in self.entries and not self.overflow
+                and (len(matches) != 1 or matches[0].slot.startswith("B") and matches[0].gear == 0)):
+            unit = self._equipped_copy(frame, slot, stars, matches)
+        elif not matches:
+            return None
+        else:
+            unit = matches[0] if len(matches) == 1 else self._moved_copy(frame, slot, matches, stars, gear)
         if unit is None:
             return None
         unchanged = gear == unit.gear and stars == unit.stars

@@ -212,3 +212,15 @@ def test_r3_investment_new_edges_are_local_and_bilateral(marks, expected):
     draw.rectangle((760, 300, 780, 780), fill="white")
     draw.rectangle((1140, 400, 1160, 520), fill="white")
     assert _outline(before, Frame(image, ())) == expected
+
+
+@pytest.mark.parametrize("zone,offset,count", [
+    ("bench", -2, 1), ("bench", -11, 0), ("back", -11, 1), ("bench", 40, 0),
+])
+def test_bench_equipment_uses_card_center_without_board_perspective(zone, offset, count):
+    image = Image.new("RGB", (1920, 1080), (24, 22, 40))
+    draw = ImageDraw.Draw(image)
+    x = 690 + offset
+    draw.rectangle((x - 17, 974, x + 17, 1008), outline=(160, 156, 185), width=2)
+    draw.line((x - 10, 984, x + 9, 994), fill=(200, 190, 230), width=6)
+    assert Frame(image, ()).card_equipment(Slot(zone, 2, (690, 912), True)) == count
