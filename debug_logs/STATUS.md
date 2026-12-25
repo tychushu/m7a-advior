@@ -421,5 +421,17 @@
 - 离线验证：三张 R6l/R6m 1080p 原图（`21-05-40`、`21-06-59`、`21-25-01`）均完整识别 `13/13` 张棋子（含 `R4 千冶·刃`）；基于 `21-25-01` 原图与临时账本模拟 `Runtime.recover(rollback_swap=True)` 派发唯一一次 `{"mv": ["B3", "R3"]}`，返回 `rolled_back` 并清空 `pending` 与 `interrupted_swap`。全量回归（`tests/test_tasks/` + `tests/test_module/test_advisor_input.py`）5580 项通过（43 skipped）。
 - 下一步实机操作指引（呼应下方 `##人工提示`）：拉取包含 `a11d7bca` 的 `main`，保留原局 2-4、原 Notebook 对话和账本（确认 `pending=[]`、`interrupted_swap=true`、7/8、Lv.8 2/72、金币 35、B3 爻光带和平手枪），运行 `resume` 触发 `restore_swap()` 自动将 `B3→R3` 回滚并清空 `interrupted_swap`，随后自然继续推进整局直至结算或出现新异常；回传实测提交、回滚回执、两锁状态及续跑日志包。
 
+## R6n tx110 回滚通过并推进至 2-5，修复双龙吟叠层上场回执与换人对账
+
+- 日志包为 `R6n_4cf062f6_tx110回滚清空换人锁_推进2-5_tx111-121通过_tx122触发双龙吟回执未知_recover未确认_20261224_2252.zip`，实测 `4cf062f6`。SHA-256 为 `b718785b6ae511dd7a5ae99406cb3918e3b57f8363e74da16512a1496dee144c`。
+- `a11d7bca` 实机验证通过：`tx110` 一次 `{"mv":["B3","R3"]}` 回滚 `verified` 并清空 `interrupted_swap`；`resume` 推进 2-4→2-5，turn57–60 全部有效，`tx111–121` 全部 `verified`。
+- 新阻塞：`tx122`（`mv B5→F4`，将 `丹恒·饮月` 移至前台，属于换人 `swap [B5, F4]` 第二步）触发【双龙吟】选择层（`Page.DRAGON_BOND`，`召唤/治疗/连击/反击`）。该叠层遮挡前台与人数，但顶部/底部资源与整排备席清晰可见且精确守恒（`B5` 已空，其余 5 张占位与 `before` 一致）；此前仅对 `RAIL_SHOP` 做了叠层回执与换人对账，导致 `tx122` 判 `unknown`、两锁保留。
+- 修复 `3213c66f`：
+  1. `edge_board.py` 新增 `Roster.dragon_bond_view` 与 `dragon_bond_move_issue`，并在 `receipt` 中支持 `丹恒·饮月` 从备席移至前台触发 `DRAGON_BOND` 叠层时的资源与备席守恒验收（不改变正常选羁绊时的空 `roster` 读取）；
+  2. `adapter.py` 在 `DRAGON_BOND` 分支挂载 `roster.dragon_bond_view`；
+  3. `executor.py` 扩展 `_swap_second` / `_front_swap_second`、`recover()`、`Executor.run()` 及恢复诊断日志，与 `RAIL_SHOP` 一致地在触发 `DRAGON_BOND` 后清空换人锁并立即返回 `replan` 衔接顾问 `choice_pick`。
+- 离线验证：顾问回归测试（`tests/test_tasks/test_advisor_*.py` + `tests/test_module/test_advisor_input.py`）631 项全部通过。基于 R6n 两张 1080p 原图（`22-48-23`、`22-50-26`）与临时账本离线回放真实 `EdgeBackend` + `Runtime.recover(rollback_swap=True)`：返回 `verified`、`tx122` 转为 `verified`（`reason=recover`）、`pending` 与 `interrupted_swap` 两锁清空、零游戏输入；随后清空 `roster.entries` 可读标准 `DRAGON_BOND` `Snapshot`（`('召唤', '治疗', '连击', '反击')`，`allowed=('pick',)`）。
+- 下一步实机操作指引（呼应下方 `##人工提示`）：拉取包含 `3213c66f` 的 `main`，保留原局 2-5【双龙吟】选择层现场、原 Notebook 对话和账本（确认 `pending=[{id:122,unknown}]`、`interrupted_swap=true`、金币 45、Lv.8 4/72），直接运行 `resume` 自动核实 `tx122` 并清空两锁，随后由顾问自动完成【双龙吟】选羁绊并继续推进整局直至结算或出现新异常；回传实测提交、`tx122` 回执、双龙吟选择回执、两锁状态及续跑日志包。
+
 ##人工提示
 - 阻塞问题不要重复请求人工授权，本轮联调尽可能先实现一次全流程完整对局由顾问决策、M7A操作。
