@@ -45,6 +45,31 @@ def read_before_input(game, check, wait):
         return game.read()
 
 
+XP_NO_EFFECT_LIVE_POLLS = 4
+XP_NO_EFFECT_RECOVER_POLLS = 3
+XP_NO_EFFECT_LIVE_SECONDS = 8.0
+
+
+def _xp_unchanged(before: dict, state: Snapshot | None) -> bool:
+    """核心 XP 事实在同节点棋盘下完全一致时为真，忽略无关 pieces/occupied 抖动。"""
+    if state is None:
+        return False
+    if not before.get("stage") or state.stage != before["stage"]:
+        return False
+    if before.get("page") not in ("BOARD", "BENCH_FULL") or state.page != before["page"]:
+        return False
+    if None in (state.gold, state.level, state.exp, state.xp_cost,
+                before.get("gold"), before.get("level"), before.get("exp"), before.get("xp_cost")):
+        return False
+    if (state.gold != before["gold"] or state.level != before["level"]
+            or list(state.exp) != list(before["exp"]) or state.xp_cost != before["xp_cost"]):
+        return False
+    if state.capacity is not None and before.get("capacity") is not None:
+        if list(state.capacity) != list(before["capacity"]):
+            return False
+    return True
+
+
 def _xp_diagnostic(before, state):
     """仅描述一次读数，不能证明交易未生效或授权重试。"""
     if state is None:
@@ -62,12 +87,13 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
     """两次连续一致的业务回执才落定。动画、旧帧或单次 OCR 漏读均不算成功。"""
     start = monotonic()
     previous = current = None
+    unchanged_xp = 0
 
     def progress(status, state=None):
         if recovery_stage is None:
             return
         fields = {}
-        if op.code == "xp" and status == "unknown":
+        if op.code == "xp" and status in ("unknown", "no_effect"):
             fields["trigger"] = _xp_diagnostic(before, state)
         elif state is not None and op.code == "eq":
             item, slot = op.arg
@@ -107,6 +133,7 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
         except UnstableFrame:
             progress("unstable")
             previous = None
+            unchanged_xp = 0
             continue
         check()
         observed = before | {"_selection": evidence} if isinstance(evidence, Selection) else before
@@ -119,6 +146,18 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
             outcome = "unknown"
         if outcome == "partial" and op.code not in ("craft", "pick"):
             outcome = "unknown"
+        if op.code == "xp" and outcome == "unknown" and _xp_unchanged(before, current):
+            unchanged_xp += 1
+            min_polls = XP_NO_EFFECT_RECOVER_POLLS if recovery_stage is not None else XP_NO_EFFECT_LIVE_POLLS
+            min_seconds = 0.0 if recovery_stage is not None or wait.interval == 0 else XP_NO_EFFECT_LIVE_SECONDS
+            if unchanged_xp >= min_polls and monotonic() - start >= min_seconds:
+                trigger = _xp_diagnostic(before, current)
+                progress("no_effect", current)
+                emit("receipt", op=op.code, tx=tx, status="no_effect", polls=index + 1, page=current.page,
+                     stage=current.stage, elapsed_ms=round((monotonic() - start) * 1000), trigger=trigger)
+                return "no_effect", current
+        else:
+            unchanged_xp = 0
         progress("candidate" if outcome != "unknown" else "unknown", current)
         if outcome in ("verified", "no_effect", "partial") and previous == (outcome, current):
             # 现场转场由本轮派发前后连续观察确认。重启后不能把另一个可辨认节点算作本次回执。
@@ -233,11 +272,18 @@ def recover(game: Backend, journal: Journal, match: str, check: Check, wait=Wait
             raise AdvisorError("人工确认的交易编号或对局不匹配")
         # 人工核对也不能跳过原盘面比对。只能处理明确指定的一笔，绝不自动补点。
         move = _equipment_move(journal, pending) if not swap and isinstance(game, EquipmentCheck) else None
+        is_xp = "xp" in pending.action
         for _ in range(2):
             check()
             current = game.read_equipment_check(pending.before, *move) if move else game.read()
             facts = current.facts()
-            if facts != pending.before:
+            if is_xp:
+                if not _xp_unchanged(pending.before, current):
+                    missing = object()
+                    changed = sorted(k for k in ("stage", "page", "gold", "level", "exp", "xp_cost", "capacity")
+                                     if facts.get(k, missing) != pending.before.get(k, missing))
+                    raise AdvisorError("当前盘面与交易前不同，不能确认未生效（差异字段：" + "、".join(changed) + "）")
+            elif facts != pending.before:
                 # 仅报告已知字段名，不输出肖像、装备或账本内容。
                 missing = object()
                 changed = sorted(k for k in Snapshot.__dataclass_fields__
@@ -378,6 +424,8 @@ class Executor:
             raise
         refused = op.code == "mv" and status == "no_effect" and state.move_refused
         reason = "illegal_move" if refused else ""
+        if op.code == "xp" and status == "no_effect":
+            reason = _xp_diagnostic(facts, state)
         if status == "verified" and isinstance(evidence, Selection):
             reason = "selection_confirmed"
         mark(status, state, reason)

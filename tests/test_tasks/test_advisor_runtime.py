@@ -101,8 +101,8 @@ def journal(tmp_path):
         yield db
 
 
-def runtime(game, advisor, db, **kw):
-    return Runtime(game, advisor, PauseController(), db, "match", wait=NOW, **kw)
+def runtime(game, advisor, db, wait=NOW, **kw):
+    return Runtime(game, advisor, PauseController(), db, "match", wait=wait, **kw)
 
 
 @pytest.mark.parametrize(("scene", "remaining", "delay", "budget", "accepted"), [
@@ -677,30 +677,129 @@ def test_image_failure_text_only_and_telemetry(journal, code):
     assert not any("private" in e or "prompt" in e for e in events)
 
 
-@pytest.mark.parametrize(("changes", "trigger"), [
-    ({}, "xp_snapshot_unchanged"),
-    ({"capacity": None}, "xp_values_unchanged"),
-    ({"gold": None}, "xp_incomplete"),
-    ({"gold": 63}, "xp_values_changed"),
-    ({"exp": (26, 52)}, "xp_values_changed"),
-    ({"stage": "2-5"}, "xp_context_changed"),
+@pytest.mark.parametrize(("changes", "trigger", "expected"), [
+    ({}, "xp_snapshot_unchanged", "no_effect"),
+    ({"capacity": None}, "xp_values_unchanged", "no_effect"),
+    ({"pieces": (Piece("F1", "甲", 1, 0, "F"),)}, "xp_values_unchanged", "no_effect"),
+    ({"gold": None}, "xp_incomplete", "unknown"),
+    ({"gold": 63}, "xp_values_changed", "unknown"),
+    ({"exp": (26, 52)}, "xp_values_changed", "unknown"),
+    ({"capacity": (6, 7)}, "xp_values_unchanged", "unknown"),
+    ({"xp_cost": 2}, "xp_values_unchanged", "unknown"),
+    ({"stage": "2-5"}, "xp_context_changed", "unknown"),
+    ({"page": "SHOP"}, "xp_context_changed", "unknown"),
 ])
-def test_xp_diagnostics_do_not_authorize_replay(journal, changes, trigger):
+def test_xp_recover_auto_closes_only_unchanged_core_facts(journal, changes, trigger, expected):
+    from tasks.weekly.currency_advisor.executor import XP_NO_EFFECT_RECOVER_POLLS
+
     game = Game(stage="2-4", page="BOARD", shop=None, gold=67, level=7, exp=(22, 52), xp_cost=4)
     game.fail[0] = "stale"
     logs = []
-    with pytest.raises(AdvisorError, match="回执不明"):
-        runtime(game, Advisor([{"xp": 8}]), journal, emit=Stats(logs.append)).step()
+    live_wait = Wait(0, 0, 6)
+    result = runtime(game, Advisor([{"xp": 8}]), journal, wait=live_wait, emit=Stats(logs.append)).step()
+    assert result.status == "no_effect" and result.spent == 0
+    assert journal.pending() is None and game.inputs == [{"xp": 8}]
     receipt = next(e for e in map(json.loads, logs) if e["event"] == "receipt")
-    assert receipt["trigger"] == "xp_snapshot_unchanged" and receipt["valid_rate"] == 1
+    assert receipt["status"] == "no_effect" and receipt["trigger"] == "xp_snapshot_unchanged"
+    assert receipt["valid_rate"] == 1
+
+    # 重新构造一条未决 xp 交易以验证 recover() 路径
+    before = game.state.facts()
+    tx = journal.plan("match", "2-4", 99, {"xp": 8}, before)
+    journal.transition(tx, "attempted")
+    journal.transition(tx, "unknown", after=None, reason="observation")
     pending = journal.pending()
-    game.state = replace(game.state, **changes)
+    target = replace(game.state, **changes)
+    reads = [0]
+    original_read = game.read
+
+    def read_with_flicker():
+        reads[0] += 1
+        if expected == "no_effect" and reads[0] == 2:
+            raise UnstableFrame("偶发读帧不稳定")
+        return target
+
+    game.read = read_with_flicker
     logs.clear()
-    assert runtime(game, Advisor(), journal, emit=Stats(logs.append)).recover() == "unknown"
+    status = runtime(game, Advisor(), journal, wait=live_wait, emit=Stats(logs.append)).recover()
+    game.read = original_read
+    assert status == expected
     rows = [e for e in map(json.loads, logs) if e["event"] in ("recover_poll", "receipt")]
-    assert len(rows) == NOW.polls + 1
-    assert all(e["trigger"] == trigger and "valid_rate" not in e for e in rows)
-    assert journal.pending() == pending and game.inputs == [{"xp": 8}]
+    if expected == "no_effect":
+        assert journal.pending() is None
+        assert rows[-1]["event"] == "receipt" and rows[-1]["status"] == "no_effect"
+        assert rows[-1]["trigger"] == trigger and "valid_rate" not in rows[-1]
+        assert rows[-1]["polls"] == XP_NO_EFFECT_RECOVER_POLLS + 2
+    else:
+        assert journal.pending() == pending
+        assert len(rows) == live_wait.polls + 1
+        assert all(e["trigger"] == trigger and "valid_rate" not in e for e in rows)
+    assert game.inputs == [{"xp": 8}]
+
+
+def test_xp_live_respects_time_window_and_delayed_effect_and_partial_spent(journal, monkeypatch):
+    from tasks.weekly.currency_advisor import executor
+
+    # 1. 连续点击第 1 次成功、第 2 次未生效：不重放第 2 次，保留 spent=2（与 Game.dispatch 扣费一致）
+    live_wait = Wait(0, 0, 6)
+    game = Game(stage="2-4", page="BOARD", shop=None, gold=67, level=7, exp=(48, 52), xp_cost=2)
+    game.fail[1] = "stale"
+    result = runtime(game, Advisor([{"xp": 9}]), journal, wait=live_wait).step()
+    assert result.status == "no_effect" and result.spent == 2
+    assert game.inputs == [{"xp": 9}, {"xp": 9}]
+    assert journal.pending() is None
+
+    # 2. 延迟生效（前 3 轮未变，第 4 轮生效并升到目标等级）不会误判 no_effect
+    game2 = Game(stage="2-4", page="BOARD", shop=None, gold=67, level=7, exp=(48, 52), xp_cost=4)
+    base = game2.state
+    calls = [0]
+    original_dispatch = game2.dispatch
+
+    def delayed_dispatch(op, before, check):
+        calls[0] = 0
+        game2.inputs.append(op.wire())
+
+    def delayed_read():
+        calls[0] += 1
+        if calls[0] <= 3:
+            return base
+        return replace(base, gold=63, level=8, exp=(0, 72))
+
+    game2.dispatch = delayed_dispatch
+    game2.read = delayed_read
+    res2 = runtime(game2, Advisor([{"xp": 8}]), journal, wait=live_wait).step()
+    assert res2.status == "verified" and res2.spent == 4
+    game2.dispatch = original_dispatch
+
+    # 3. 生产 interval > 0 时必须满足 XP_NO_EFFECT_LIVE_SECONDS 才自动结案
+    clock = [0.0]
+    monkeypatch.setattr(executor, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(executor, "sleep", lambda s: clock.__setitem__(0, clock[0] + 1.0))
+    game3 = Game(stage="2-4", page="BOARD", shop=None, gold=67, level=7, exp=(22, 52), xp_cost=4)
+    game3.fail[0] = "stale"
+    logs = []
+    res3 = runtime(game3, Advisor([{"xp": 8}]), journal,
+                   wait=Wait(grace=0.35, interval=0.2, polls=16), emit=Stats(logs.append)).step()
+    assert res3.status == "no_effect" and journal.pending() is None
+    rec = next(e for e in map(json.loads, logs) if e["event"] == "receipt")
+    assert rec["status"] == "no_effect" and rec["polls"] >= 8
+
+
+def test_xp_manual_confirmed_no_effect_ignores_pieces_but_checks_core(journal):
+    game = Game(stage="2-4", page="BOARD", shop=None, gold=67, level=7, exp=(22, 52), xp_cost=4)
+    before = game.state.facts()
+    tx = journal.plan("match", "2-4", 1, {"xp": 8}, before)
+    journal.transition(tx, "attempted")
+    journal.transition(tx, "unknown", after=None, reason="observation")
+    run = runtime(game, Advisor(), journal)
+    # 核心字段变化仍被拒
+    game.state = replace(game.state, gold=63)
+    with pytest.raises(AdvisorError, match="gold"):
+        run.recover(confirmed_no_effect=tx)
+    # 无关 pieces 变化允许人工确认未生效
+    game.state = replace(game.state, gold=67, pieces=())
+    assert run.recover(confirmed_no_effect=tx) == "no_effect"
+    assert journal.pending() is None
 
 
 def test_manual_no_effect_requires_identity_and_unchanged_facts(journal):

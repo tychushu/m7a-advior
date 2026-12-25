@@ -2242,3 +2242,31 @@ def test_dragon_bond_move_receipt_verifies_only_danheng_bench_to_front(fault):
         return
     outcome = eb.receipt(Op("mv", ("B5", "F4")), before, after)
     assert outcome == ("verified" if fault is None else "unknown")
+
+
+def test_maybe_discard_console_throttles_and_swallows_errors(monkeypatch):
+    from tasks.weekly.currency_advisor import adapter
+
+    clock = [1000.0]
+    calls = []
+    monkeypatch.setattr(adapter, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(adapter, "_last_console_discard", 0.0)
+
+    def execute_cdp_cmd(cmd, params):
+        calls.append((cmd, params))
+        if len(calls) == 2:
+            raise RuntimeError("cdp failed")
+
+    cloud_game = SimpleNamespace(execute_cdp_cmd=execute_cdp_cmd)
+    adapter._maybe_discard_console(cloud_game)
+    assert len(calls) == 1 and calls[0] == ("Runtime.discardConsoleEntries", {})
+
+    # 150 秒内节流不重复触发
+    clock[0] += adapter.CONSOLE_DISCARD_INTERVAL - 1
+    adapter._maybe_discard_console(cloud_game)
+    assert len(calls) == 1
+
+    # 超过 150 秒再次触发且异常不向上传播
+    clock[0] += 2
+    adapter._maybe_discard_console(cloud_game)
+    assert len(calls) == 2

@@ -760,3 +760,46 @@ def test_notebook_starts_with_first_real_choice_and_stays_across_planes(db):
     assert first["choices"] == ["甲", "乙"]
     assert not any(m["rotate_session"] for m in advisor.requests)
     assert len({m["session_epoch"] for m in advisor.requests}) == 1
+
+
+@pytest.mark.parametrize("spent", [4, 0])
+def test_board_no_effect_replans_without_aborting_and_stalls_guard_remains(db, spent):
+    from tasks.weekly.currency_advisor.executor import Result
+
+    game = Game()
+    game.view = BOARD
+    game.prepare_board = lambda visit_shop: False
+    board = replace(game.read(), page="BOARD")
+    runtime = Mock()
+    runtime.session.context = {"goal": "保血"}
+    results = [Result("no_effect", board, spent=spent), Result("verified", board)]
+    runtime.step.side_effect = results
+    reports = []
+    flow = MatchFlow(game, db, lambda match: runtime, Lease.acquire(game.control, 60),
+                     series="original", mode="normal", kind="resume", report=reports.append)
+    # 第二次 verified 后触发无推进保护而退出，证明第一次 no_effect 已被放行进入下一轮
+    with pytest.raises(AdvisorError, match="next_turn"):
+        runtime.step.side_effect = [
+            Result("no_effect", board, spent=spent),
+            AdvisorError("next_turn"),
+        ]
+        flow._play(runtime)
+    assert runtime.step.call_count == 2
+    assert any("动作未生效" in m for m in reports)
+
+
+def test_board_repeated_zero_spent_no_effect_hits_stall_guard(db):
+    from tasks.weekly.currency_advisor.executor import Result
+
+    game = Game()
+    game.view = BOARD
+    game.prepare_board = lambda visit_shop: False
+    board = replace(game.read(), page="BOARD")
+    runtime = Mock()
+    runtime.session.context = {"goal": "保血"}
+    runtime.step.return_value = Result("no_effect", board, spent=0)
+    flow = MatchFlow(game, db, lambda match: runtime, Lease.acquire(game.control, 60),
+                     series="original", mode="normal", kind="resume")
+    with pytest.raises(AdvisorError, match="连续多次没有进展"):
+        flow._play(runtime)
+    assert runtime.step.call_count == 6

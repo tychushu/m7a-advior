@@ -19,6 +19,23 @@ from .snapshot import Snapshot
 from .telemetry import silent
 
 
+CONSOLE_DISCARD_INTERVAL = 150.0
+_last_console_discard = 0.0
+
+
+def _maybe_discard_console(cloud_game):
+    """定期清理浏览器控制台引用，缓解 Edge V8 堆单调上涨；非阻塞且异常不影响抓帧。"""
+    global _last_console_discard
+    now = monotonic()
+    if now - _last_console_discard < CONSOLE_DISCARD_INTERVAL:
+        return
+    _last_console_discard = now
+    try:
+        cloud_game.execute_cdp_cmd("Runtime.discardConsoleEntries", {})
+    except Exception:
+        pass
+
+
 def capture() -> Frame:
     from module.game import cloud_game
     from module.ocr import ocr
@@ -27,6 +44,7 @@ def capture() -> Frame:
     raw = cloud_game._take_browser_screenshot()
     if not raw:
         raise UnstableFrame("未读取到当前 Edge 云游戏画面")
+    _maybe_discard_console(cloud_game)
     image = cloud_game._decode_screenshot(raw).convert("RGB")
     frame = Frame.from_ocr(image, ocr.recognize_multi_lines(np.asarray(image)) or ())
     # 开启 S2 额外装备模板和特殊选项的识别，策略仍由顾问提供。
