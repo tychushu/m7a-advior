@@ -48,5 +48,20 @@
   - 两张 R6v 1080p 原图（`error_2026-12-25_04-15-13_454180.png`、`04-17-10_793777.png`）配合临时目录账本（含 `tx165 verified`、`tx166 unknown`、`interrupted_swap`）离线回放真实 `EdgeBackend` + `Runtime.recover(rollback_swap=True)`：两图均在第 2 次轮询返回 `status=verified`、`tx166` 转为 `verified`（`reason=recover`）、`pending` 与 `interrupted_swap` 均清空，零游戏输入、零顾问请求；清空 `roster.entries` 后 `backend.read()` 稳定读出 `SVAROG_MODIFICATION` `Snapshot`（`choices=('反击模组', '导弹模组', '响指模组')`、`allowed=('pick',)`）。
 - 下一步本机实机操作指引（呼应下方 `##人工提示`）：本机工作区已包含 `7538b442`，保持 Edge 窗口可见（`visibilityState === "visible"`）与原 Notebook 对话，保留原局 `3-1`【机心巧匠】模态现场（`pending=[{id:166,status:unknown}]`、`interrupted_swap=true`、166 条），**无需**手动点选或人工确认，直接运行 `resume` 自动核实 `tx166` 清空两锁并交由顾问完成【机心巧匠】三选一后继续推进 `3-1` 直至整局结算或新异常。
 
+## R6w 定位并屏蔽机心巧匠暗化模态下 BOARD_HP 误读抖动
+
+- 日志包为 `R6w_4a1ba632_7538b442机心巧匠实机resume自动对账16次unstable候选_两锁未清_20261225_0435.zip`，实测 `4a1ba632`。SHA-256 为 `a95819c70056e76e6ec7c3a9badcc3c16ce1cd8e5e1bdb1054830abd6e304f0c`。
+- 根因（经 R6w 全部 48 帧实机日志与原图 `04-32-29` 审计实证）：
+  - `'3-1'`、`'机心巧匠'`、`'反击模组'`、`'导弹模组'`、`'响指模组'`、`'Lv.9'`、`'12/84'`、`'35'` 均 **48/48 帧稳定**，3 个价格 `'0'` 为 **144/144 帧稳定**，金币 `'35'` 为 **48/48 帧稳定**；`7538b442` 实际已在第 3/6/7/8/15/16 轮验收通过（`status="candidate"`）；
+  - **唯一抖动源**：`SVAROG_MODIFICATION` 暗化模态压暗了右上角 `BOARD_HP`（`(1422, 62, 1491, 100)`），局部 `squad_health` 48 帧内在 `92`（28 次）、`22`（13 次）、`2`（5 次）、`82`（1 次）与低置信度回退 `None`（29 次）之间剧烈跳变：同轮 3 帧内跳变导致 10 轮 `unstable`，相邻两轮 `candidate` 的 `hp` 不同导致 `_observe` 无法确认连续一致；且后续 `choice_pick` 也会误传错误血量。
+- 修复 `3045e995`：
+  1. `tasks/weekly/currency_advisor/edge_events.py` 在 `read()` 中对 `Page.SVAROG_MODIFICATION` 屏蔽被模态压暗的 `squad_health`（返回 `hp=None`），消除多帧投票抖动、避免向顾问传递错误血量，并省去每帧无效回退 OCR；
+  2. `tasks/weekly/currency_advisor/executor.py` 在 `recover_poll` 中，当 `status == "candidate"` 且 `page in ("DRAGON_BOND", "SVAROG_MODIFICATION")` 时输出 `trigger="overlay_verified"`（替代误导性的 `target_unconfirmed`）；
+  3. `tests/test_tasks/test_advisor_special_choices.py` 新增 `test_svarog_read_omits_dimmed_hp_for_multiframe_stability`。
+- 离线验证：
+  - 顾问回归测试集（`tests/test_tasks/test_advisor_*.py` + `tests/test_module/test_advisor_input.py`）：`706` 项全部通过（10.75s，0 failed）。
+  - 三张 R6v/R6w 1080p 原图**交替混播**离线回放（`04-15-13` 原 `hp=92`、`04-32-29` 原 `hp=22`、`04-17-10` 原 `hp=92`，临时目录账本 + 真实 3 帧投票 `EdgeBackend` + `Runtime.recover(rollback_swap=True)`）：第 2 次轮询即返回 `status=verified`（两次 `recover_poll` 均为 `('candidate', 'overlay_verified', 'SVAROG_MODIFICATION')`），`tx166` 转为 `verified`（`reason=recover`），`pending` 与 `interrupted_swap` 均清空，零游戏输入、零顾问请求；清空 `roster.entries` 后交替读取三图稳定返回 `SVAROG_MODIFICATION` `Snapshot`（`hp=None`、`choices=('反击模组', '导弹模组', '响指模组')`、`allowed=('pick',)`）。
+- 下一步本机实机操作指引（呼应下方 `##人工提示`）：本机工作区及 `origin/main` 均已同步至最新提交（含 `3045e995`），保持 Edge 窗口可见（`visibilityState === "visible"`）与原 Notebook 对话，保留原局 `3-1`【机心巧匠】模态现场（`pending=[{id:166,status:unknown}]`、`interrupted_swap=true`、166 条），**无需**手动点选或人工确认，直接运行 `resume` 即可在第 2 轮自动核实 `tx166` 清空两锁并交由顾问完成【机心巧匠】三选一后继续推进整局直至结算或新异常。
+
 ##人工提示
 - 阻塞问题不要重复请求人工授权，本轮联调尽可能先实现一次全流程完整对局由顾问决策、M7A操作。
