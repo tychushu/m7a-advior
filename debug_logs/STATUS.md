@@ -33,5 +33,20 @@
   - R6u 1080p 原图离线回放（`error_2026-12-25_03-53-53_593597.png`，临时目录账本 + 真实 `EdgeBackend` + `Runtime.recover(rollback_swap=True)`）：稳定解析 `stage=3-1 page=BOARD gold=35 level=9 exp=(12, 84) cap=(9, 9) inventory=('折叠小刀', '蓝钻', '冶金炉') F4=丹恒·饮月(1星,gear=1) pieces=17(before=18)`，第 3 次轮询返回 `status=no_effect`（`trigger=craft_values_unchanged`、`reason=recover`），`pending` 与 `interrupted_swap` 均清空，零游戏输入、零顾问请求。
 - 下一步本机实机操作指引（呼应下方 `##人工提示`）：本机工作区已包含 `95490168`，保持 Edge 窗口可见（`visibilityState === "visible"`）与原 Notebook 对话，核对原局 `3-1` 棋盘（9/9、HP92、Lv.9 12/84、金币 35、`pending=[{id:164,status:unknown}]`、`interrupted_swap=false`、164 条），**无需**人工确认，直接运行 `resume` 自动对账将 `tx164` 结案为 `no_effect` 清锁并继续推进 `3-1` 直至整局结算或出现新异常。
 
+## R6v tx164 自动 no_effect 清锁通过，支持机心巧匠（SVAROG_MODIFICATION）叠层上场回执与换人对账
+
+- 日志包为 `R6v_9ac6f34c_tx164自动no_effect清锁_tx165通过_tx166mv弹出机心巧匠SVAROG_MODIFICATION_unknown_recover未清锁_20261225_0420.zip`，实测 `9ac6f34c`。SHA-256 为 `7af154c166d72b6e6d54df1c2dad4fb207db4df6815af5b6581aa8d8ffcf7140`。
+- `95490168` 实机验证通过：`tx164` 在重连后的 `3-1 BOARD` 经 3 次只读轮询（`11.532s`、`trigger=craft_values_unchanged`）自动结案为 `no_effect` 并清空 `pending`（未使用 `M7A_ADVISOR_CONFIRMED_NO_EFFECT`）；随后 `tx165 mv R3→B8` `verified`。
+- 新阻塞根因（`tx166 mv B5→R3`）：将备席 `B5 克拉拉`（5 费前后排 `roles="FR"`，`机心巧匠` 唯一成员）移至后台 `R3`（换人 `swap [B5, R3]` 第二步）触发【机心巧匠】三选一改装模态（`Page.SVAROG_MODIFICATION`，选项 `反击模组 / 导弹模组 / 响指模组`）。两张 1080p 原图中顶部/底部资源（`stage=3-1, gold=35, level=9, exp=(12, 84)`）与整排备席清晰可见且精确守恒（`B5` 已空，其余 8 张占位与 `tx166.before` 的 `(stars, gear)` 一致，含 `B2` 均为 `gear=None`）；此前仅覆盖了 `RAIL_SHOP` 与 `DRAGON_BOND`，导致 `tx166` 判 `unknown`、`pending` 与 `interrupted_swap` 两锁保留。
+- 修复 `7538b442`：
+  1. `tasks/weekly/currency_advisor/edge_board.py` 在 `Roster` 中提取复用 `_bench_overlay_view()` 并新增 `svarog_view()` 与 `svarog_move_issue()`，在 `receipt()` 中支持克拉拉从备席上场（前台或后台）触发 `SVAROG_MODIFICATION` 时的资源与备席守恒验收；
+  2. `tasks/weekly/currency_advisor/adapter.py` 在 `_visible()` 的 `Page.SVAROG_MODIFICATION` 分支挂载 `roster.svarog_view()`；
+  3. `tasks/weekly/currency_advisor/executor.py` 在 `_observe`、`recover()` 与 `Executor.run()` 中扩展支持 `SVAROG_MODIFICATION`（兼容前台或后台换人第二步），与 `RAIL_SHOP`/`DRAGON_BOND` 一致地清空换人锁并立即交还 `replan` 衔接顾问选择；
+  4. 新增单元测试 `test_svarog_move_receipt_verifies_only_clara_bench_to_field` 与 `test_svarog_swap_second_step_recovers_and_clears_swap`。
+- 离线验证：
+  - 顾问回归测试集（`tests/test_tasks/test_advisor_*.py` + `tests/test_module/test_advisor_input.py`）：`705` 项全部通过（`test_advisor_runtime.py` 129 passed，0 failed）。
+  - 两张 R6v 1080p 原图（`error_2026-12-25_04-15-13_454180.png`、`04-17-10_793777.png`）配合临时目录账本（含 `tx165 verified`、`tx166 unknown`、`interrupted_swap`）离线回放真实 `EdgeBackend` + `Runtime.recover(rollback_swap=True)`：两图均在第 2 次轮询返回 `status=verified`、`tx166` 转为 `verified`（`reason=recover`）、`pending` 与 `interrupted_swap` 均清空，零游戏输入、零顾问请求；清空 `roster.entries` 后 `backend.read()` 稳定读出 `SVAROG_MODIFICATION` `Snapshot`（`choices=('反击模组', '导弹模组', '响指模组')`、`allowed=('pick',)`）。
+- 下一步本机实机操作指引（呼应下方 `##人工提示`）：本机工作区已包含 `7538b442`，保持 Edge 窗口可见（`visibilityState === "visible"`）与原 Notebook 对话，保留原局 `3-1`【机心巧匠】模态现场（`pending=[{id:166,status:unknown}]`、`interrupted_swap=true`、166 条），**无需**手动点选或人工确认，直接运行 `resume` 自动核实 `tx166` 清空两锁并交由顾问完成【机心巧匠】三选一后继续推进 `3-1` 直至整局结算或新异常。
+
 ##人工提示
 - 阻塞问题不要重复请求人工授权，本轮联调尽可能先实现一次全流程完整对局由顾问决策、M7A操作。
