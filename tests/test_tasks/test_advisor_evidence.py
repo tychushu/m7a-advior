@@ -96,7 +96,8 @@ def reward_frame(collected, cost=5):
 
 
 @pytest.mark.parametrize("case", [
-    "slow_park", "slow_approach", "late_approach", "late_frame", "late_park", "no_receipt", "match_timeout",
+    "slow_events", "slow_events_timeout", "slow_park", "slow_approach", "late_approach",
+    "late_frame", "late_park", "no_receipt", "match_timeout",
 ])
 def test_edge_reward_sweep_uses_one_bounded_drag(monkeypatch, case):
     clock = SimpleNamespace(now=0.0)
@@ -105,11 +106,17 @@ def test_edge_reward_sweep_uses_one_bounded_drag(monkeypatch, case):
     for module in (cw, cdp_input, edge_input):
         monkeypatch.setattr(module, "time", clock)
     monkeypatch.setattr(session, "monotonic", clock.monotonic)
+    monkeypatch.setattr(adapter, "monotonic", clock.monotonic)
     events = []
+    moves = []
+    slow_events = case.startswith("slow_events")
 
     def dispatch(command, event):
         assert command == "Input.dispatchMouseEvent"
-        if not events:
+        if slow_events and event["type"] == "mouseMoved":
+            moves.append((event["x"], event["y"], event["buttons"]))
+            clock.sleep(5.01 if case == "slow_events" else 7)
+        elif not events:
             # 实机移开指针约需 5 秒。命令返回前可能已经过了动作或整局时限。
             clock.sleep(25 if case == "late_park" else 5.541)
         elif case in ("slow_approach", "late_approach") and len(events) <= 2:
@@ -129,13 +136,22 @@ def test_edge_reward_sweep_uses_one_bounded_drag(monkeypatch, case):
 
     def capture():
         clock.sleep(25 if case == "late_frame" else 0.5)
-        return after if "mouseReleased" in events and case != "no_receipt" else before
+        return after if "mouseReleased" in events and case not in ("no_receipt", "slow_events_timeout") else before
 
     driver._capture = capture
-    if case in ("slow_park", "slow_approach"):
+    if slow_events:
+        # observe 已经停靠过，随后 prepare_board 复读画面。仅移动事件持续阻塞。
+        driver._input().park(driver.lease.check)
+    if case in ("slow_park", "slow_approach", "slow_events"):
         assert not driver.prepare_board(False)
         assert driver.frame is after
-    elif case == "no_receipt":
+        if slow_events:
+            assert moves[:4] == [(12, 12, 0), (1275, 280, 0), (1320, 280, 1), (1408, 280, 1)]
+            assert viewport.call_count == 2
+            assert driver._input().slow_parked()
+            clock.sleep(11)
+            assert not driver._input().slow_parked()
+    elif case in ("no_receipt", "slow_events_timeout"):
         with pytest.raises(cw.CurrencyWarsReceiptTimeout):
             driver.prepare_board(False)
     else:

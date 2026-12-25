@@ -170,6 +170,7 @@ class EdgeInput:
         self.device = device
         self.viewport = viewport
         self.click_seconds = click_seconds
+        self._slow_park = None
         self.timing = timing or DragTiming(0.05, 0.10, 0.08, 0.45, 0.10, 0.10)
 
     def park(self, check):
@@ -180,22 +181,44 @@ class EdgeInput:
             if self.viewport:
                 self.viewport()
                 check()
-            if self.device.mouse_move(12, 12) is False:
+            if self._move_to_corner() is False:
                 raise AdvisorError("指针未能移出卡牌区域")
 
-    def drag(self, src, dst, check):
+    def _move_to_corner(self):
+        self._slow_park = None
+        started = monotonic()
+        result = self.device.mouse_move(12, 12)
+        finished = monotonic()
+        if result is True and finished - started >= 1:
+            self._slow_park = finished
+        return result
+
+    def slow_parked(self):
+        return (self._slow_park is not None and monotonic() - self._slow_park < 10
+                and (self.device.last_x, self.device.last_y) == (12, 12))
+
+    def drag(self, src, dst, check, *, via=None):
         from .edge_input import drag_timing
         from .edge_input import input_guard
 
-        self.park(check)
-        with drag_timing(self.timing), input_guard(check):
+        if via is not None and self.slow_parked():
+            # 复用刚完成的停靠，仍需验证视口和控制权。
+            with input_guard(check):
+                check()
+                if self.viewport:
+                    self.viewport()
+        else:
+            via = None
+            self.park(check)
+        self._slow_park = None
+        with drag_timing(self.timing, via=via), input_guard(check):
             check()
             try:
                 if self.device.mouse_drag(*src, *dst) is False:
                     raise AdvisorError("拖动未确认")
             finally:
                 check()
-                self.device.mouse_move(12, 12)
+                self._move_to_corner()
 
     def click(self, point, check, *, hold=0):
         from .edge_input import input_guard

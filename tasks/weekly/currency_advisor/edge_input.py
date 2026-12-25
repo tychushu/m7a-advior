@@ -64,11 +64,11 @@ class _DragUnavailable(Exception):
 
 
 @contextmanager
-def drag_timing(timing: DragTiming):
+def drag_timing(timing: DragTiming, *, via=None):
     """在当前执行上下文中启用分段拖拽。"""
     if not isinstance(timing, DragTiming):
         raise TypeError("timing 必须为 DragTiming")
-    token = _drag_timing.set(timing)
+    token = _drag_timing.set((timing, via))
     try:
         yield
     finally:
@@ -127,9 +127,11 @@ class CdpInput(BaseCdpInput):
         return True
 
     def mouse_drag(self, start_x, start_y, end_x, end_y, duration=0.5, end_pause=0.0, repeats=1):
-        timing = _drag_timing.get()
-        if timing is None:
+        config = _drag_timing.get()
+        if config is None:
             return super().mouse_drag(start_x, start_y, end_x, end_y, duration, end_pause, repeats)
+
+        timing, via = config
 
         def dispatch(event_type, buttons):
             self.cloud_game.execute_cdp_cmd("Input.dispatchMouseEvent", {
@@ -144,12 +146,12 @@ class CdpInput(BaseCdpInput):
 
         try:
             for _ in range(repeats):
-                self._timed_drag(start_x, start_y, end_x, end_y, timing, dispatch)
+                self._timed_drag(start_x, start_y, end_x, end_y, timing, dispatch, via)
             return True
         except _DragUnavailable:
             return False
 
-    def _timed_drag(self, start_x, start_y, end_x, end_y, timing, dispatch):
+    def _timed_drag(self, start_x, start_y, end_x, end_y, timing, dispatch, via):
         def check():
             pause_ctl.check_stop()
             if not self._has_driver() or input_deadline_reached(time.monotonic()):
@@ -167,6 +169,13 @@ class CdpInput(BaseCdpInput):
 
         def move(x1, y1, x2, y2, seconds, buttons):
             started = time.monotonic()
+            if via is not None:
+                # 慢速奖励球横扫仅发送起点、球心和终点，避免每段先重复发送当前位置。
+                check()
+                self.last_x, self.last_y = x2, y2
+                dispatch("mouseMoved", buttons)
+                wait(max(0, seconds - (time.monotonic() - started)))
+                return
             while True:
                 check()
                 progress = min(1.0, (time.monotonic() - started) / seconds) if seconds else 1.0
@@ -194,6 +203,8 @@ class CdpInput(BaseCdpInput):
             distance = math.hypot(dx, dy)
             fraction = min(1.0, 8 / distance) if distance else 1.0
             mid_x, mid_y = start_x + dx * fraction, start_y + dy * fraction
+            if via is not None:
+                mid_x, mid_y = via
             move(start_x, start_y, mid_x, mid_y, timing.start_drag, 1)
             move(mid_x, mid_y, end_x, end_y, timing.move, 1)
             wait(timing.end_hold)

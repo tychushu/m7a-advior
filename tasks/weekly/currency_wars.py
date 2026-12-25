@@ -2073,7 +2073,7 @@ class CurrencyWars:
                 if found := collectable(f):
                     # 球体会漂移，每次横扫都使用最新的坐标。
                     swept = x, y = found[0]
-                    return (max(1275, x - 86), y), (min(1638, x + 88), y)
+                    return ui.reward_sweep_points(x, y)
                 return None
 
             def blocked(f):

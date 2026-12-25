@@ -122,7 +122,14 @@ class EdgeMatch(cw.CurrencyWars):
         self._check_budget()
         if frame is not self.frame or frame.page != page:
             raise cw.CurrencyWarsActionUnready("未确认备战棋盘，取消拖动")
-        return self._dispatch_input(self._input().drag, start, end, self.lease.check,
+        device = self._input()
+        # 仅对最新画面中能反查到同一枚奖励球的横扫启用，普通拖动照旧。
+        if page == Page.BOARD and isinstance(device, adapter.EdgeInput) and device.slow_parked():
+            for orb in frame.reward_orbs():
+                if ui.reward_sweep_points(*orb) == (start, end):
+                    return self._dispatch_input(device.drag, start, end, self.lease.check, via=orb,
+                                                mark_sent=mark_sent, before_input=before_drag)
+        return self._dispatch_input(device.drag, start, end, self.lease.check,
                                     mark_sent=mark_sent, before_input=before_drag)
 
     def observe(self):

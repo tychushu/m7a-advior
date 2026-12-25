@@ -208,6 +208,10 @@ CHOICES = (
 )
 
 
+def reward_sweep_points(x: int, y: int) -> tuple[Point, Point]:
+    return (max(1275, x - 86), y), (min(1638, x + 88), y)
+
+
 def point(label: "Label | None") -> Point | None:
     return label.point if label is not None else None
 
