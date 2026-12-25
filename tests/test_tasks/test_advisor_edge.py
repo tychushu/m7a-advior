@@ -2353,6 +2353,45 @@ def test_sale_tolerates_first_poll_unreadable_name_but_rejects_second(game, name
     assert not db.pending()
 
 
+@pytest.mark.parametrize(("frames", "expected_ok", "expected_status", "expected_polls"), [
+    (["gear", "ok", "ok"], True, "verified", 3),
+    (["gear", "gear", "ok"], False, "rejected", 2),
+])
+def test_sale_tolerates_first_poll_transient_equipment_but_rejects_second(
+    game, frames, expected_ok, expected_status, expected_polls
+):
+    from copy import copy
+    from tasks.weekly.currency_advisor.executor import NotSent
+
+    screen, db = game
+    screen.sell_price = 1
+    samples = iter(frames)
+    checks = []
+    runtime = run(screen, db, {"s": 1})
+    runtime.game.emit = lambda event, **data: checks.append(data) if data.get("op") == "sale_check" else None
+
+    def capture():
+        if screen.page != ui.Page.DETAIL or screen.events.count(CELLS["B1"]) != 2:
+            return screen
+        frame = copy(screen)
+        if next(samples, frames[-1]) == "gear":
+            frame.equipped_slots = lambda: (np.array([[[0]], [[255]]]),)
+        return frame
+
+    runtime.game.reader.capture = capture
+    if expected_ok:
+        assert runtime.step().status == "verified"
+        assert screen.events.count(SELL) == 1
+        assert checks[0]["status"] == "reread" and checks[0]["trigger"] == "equipment"
+        assert checks[-1]["status"] == expected_status and checks[-1]["polls"] == expected_polls
+    else:
+        with pytest.raises(NotSent):
+            runtime.step()
+        assert SELL not in screen.events and not db.pending()
+        assert checks[-1]["status"] == expected_status and checks[-1]["trigger"] == "equipment"
+        assert checks[-1]["polls"] == expected_polls
+
+
 def test_craft_prompt_infers_product_from_ingredients_when_preview_name_missing(game):
     from tasks.weekly.currency_advisor import adapter, edge_items
     from tasks.weekly.currency_advisor.protocol import Op

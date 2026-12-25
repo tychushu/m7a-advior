@@ -678,6 +678,11 @@ def _confirm_sale(io, frame, slot, unit, stage):
             break
         button, price, reason = _sale_offer(detail, expected_name)
         if not button:
+            if reason == "equipment" and polls == 1:
+                previous = None
+                io.emit("navigation", op="sale_check", status="reread", trigger=reason,
+                        stage=stage, slot=key, polls=polls)
+                continue
             break
         if price is None:
             previous = None
