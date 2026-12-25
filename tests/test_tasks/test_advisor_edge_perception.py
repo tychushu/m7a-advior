@@ -286,3 +286,42 @@ def test_privileged_equipment_boxes_counted_under_highlight_glow(count):
             # 模拟第 3 格左下角深色“0”角标。
             draw.rectangle((cx - 21, y + 83, cx - 8, y + 99), fill=(22, 22, 30))
     assert Frame(image, ()).card_equipment(Slot("back", 2, (x, y), True)) == count
+
+
+@pytest.mark.parametrize("variant, expected", [("pair", 2), ("open", 1), ("solid", 1)])
+def test_pale_gold_bright_icon_pairs_with_gold_equipment(variant, expected):
+    image = Image.new("RGB", (1920, 1080), (75, 62, 162))
+    draw = ImageDraw.Draw(image)
+    x, y = 1173, 405
+    center = x + (x - 960) * 0.04
+    gold_cx = round(center - 21)
+    pale_cx = round(center + 21)
+    draw.rectangle((gold_cx - 19, y + 60, gold_cx + 18, y + 95), fill=(195, 130, 80),
+                   outline=(232, 186, 70), width=2)
+    pale = (214, 202, 186)
+    fill = pale if variant == "solid" else (225, 232, 240)
+    draw.rectangle((pale_cx - 19, y + 60, pale_cx + 19, y + 96), fill=fill, outline=pale, width=3)
+    if variant != "solid":
+        draw.ellipse((pale_cx - 12, y + 68, pale_cx + 10, y + 88), fill=(55, 115, 235))
+        draw.line((pale_cx - 8, y + 84, pale_cx + 8, y + 70), fill=(250, 252, 255), width=4)
+    if variant == "open":
+        draw.rectangle((pale_cx - 10, y + 59, pale_cx + 10, y + 64), fill=(75, 62, 162))
+    assert Frame(image, ()).card_equipment(Slot("front", 3, (x, y), True)) == expected
+
+
+def test_privileged_equipment_count_overrides_split_gold_groups():
+    image = Image.new("RGB", (1920, 1080), (66, 44, 150))
+    draw = ImageDraw.Draw(image)
+    x, y = 818, 667
+    center = x + (x - 960) * 0.04
+    for i in range(3):
+        cx = round(center + (i - 1) * 41.5)
+        draw.rectangle((cx - 19, y + 63, cx + 18, y + 99), fill=(110, 155, 220),
+                       outline=(65, 145, 250), width=3)
+        draw.ellipse((cx - 10, y + 71, cx + 6, y + 87), fill=(80, 195, 150))
+        draw.polygon([(cx + 1, y + 98), (cx + 18, y + 82), (cx + 18, y + 98)], fill=(45, 105, 240))
+        draw.line((cx + 5, y + 86, cx + 11, y + 96, cx + 17, y + 84), fill=(248, 250, 255), width=4)
+    # 模拟两段独立金边同时落入 center±12，导致 len(matches) == 2。
+    draw.rectangle((round(center - 58), y + 66, round(center - 10), y + 70), fill=(235, 180, 50))
+    draw.rectangle((round(center + 10), y + 66, round(center + 16), y + 70), fill=(235, 180, 50))
+    assert Frame(image, ()).card_equipment(Slot("back", 2, (x, y), True)) == 3

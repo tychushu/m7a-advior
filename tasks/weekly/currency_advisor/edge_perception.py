@@ -67,15 +67,28 @@ def _silver_equipment_boxes(strip):
     silver = np.uint8((strip.min(axis=2) >= 95) & (np.ptp(strip, axis=2) <= 65))
     contours, hierarchy = cv2.findContours(silver, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
     for i, contour in enumerate(contours):
+        if hierarchy[0, i, 3] >= 0:
+            continue
         x, y, w, h = cv2.boundingRect(contour)
         if not (34 <= w <= 44 and 32 <= h <= 42 and abs(w - h) <= 7 and 19 <= y + h / 2 <= 32):
             continue
-        hole = hierarchy[0, i, 2]
-        if (hole < 0 or cv2.contourArea(contour) < w * h * 0.80
-                or cv2.contourArea(contours[hole]) < w * h * 0.60):
+        if cv2.contourArea(contour) < w * h * 0.80:
             continue
         inner = strip[y + 4:y + h - 4, x + 4:x + w - 4]
-        if (inner.max(axis=2) < 95).mean() >= 0.20 and inner.std(axis=(0, 1)).max() >= 24:
+        hole = hierarchy[0, i, 2]
+        if (hole >= 0 and cv2.contourArea(contours[hole]) >= w * h * 0.60
+                and (inner.max(axis=2) < 95).mean() >= 0.20 and inner.std(axis=(0, 1)).max() >= 24):
+            yield x, x + w
+            continue
+        # 浅金/香槟边框配浅色高对比度成品图标（如追逐星辰）时，内部亮色与边框在 silver 掩码中连通而无深色内孔。
+        box_mask = silver[y:y + h, x:x + w] > 0
+        edges_closed = (box_mask[:3, 4:-4].any(axis=0).mean() >= 0.85
+                        and box_mask[-3:, 4:-4].any(axis=0).mean() >= 0.85
+                        and box_mask[4:-4, :3].any(axis=1).mean() >= 0.85
+                        and box_mask[4:-4, -3:].any(axis=1).mean() >= 0.85)
+        if (edges_closed and inner.std(axis=(0, 1)).max() >= 35
+                and np.ptp(inner, axis=2).max() >= 80
+                and (np.ptp(inner, axis=2) >= 40).mean() >= 0.15):
             yield x, x + w
 
 
@@ -163,14 +176,14 @@ def equipment_count(frame, slot):
         width = matches[0][1] - matches[0][0] + 1
         candidates = [n for n in range(1, 4) if abs(width - n * 41.5) <= 12]
         if len(candidates) == 1:
-            # 银框和金框并排时，金色宽度只覆盖其中一件；三件特权装中某件含金色图案时以特权框计数为准。
+            # 银框/浅金框和金框并排时，金色宽度只覆盖其中一件；三件特权装含金色图案（可能拆成多段）时以特权框计数为准。
             gold_center = sum(matches[0]) / 2
-            if candidates == [1] and len(matches) == 1:
-                strip = frame.crop((left, y + 53, x + 110, y + 105))
-                if abs(abs(gold_center - center) - 20.75) <= 6 and _mixed_equipment_pair(strip, center, gold_center):
-                    return 2
-                if (priv := _privileged_aligned_count(strip, center)) > 1:
-                    return priv
+            strip = frame.crop((left, y + 53, x + 110, y + 105))
+            if (candidates == [1] and len(matches) == 1 and abs(abs(gold_center - center) - 20.75) <= 6
+                    and _mixed_equipment_pair(strip, center, gold_center)):
+                return 2
+            if (priv := _privileged_aligned_count(strip, center)) > candidates[0]:
+                return priv
             return candidates[0]
         if width >= 41.5 - 12 or len(matches) != 1:
             strip = frame.crop((left, y + 53, x + 110, y + 105))
