@@ -95,7 +95,9 @@ def reward_frame(collected, cost=5):
     return frame
 
 
-@pytest.mark.parametrize("case", ["slow_park", "late_frame", "late_park", "no_receipt", "match_timeout"])
+@pytest.mark.parametrize("case", [
+    "slow_park", "slow_approach", "late_approach", "late_frame", "late_park", "no_receipt", "match_timeout",
+])
 def test_edge_reward_sweep_uses_one_bounded_drag(monkeypatch, case):
     clock = SimpleNamespace(now=0.0)
     clock.monotonic = lambda: clock.now
@@ -109,7 +111,11 @@ def test_edge_reward_sweep_uses_one_bounded_drag(monkeypatch, case):
         assert command == "Input.dispatchMouseEvent"
         if not events:
             # 实机移开指针约需 5 秒。命令返回前可能已经过了动作或整局时限。
-            clock.sleep(15 if case == "late_park" else 5)
+            clock.sleep(25 if case == "late_park" else 5.541)
+        elif case in ("slow_approach", "late_approach") and len(events) <= 2:
+            # R6h 移开指针后约 10 秒才返回失败，模拟两次到起点前的慢移动。
+            assert event["type"] == "mouseMoved" and not event["buttons"]
+            clock.sleep(5.006 if case == "slow_approach" else 8)
         events.append(event["type"])
 
     device = edge_input.CdpInput(SimpleNamespace(execute_cdp_cmd=dispatch), Mock())
@@ -122,11 +128,11 @@ def test_edge_reward_sweep_uses_one_bounded_drag(monkeypatch, case):
     driver.frame = before
 
     def capture():
-        clock.sleep(15 if case == "late_frame" else 0.5)
+        clock.sleep(25 if case == "late_frame" else 0.5)
         return after if "mouseReleased" in events and case != "no_receipt" else before
 
     driver._capture = capture
-    if case == "slow_park":
+    if case in ("slow_park", "slow_approach"):
         assert not driver.prepare_board(False)
         assert driver.frame is after
     elif case == "no_receipt":
@@ -138,7 +144,10 @@ def test_edge_reward_sweep_uses_one_bounded_drag(monkeypatch, case):
             driver.prepare_board(False)
         if case == "late_frame":
             viewport.assert_not_called()
-        assert events == ([] if case == "late_frame" else ["mouseMoved"])
+        if case == "late_approach":
+            assert events == ["mouseMoved"] * 3
+        else:
+            assert events == ([] if case == "late_frame" else ["mouseMoved"])
         return
     assert events.count("mousePressed") == events.count("mouseReleased") == 1
 

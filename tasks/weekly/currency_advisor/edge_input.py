@@ -177,7 +177,13 @@ class CdpInput(BaseCdpInput):
                     return
                 time.sleep(min(1 / 60, max(0, seconds - (time.monotonic() - started))))
 
-        move(self.last_x, self.last_y, start_x, start_y, timing.move_to_start, 0)
+        approach = time.monotonic()
+        try:
+            move(self.last_x, self.last_y, start_x, start_y, timing.move_to_start, 0)
+        finally:
+            elapsed = time.monotonic() - approach
+            if elapsed >= 1:
+                self.logger.debug(f"V4 拖动按下前移至起点阶段耗时 {elapsed:.3f} 秒")
         if not self._begin_dispatch():
             raise _DragUnavailable()
         # 即使按下请求报错，浏览器也可能已经收到，必须尝试释放。

@@ -12,8 +12,9 @@ from .rewards import OrbRewards
 
 
 class EdgeMatch(cw.CurrencyWars):
-    # Edge 实机在拖动前移开指针可能耗时约 5 秒，还要留出复读和分段拖动的时间。
-    REWARD_SWEEP_SECONDS = 12
+    # 仅限奖励球横扫。Edge 移开指针约 5.5 秒，移至起点还可能耗时 10 秒。
+    # 留出复读和拖动时间，仍受整局时限约束，最多按下一次。
+    REWARD_SWEEP_SECONDS = 20
 
     # 原版中只涉及导航或领取的处理器。新增决策页面须由顾问适配后再开放。
     NAVIGATION = frozenset({
