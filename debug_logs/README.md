@@ -22,3 +22,4 @@
 | 日期 | 文件 | 大小 | 说明 |
 | --- | --- | --- | --- |
 | 2026-12-25 | `R7c_e284bf7c_b2e82427实机tx191recover16轮unstable_F4仍读gear1_R5卡位人数不一致保留锁_20261225_0912.zip` | ~1.0 MiB | e284bf7c（含 b2e82427；SHA-256 `9fedb23e866e557a6ca4531498ffba982f7d7ed488c509c01cbec9270fb82627`）：`tx191` recover 16 轮 `unstable`（`R5` 悬停上抬 `12px` 致 `role/stars` 失配、`F4` 左金框自匹配 `silver` 致 `gear=1`；`R3=3` 正常）；已由 `c4a0017c` 修复并离线回放 `09-07-02`/`08-53-44`/切换序列均自动 `verified` 清锁，无需重载扩展，直接 `resume` 复测 |
+| 2026-12-25 | `R7d_c1676c36_c4a0017c实机F4gear2_R5上抬修复生效_但F4星标漏读致recover16轮unstable保留锁_20261225_0937.zip` | ~992 KiB | c1676c36（含 c4a0017c；SHA-256 `b3cb2bf6bafa7c2a80daeb05cb885ced190964f1a0a669435206ebc34405ea88`）：重连恢复 3-4 后 `resume`，`tx191` recover 16 轮均 `unstable`；失败帧离线解析确认 `c4a0017c` 的 F4 gear=2、R5 `(False,True)/stars=2` 生效，但 F4 `card_stars` 漏读为 None（蓝星组件面积 15/10 低于下限21），`_has_dragon_summon=False` 致卡位人数校验失败；保留锁 |
