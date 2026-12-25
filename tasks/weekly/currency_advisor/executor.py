@@ -91,6 +91,10 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
                 from .edge_board import rail_move_issue
                 if issue := rail_move_issue(op, before, state):
                     fields.update(trigger=issue[0], slot=issue[1], page=state.page)
+            if state.page == "DRAGON_BOND" and status == "unknown":
+                from .edge_board import dragon_bond_move_issue
+                if issue := dragon_bond_move_issue(op, before, state):
+                    fields.update(trigger=issue[0], slot=issue[1], page=state.page)
         emit("recover_poll", tx=tx, op=op.code, polls=index + 1, status=status,
              elapsed_ms=round((monotonic() - start) * 1000), **fields)
 
@@ -157,10 +161,10 @@ def _recover_one(game: Backend, journal: Journal, match: str, check: Check, wait
     return outcome
 
 
-def _back_swap_second(journal, swap):
-    """只关联同轮、首步已核实且前后画面衔接的后台换人。"""
+def _swap_second(journal, swap, target_prefix):
+    """只关联同轮、首步已核实且前后画面衔接的换人第二步。"""
     src, dst, spare = swap["incoming"], swap["outgoing"], swap["spare"]
-    if not (src.startswith("B") and dst.startswith("R") and spare.startswith("B") and src != spare):
+    if not (src.startswith("B") and dst.startswith(target_prefix) and spare.startswith("B") and src != spare):
         return None
     records = journal.history(swap["match"], swap["stage"])
     if len(records) < 2:
@@ -171,6 +175,14 @@ def _back_swap_second(journal, swap):
             and second.action == {"mv": [src, dst]} and first.after == second.before):
         return second
     return None
+
+
+def _back_swap_second(journal, swap):
+    return _swap_second(journal, swap, "R")
+
+
+def _front_swap_second(journal, swap):
+    return _swap_second(journal, swap, "F")
 
 
 def _equipment_move(journal, pending):
@@ -242,9 +254,10 @@ def recover(game: Backend, journal: Journal, match: str, check: Check, wait=Wait
     check()
     state = game.read()
     check()
-    if state.page == "RAIL_SHOP":
-        # 不从遮挡区推算人数。只接受已连续核实的第二步原始回执，且可见两排仍完全一致。
-        second = _back_swap_second(journal, swap)
+    if state.page in ("RAIL_SHOP", "DRAGON_BOND"):
+        # 不从遮挡区推算人数。只接受已连续核实的第二步原始回执，且当前可见区仍完全一致。
+        second = (_back_swap_second(journal, swap) if state.page == "RAIL_SHOP"
+                  else _front_swap_second(journal, swap))
         if (not second or second.status != "verified" or second.after != state.facts()
                 or state.stage != swap["stage"] or state != game.read()):
             return "unknown"
@@ -526,7 +539,7 @@ class Executor:
                 state, spent = step.state, spent + step.spent
                 if single_step or step.status != "verified":
                     return Result(step.status, state, spent)
-                if op.code in ("mv", "swap") and state.page == "RAIL_SHOP":
+                if op.code in ("mv", "swap") and state.page in ("RAIL_SHOP", "DRAGON_BOND"):
                     # 不在叠层上继续原备战计划。交还整局调度重新观察页面。
                     return Result("replan", state, spent)
                 if op.code in ("pick", "fight", "skip", "reroll"):

@@ -2174,3 +2174,50 @@ def test_restored_back_retaining_bench_portrait_requires_same_slot_and_facts(mon
         assert result == target
     else:
         assert result is None
+
+
+@pytest.mark.parametrize("fault", [None, "other_unit", "src_still_occupied", "bench_changed",
+                                   "gold_changed", "heading_missing", "blocked", "empty_roster"])
+def test_dragon_bond_move_receipt_verifies_only_danheng_bench_to_front(fault):
+    from dataclasses import asdict
+    from tasks.weekly.currency_advisor import edge_board as eb
+    from tasks.weekly.currency_advisor.protocol import Op
+    from tasks.weekly.currency_advisor.snapshot import Piece, Snapshot
+    from tasks.weekly.currency_wars_strategy import Slot
+
+    danheng = Piece("B5", "丹恒·饮月" if fault != "other_unit" else "万敌", 1, 0, "F", cost=5, portrait="ab" * 32)
+    other = Piece("B4", "长夜月", 1, 0, "FR", cost=1, portrait="cd" * 32)
+    before = Snapshot(
+        "2-5", 45, 77, 8, (4, 72), (7, 8),
+        (("bench", 4, 1, 0), ("bench", 5, 1, 0)), None, None,
+        pieces=(danheng, other),
+        empty=("F4", "B6"),
+        page="BOARD",
+    ).facts()
+    base_choice = Snapshot("2-5", 45, 77, None, None, None, None, None, None,
+                           page="DRAGON_BOND", choices=("召唤", "治疗", "连击", "反击"),
+                           choice_kind="双龙吟", allowed=("pick",))
+    roster = eb.Roster()
+    if fault != "empty_roster":
+        roster.restore(before)
+    bench = [
+        Slot("bench", 3, (815, 912), True),
+        Slot("bench", 4, (940, 912), fault == "src_still_occupied", blocked=fault == "blocked"),
+        Slot("bench", 5, (1065, 912), False),
+    ]
+    frame = SimpleNamespace(
+        stage="2-5", shop_open=False,
+        dragon_bond_heading=(True, fault != "heading_missing"),
+        gold=44 if fault == "gold_changed" else 45,
+        level=8, experience=(4, 72),
+        locked_bench_slots=(),
+        bench_slots=lambda: bench,
+        card_stars=lambda s, **kw: 2 if fault == "bench_changed" and s.index == 3 else 1,
+        card_equipment=lambda s: 0,
+    )
+    after = roster.dragon_bond_view(frame, base_choice)
+    if fault == "empty_roster":
+        assert after == base_choice
+        return
+    outcome = eb.receipt(Op("mv", ("B5", "F4")), before, after)
+    assert outcome == ("verified" if fault is None else "unknown")

@@ -75,6 +75,8 @@ def _visible(frame, roster=None):
     if choice is not None:
         if frame.page == ui.Page.RAIL_SHOP and roster:
             return roster.rail_view(frame, choice)
+        if frame.page == ui.Page.DRAGON_BOND and roster:
+            return roster.dragon_bond_view(frame, choice)
         if frame.page == ui.Page.HALO:
             target = roster.halo_target(frame) if roster else ""
             allowed = tuple(a for a in choice.allowed if a != "pick" or target)

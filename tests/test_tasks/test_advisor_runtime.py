@@ -473,6 +473,50 @@ def test_swap_rollback_accepts_recovery_missing_stationary_back_unit(journal, fa
         assert game.inputs == [{"mv": ["B3", "R3"]}] and not journal.interrupted_swap()
 
 
+@pytest.mark.parametrize("fault", [None, "changed_board", "wrong_turn"])
+def test_dragon_bond_swap_second_step_recovers_and_clears_swap(journal, fault):
+    danheng = Piece("B5", "丹恒·饮月", 1, 0, "F", cost=5, portrait="ab" * 32)
+    outgoing = Piece("F4", "长夜月", 1, 0, "FR", cost=1, portrait="cd" * 32)
+    game = Game(stage="2-5", page="BOARD", shop=None, capacity=(2, 2), pieces=(outgoing, danheng), empty=("B4",),
+                occupied=(("front", 4, 1, 0), ("bench", 5, 1, 0)))
+    original = game.state.facts()
+    journal.begin_swap(dict(match="match", stage="2-5", turn=60, before=original,
+                            incoming="B5", outgoing="F4", spare="B4"))
+    first_tx = journal.plan("match", "2-5", 60, {"mv": ["F4", "B4"]}, original)
+    journal.transition(first_tx, "attempted")
+    moved_out = replace(outgoing, slot="B4")
+    mid = replace(game.state, capacity=(1, 2), empty=("F4",),
+                  occupied=(("bench", 4, 1, 0), ("bench", 5, 1, 0)),
+                  pieces=(moved_out, danheng))
+    journal.transition(first_tx, "verified", after=mid.facts())
+    second_tx = journal.plan("match", "2-5", 59 if fault == "wrong_turn" else 60, {"mv": ["B5", "F4"]}, mid.facts())
+    journal.transition(second_tx, "attempted")
+    overlay = Snapshot(
+        "2-5", mid.gold, mid.hp, mid.level, mid.exp, None,
+        (("bench", 4, 1, 0),), None, None,
+        empty=("B5",),
+        page="DRAGON_BOND",
+        choices=("召唤", "治疗", "连击", "反击"),
+        choice_kind="双龙吟",
+        allowed=("pick",),
+    )
+    journal.transition(second_tx, "unknown", after=overlay.facts())
+    if fault == "changed_board":
+        game.state = replace(overlay, gold=overlay.gold + 1)
+    else:
+        game.state = overlay
+    run = runtime(game, Advisor([]), journal)
+    game.verify = lambda op, before, after: (
+        "verified" if op.code == "mv" and after.page == "DRAGON_BOND" and after.gold == before["gold"] else "unknown"
+    )
+    if fault:
+        assert run.recover(rollback_swap=True) == "unknown"
+        assert not game.inputs and journal.interrupted_swap()
+    else:
+        assert run.recover(rollback_swap=True) == "verified"
+        assert not game.inputs and not journal.pending() and not journal.interrupted_swap()
+
+
 def test_swap_waits_for_matching_population(journal):
     game = Game()
     send = game.dispatch

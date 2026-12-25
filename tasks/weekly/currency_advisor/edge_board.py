@@ -542,6 +542,27 @@ class Roster:
                        pieces=tuple(pieces), empty=tuple(empty), occupied=tuple(occupied),
                        move_refused=frame.duplicate_deployment(), allowed=())
 
+    def dragon_bond_view(self, frame, state):
+        """双龙吟选择层遮住前台和人数。只读可见的备席和资源，保留选项。"""
+        if (not self.entries or self.stage != frame.stage or frame.shop_open
+                or not all(frame.dragon_bond_heading)):
+            return state
+        bench = frame.bench_slots()
+        if not bench:
+            return state
+        empty, occupied = [], []
+        for slot in bench:
+            if slot.blocked or slot.point in frame.locked_bench_slots:
+                return state
+            if not slot.occupied:
+                empty.append(position(slot))
+                continue
+            stars = frame.card_stars(slot, separate_glow=True)
+            gear = frame.card_equipment(slot)
+            occupied.append((slot.zone, slot.index + 1, stars, gear))
+        return replace(state, gold=frame.gold, level=frame.level, exp=frame.experience,
+                       empty=tuple(empty), occupied=tuple(occupied))
+
     def enrich(self, frame, state):
         slots = available(frame)
         pieces = tuple(u for s in slots.values() if (u := self.identify(frame, s)))
@@ -672,6 +693,8 @@ def receipt(op, before, after):
         return _collapsed_move(op, before, after)
     if op.code == "mv" and after.page == "RAIL_SHOP":
         return "unknown" if rail_move_issue(op, before, after) else "verified"
+    if op.code == "mv" and after.page == "DRAGON_BOND":
+        return "unknown" if dragon_bond_move_issue(op, before, after) else "verified"
     if before["page"] == "BENCH_FULL" and after.page == "BOARD":
         # 溢出解除时仍按原节点、原位置和余额验收。
         after = replace(after, page="BENCH_FULL")
@@ -756,4 +779,33 @@ def rail_move_issue(op, before, after):
                 or (unit.name, unit.stars, unit.gear, unit.cost, unit.portrait) !=
                 (old["name"], old["stars"], old["gear"], old["cost"], old["portrait"])):
             return "rail_card_changed", unit.slot
+    return None
+
+
+def dragon_bond_move_issue(op, before, after):
+    """只验收丹恒·饮月从备席移至前台触发双龙吟。返回未通过条件和卡位。"""
+    src, dst = op.arg
+    capacity = before["capacity"]
+    if (before["page"] != "BOARD" or not after.stage or after.stage != before["stage"]
+            or not src.startswith("B") or not dst.startswith("F") or dst not in before["empty"]
+            or not capacity or capacity[0] >= capacity[1] or after.move_refused
+            or after.choice_kind != "双龙吟" or not after.choices):
+        return "dragon_bond_context", dst
+    if after.occupied is None or not after.empty:
+        return "dragon_bond_bench_unreadable", dst
+    if (after.gold is None or after.gold != before["gold"]
+            or after.level is None or after.level != before["level"]
+            or not after.exp or list(after.exp) != before["exp"]):
+        return "dragon_bond_resources", dst
+    old = next((p for p in before["pieces"] if p["slot"] == src), None)
+    if not old or old["name"] != "丹恒·饮月" or "F" not in old["roles"]:
+        return "dragon_bond_unit", src
+    before_bench = {(z, i, st, g) for z, i, st, g in (before["occupied"] or ()) if z == "bench"}
+    expected_src = ("bench", int(src[1:]), old["stars"], old["gear"])
+    if expected_src not in before_bench:
+        return "dragon_bond_before", src
+    expected_occ = before_bench - {expected_src}
+    expected_empty = {k for k in before["empty"] if k.startswith("B")} | {src}
+    if set(after.occupied) != expected_occ or set(after.empty) != expected_empty:
+        return "dragon_bond_bench", src
     return None
