@@ -23,6 +23,7 @@ def test_vote_counts_distinct_frames_and_rejects_ties():
     ("12/40", (12, 40)), ("12140", (12, 40)), ("12I40", (12, 40)),
     ("１２／４０", (12, 40)), ("50/40", None), ("0/0", None),
     ("11140", None), ("bad", None),
+    ("32784", (32, 84)), ("12740", (12, 40)), ("17140", None), ("72/84", (72, 84)),
 ])
 def test_repair_experience(text, expected):
     assert repair_experience(text) == expected

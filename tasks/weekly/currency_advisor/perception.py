@@ -22,14 +22,14 @@ def vote_numeric(samples: Iterable[tuple[Hashable, int | None]]) -> int | None:
 
 
 def repair_experience(text: str) -> tuple[int, int] | None:
-    """恢复显式斜杠及常见 OCR 分隔符 1/l/I/|，只接受唯一合法拆分。"""
+    """恢复显式斜杠及常见 OCR 分隔符 1/l/I/|/7，只接受唯一合法拆分。"""
     text = unicodedata.normalize("NFKC", text).strip().replace(" ", "")
     match = re.fullmatch(r"(\d{1,3})[/／](\d{1,3})", text)
     if match:
         left, right = map(int, match.groups())
         return (left, right) if 0 <= left <= right and right > 0 else None
     candidates = set()
-    for match in re.finditer(r"[1lI|]", text):
+    for match in re.finditer(r"[1lI|7]", text):
         left, right = text[:match.start()], text[match.end():]
         if re.fullmatch(r"\d{1,3}", left) and re.fullmatch(r"\d{1,3}", right):
             a, b = int(left), int(right)
