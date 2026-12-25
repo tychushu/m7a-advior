@@ -2008,3 +2008,81 @@ def test_r4_diagnostics_link_transaction_and_receipt(game):
     receipt, = [item for item in events if item["event"] == "receipt"]
     assert receipt["polls"] == 2 and receipt["op"] == "s" and receipt["page"] == "BOARD"
     assert all("乙" not in line and "portrait" not in line and "match" not in line for line in lines)
+
+
+def _investment_info(first="爆晶矿·金", second="长期主义", hp=77, stage="2-2"):
+    labels = (("备战阶段", 471, 46), ("购买经验", 298, 863), ("出战", 1818, 750), ("商店", 1624, 982),
+              ("投资环境", 961, 198), ("策略大师", 858, 246), ("投资策略", 960, 378),
+              (first, 864, 426), (second, 858, 566), ("长期主义", 858, 598))
+    frame = ui.Frame(Screen.image, tuple(ui.Label(s, (x, y)) for s, x, y in labels if s))
+    frame.__dict__.update(page=ui.Page.CHOICE, choice="投资环境", stage=stage, squad_health=hp,
+                          gold=62, level=7, experience=(4, 52))
+    return frame
+
+
+def _pending_strategy(db, *, broken=False, first="爆晶矿·金", duplicate=False):
+    def choice(kind, *options):
+        return dict(page="CHOICE", stage="choice/CHOICE/" + kind, choice_kind=kind, choices=list(options))
+
+    def record(before, action, after):
+        tx = db.plan("match", before["stage"], 1, action, before)
+        db.transition(tx, "attempted")
+        db.transition(tx, "verified" if after else "unknown", after=after)
+
+    kind = "请选择投资策略"
+    garden = dict(stage="2-2", page="GARDEN", hp=77, choice_kind="奇兽花园")
+    record(choice("投资环境", "策略大师"), {"pick": 1}, garden)
+    record(choice(kind, first), {"pick": 1}, garden)
+    initial = choice(kind, "长期主义", "退化", "李生素数")
+    final = choice(kind, "长期主义", "长期主义" if duplicate else "退化", "团队力量·金")
+    record(garden, {"pick": 2}, final if broken else initial)
+    record(initial, {"reroll": "right"}, final)
+    record(final, {"pick": 1}, None)
+
+
+@pytest.mark.parametrize("change", [{}, {"hp": 76}, {"stage": "2-3"}, {"first": "退化"}, {"second": "退化"}])
+def test_recover_strategy_info_requires_matching_stable_panel(game, change):
+    from tasks.weekly.currency_advisor.executor import recover
+
+    screen, db = game
+    _pending_strategy(db)
+    frames = iter([_investment_info()] * 3 + [_investment_info(**change)] * 6)
+    backend = EdgeBackend(screen, lambda: next(frames))
+    outcome = recover(backend, db, "match", lambda: None, Wait(0, 0, 3))
+    assert not screen.events
+    if change:
+        assert outcome == "unknown" and db.pending().status == "unknown"
+    else:
+        assert outcome == "verified" and db.pending() is None
+        assert db.history("match", "choice/CHOICE/请选择投资策略")[-1].after["allowed"] == []
+
+
+@pytest.mark.parametrize("change", [{"broken": True}, {"first": "长期主义"}, {"duplicate": True}])
+def test_strategy_panel_rejects_ambiguous_history(game, change):
+    from tasks.weekly.currency_advisor import investment
+
+    _, db = game
+    _pending_strategy(db, **change)
+    pending = db.pending()
+    assert investment.expected_panel(db.history("match", pending.stage, all_stages=True), pending) is None
+
+
+def test_investment_info_ignores_body_and_rejects_extra_rows():
+    from tasks.weekly.currency_advisor import investment
+
+    assert investment.info_panel(_investment_info(second="")) is None
+    for point in ((865, 566), (865, 706)):
+        frame = _investment_info()
+        frame.labels += (ui.Label("退化", point),)
+        assert investment.info_panel(frame) is None
+
+
+def test_recover_strategy_one_matching_read_keeps_lock(game):
+    from tasks.weekly.currency_advisor.executor import recover
+
+    screen, db = game
+    _pending_strategy(db)
+    frames = iter([_investment_info(hp=76)] * 3 + [_investment_info()] * 3)
+    backend = EdgeBackend(screen, lambda: next(frames))
+    assert recover(backend, db, "match", lambda: None, Wait(0, 0, 2)) == "unknown"
+    assert db.pending().status == "unknown" and not screen.events

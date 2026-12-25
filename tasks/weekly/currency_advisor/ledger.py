@@ -287,9 +287,12 @@ class Ledger:
                        (status, after_json, reason, id))
 
     @_safe_errors
-    def history(self, match: str, stage: str) -> list[Record]:
+    def history(self, match: str, stage: str, *, all_stages: bool = False) -> list[Record]:
         if self._db is None:
             raise AdvisorError("交易账本尚未打开")
+        if all_stages:
+            return [_record(row) for row in self._db.execute(
+                "SELECT * FROM records WHERE match=? ORDER BY id", (match,))]
         return [_record(row) for row in self._db.execute(
             "SELECT * FROM records WHERE match=? AND stage=? ORDER BY id", (match, stage))]
 

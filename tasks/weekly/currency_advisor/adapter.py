@@ -414,6 +414,12 @@ class EdgeBackend(BoundBackend):
     def restore_garden(self, target):
         self._garden_target = target
 
+    def read_investment_check(self):
+        def decode(frame):
+            return investment.info_panel(frame) or self._read_visible(frame)
+
+        return BoundBackend(EdgeReader(self.reader.capture, decode), self.bindings).read()
+
     def read_equipment_check(self, before, source, target):
         roster = edge_board.EquipmentCheckRoster(source, target)
         roster.restore(before)

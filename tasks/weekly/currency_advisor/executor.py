@@ -5,7 +5,7 @@ from time import monotonic, sleep
 
 from . import AdvisorError, InvalidPlan, StalePlan, UnstableFrame
 from .planner import History, mergeable, price, validate
-from .ports import (Backend, Check, EquipmentCheck, GardenRestoration, Journal, MultiView,
+from .ports import (Backend, Check, EquipmentCheck, GardenRestoration, InvestmentCheck, Journal, MultiView,
                     RailRestoration, Restoration, Selection)
 from .protocol import Advice, Op
 from .snapshot import Snapshot
@@ -45,7 +45,7 @@ def read_before_input(game, check, wait):
         return game.read()
 
 
-def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=None, recovery_stage=None):
+def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=None, recovery_stage=None, panel=None):
     """两次连续一致的业务回执才落定。动画、旧帧或单次 OCR 漏读均不算成功。"""
     start = monotonic()
     previous = current = None
@@ -84,14 +84,18 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
         sleep(wait.interval if index else wait.grace)
         check()
         try:
-            current = game.read()
+            current = game.read_investment_check() if panel else game.read()
         except UnstableFrame:
             progress("unstable")
             previous = None
             continue
         check()
         observed = before | {"_selection": evidence} if isinstance(evidence, Selection) else before
-        outcome = game.verify(op, observed, current)
+        if current.page == "INVESTMENT_INFO":
+            actual = (current.stage, current.hp, *current.investment_results)
+            outcome = "verified" if panel == actual else "unknown"
+        else:
+            outcome = game.verify(op, observed, current)
         if outcome in ("verified", "partial") and current.facts() == before:
             outcome = "unknown"
         if outcome == "partial" and op.code not in ("craft", "pick"):
@@ -124,7 +128,14 @@ def _recover_one(game: Backend, journal: Journal, match: str, check: Check, wait
         raise AdvisorError("未决记录与当前对局不符，无法自动恢复")
     code, arg = next(iter(record.action.items()))
     op = Op(code, tuple(arg) if isinstance(arg, list) else arg)
-    outcome, current = _observe(game, op, record.before, check, wait, emit=emit, tx=record.id, recovery_stage=record.stage)
+    panel = None
+    if op.code == "pick" and record.status == "unknown" and isinstance(game, InvestmentCheck):
+        from ..currency_wars_ui import INVESTMENT_CHOICES
+        from .investment import expected_panel
+        if record.before.get("choice_kind") in INVESTMENT_CHOICES and not journal.interrupted_swap():
+            panel = expected_panel(journal.history(match, record.stage, all_stages=True), record)
+    outcome, current = _observe(game, op, record.before, check, wait, emit=emit, tx=record.id,
+                                recovery_stage=record.stage, panel=panel)
     if outcome != "unknown" or record.status == "attempted":
         journal.transition(record.id, outcome, after=current.facts(), reason="recover")
     return outcome

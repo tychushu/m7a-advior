@@ -103,3 +103,62 @@ def confirmed(op, before, after):
                 and not any(re.match(f"(已获得|已选择|当前){label}[：:]", line)
                             and re.split("[：:]", line, maxsplit=1)[1] == name for line in old))
     return before.get("_selection") == Selection(stage, kind, choices, op.arg)
+
+
+def expected_panel(records, pending):
+    """仅处理第二项策略。由连续回执找回选择页缺失的关卡和血量。"""
+    if not records or records[-1] != pending or pending.before.get("investment_results"):
+        return None
+    picks = [r for r in records if "pick" in r.action and r.before.get("choice_kind") in KINDS
+             and r.status != "no_effect"]
+    if (len(picks) != 3 or picks[0].before["choice_kind"] != "投资环境"
+            or picks[1].before["choice_kind"] not in ui.INVESTMENT_CHOICES
+            or picks[-1] != pending or any(r.status != "verified" for r in picks[:-1])):
+        return None
+    names = []
+    for r in picks:
+        options = [choice_annotations(s, 0) for s in r.before["choices"]]
+        index = r.action["pick"]
+        if not 1 <= index <= len(options) or options.count(options[index - 1]) != 1:
+            return None
+        names.append(options[index - 1])
+    if not all(names) or len(set(names)) != 3:
+        return None
+
+    current = pending
+    for prev in reversed(records[:-1]):
+        if (current.before.get("page") != "CHOICE" or not current.stage.startswith("choice/")
+                or current.before.get("choice_kind") not in ui.INVESTMENT_CHOICES
+                or prev.status != "verified" or prev.after != current.before):
+            return None
+        if "reroll" not in prev.action:
+            hp = prev.before.get("hp")
+            if (prev.before.get("page") == "GARDEN" and "pick" in prev.action and type(hp) is int
+                    and hp > 0 and re.fullmatch(r"\d+-\d+", prev.stage) and prev.before["stage"] == prev.stage):
+                return prev.stage, hp, *names
+            return None
+        current = prev
+
+
+def info_panel(frame):
+    """备战叠层的环境和两项策略标题。描述行、候选卡和普通备战页均不能作证。"""
+    from .snapshot import Snapshot
+
+    if (frame.page != ui.Page.CHOICE or frame.choice != "投资环境"
+            or not frame.find("备战阶段", area=(350, 15, 600, 80))
+            or not frame.find("购买经验", area=ui.BOARD_XP)
+            or not frame.find("出战", area=ui.BOARD_FIGHT)
+            or not frame.find("商店", area=ui.BOARD_SHOP)):
+        return None
+
+    def row(y):
+        return tuple(label.text for label in frame.texts((805, y - 15, 1160, y + 15)))
+
+    if row(198) != ("投资环境",) or row(378) != ("投资策略",) or row(706):
+        return None
+    titles = [row(y) for y in (246, 426, 566)]
+    if any(len(title) != 1 for title in titles):
+        return None
+    return Snapshot(frame.stage, frame.gold, frame.squad_health, frame.level, frame.experience,
+                    None, None, None, None, page="INVESTMENT_INFO", allowed=(),
+                    investment_results=tuple(title[0] for title in titles))
