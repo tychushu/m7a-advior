@@ -382,7 +382,7 @@
         clearAdviseWait();
         if (!advice) {
           const looksJson = text.includes('"ops"') || text.includes('"v"');
-          status("顾问回复非 V4 JSON，已回退");
+          status("未收到有效的 V4 JSON 决策，请核对原对话的最新回复");
           try {port.postMessage({kind:"advise_result",req_id:reqId,session_epoch:reqEpoch,
             error:looksJson?"advisor_bad_json":"advisor_not_json"});} catch {}
           return;
@@ -437,6 +437,9 @@
             const why=!editor()?"noEditor":draft()?"draft":previews()?"previews":"stopButton";
             try {port.postMessage({kind:"advise_result",req_id:msg.req_id,
               session_epoch:reqEpoch,error:"advisor_not_ready"});} catch {}
+            if (why==="draft" && draft().startsWith("[SR-ADV-SETUP ")) {
+              return status("初始化草稿尚未发送，请在原对话核对并手动发送，等待「顾问就绪」");
+            }
             return status(`页面未就绪(${why})，本次已回退`);
           }
           const owner={id:msg.req_id,epoch:reqEpoch};
@@ -596,12 +599,9 @@
                 ? "\n已附带知识表 cw_knowledge.txt（含 S2 全角色站位/羁绊、羁绊阈值、主流体系与核心规则），请全程据此决策。"
                 : "";
             insertText(`[SR-ADV-SETUP ${sessionTime}] 顾问模式初始化\n`+sys+setupNote+
-              "\n请只回复一句「顾问就绪」，不要输出 JSON，也不要调用工具。\n",true);
-            status(skipKnowledge
-              ? "顾问模式已就绪（外部知识库模式，跳过附件上传），请手动发送初始化消息"
-              : attached
-                ? "顾问模式已就绪（已挂知识表），请手动发送初始化消息"
-                : "顾问模式已就绪，请手动发送初始化消息");
+              "\n仅本条初始化消息回复「顾问就绪」。后续备战请求只返回 V4 JSON，不调用工具。\n",true);
+            const modeNote=skipKnowledge?"外部知识库模式，":attached?"已附知识表，":"";
+            status(modeNote+"请核对并手动发送初始化草稿，收到「顾问就绪」后再启动任务");
             startWatchers();
             return;
           }

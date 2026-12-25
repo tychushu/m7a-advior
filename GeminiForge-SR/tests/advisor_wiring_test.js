@@ -434,7 +434,7 @@ function loadAdvisorPage() {
     document:{
       querySelector:s=>s==="rich-textarea .ql-editor"?ed:s==="button.send-button"?send:null,
       querySelectorAll:s=>s.startsWith("user-query,")?page.queries:s==="uploader-file-preview"?page.attachments:[],
-      createElement:()=>({dataset:{},style:{}}), documentElement:{append(){}},
+      createElement:()=>({dataset:{},style:{}}), documentElement:{append(node){page.notice=node;}},
       createRange:()=>({selectNodeContents(){},collapse(){}}),
     },
     chrome:{runtime:{onMessage:{addListener(){}},onConnect:{addListener:f=>{connect=f;}},getURL:s=>s}},
@@ -506,7 +506,12 @@ async function testContent() {
     assert.strictEqual(p.clicks,0);
     if (!skip) {
       const draft=p.editor.innerText;
+      assert.match(draft,/仅本条初始化消息回复「顾问就绪」/);
+      assert.match(p.notice.textContent,/手动发送初始化草稿/);
+      assert.doesNotMatch(p.notice.textContent,/已就绪/);
       await p.receive(ask);
+      assert.match(p.notice.textContent,/初始化草稿尚未发送/);
+      assert.strictEqual(p.clicks,0);
       assert.strictEqual(p.editor.innerText,draft);
       assert.strictEqual(p.sent.at(-1).error,"advisor_not_ready");
     }

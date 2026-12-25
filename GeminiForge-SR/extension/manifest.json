@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "GeminiForge · 星铁",
-  "version": "1.3.3",
+  "version": "1.3.4",
   "description": "仅在启用的 Gemini 对话里调用本机星铁工具，返回游戏画面与操作回执。",
   "icons": {
     "16": "icons/icon16.png",

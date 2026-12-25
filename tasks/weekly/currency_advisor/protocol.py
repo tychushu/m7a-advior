@@ -64,7 +64,11 @@ def request(snapshot: Snapshot, *, turn: int, epoch: int, timeout: float, scene:
         elif scene == "prep_plan" and "fight" in fields.get("allowed", ()):
             rule = "只用 allowed，一次排完确定动作，准备就绪则末尾显式 fight。"
         scope = "增量，null 清除" if fields.get("delta") else "全量，清空旧观测"
-        prefix = f"V4 {scene} t={turn}。{rule}返回 t,ms,rg,ops。"
+        if scene == "prep_plan":
+            # 单条请求也说明游戏任务与输出格式，线上 scene 字段保持不变。
+            prefix = f"V4货币战争备战 t={turn}。{rule}仅回JSON：t,ms,rg,ops。"
+        else:
+            prefix = f"V4 {scene} t={turn}。{rule}返回 t,ms,rg,ops。"
         observation = f"观测（{scope}）\n"
         base_length = len(prefix) + len(observation)
         if fields.get("pieces") and (len(fields["pieces"]) >= 2 or base_length + len(data) > 4000):

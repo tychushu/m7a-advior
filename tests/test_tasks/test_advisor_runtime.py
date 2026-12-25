@@ -475,6 +475,21 @@ def test_basic_item_on_equipped_target_is_corrected_before_any_move(journal):
     assert not game.inputs and not journal.history("match", "1-2")
 
 
+@pytest.mark.parametrize("delta", [False, True])
+def test_prep_prompt_identifies_game_and_json_without_more_context(delta):
+    from tasks.weekly.currency_advisor.protocol import request
+
+    state = board(page="BOARD", shop=None)
+    facts = {"allowed": ["fight"], "gold": 62, "delta": delta}
+    req = request(state, turn=51, epoch=1, timeout=60, state=facts)
+    header, data = req["prompt"].splitlines()
+    assert "货币战争备战 t=51" in header and "仅回JSON：t,ms,rg,ops" in header
+    assert "显式 fight" in header and ("增量" in header) == delta
+    assert json.loads(data) == facts
+    assert req["scene"] == "prep_plan" and req["rotate_session"] is False
+    assert len(header.split("。", 1)[0] + "仅回JSON：") <= len("V4 prep_plan t=51返回 ")
+
+
 def test_optional_material_hint_respects_extension_utf16_limit():
     from tasks.weekly.currency_advisor.protocol import request
 

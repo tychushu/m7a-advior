@@ -27,7 +27,7 @@ ERRORS = {
     "advisor_stale_reset": "等待顾问回复超时，扩展已结束本次等待",
     "advisor_upload_consent": "截图上传需要在原顾问页面确认授权",
     "advisor_upload_failed": "顾问截图上传失败",
-    "advisor_not_json": "顾问未返回 JSON 决策，请核对原对话的初始化消息",
+    "advisor_not_json": "顾问未返回 JSON 决策，本轮已停止。请核对原 Notebook 对话的初始化消息和最新回复",
     "advisor_bad_json": "顾问回复未通过 V4 校验，请核对回合和允许的动作",
     "advisor_protocol": "宿主与客户端协议不匹配",
 }
