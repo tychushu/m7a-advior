@@ -92,16 +92,54 @@ def _colored_equipment_centers(strip):
             yield bx + w / 2
 
 
+def _is_privileged_equipment_box(strip, cx) -> bool:
+    """特权（V）装备框带蓝青色发光边框和右下角白色 V 徽标，避开上方卡牌高亮光晕。"""
+    h, w = strip.shape[:2]
+    cx = int(round(cx))
+    if cx - 19 < 0 or cx + 19 > w or h < 46:
+        return False
+    inner = strip[13:43, cx - 15:cx + 15]
+    if inner.std(axis=(0, 1)).max() < 30:
+        return False
+    corner = strip[28:46, cx:cx + 19]
+    white_v = (corner.min(axis=2) >= 210).mean()
+    c_r, c_b = corner[:, :, 0].astype(np.int16), corner[:, :, 2].astype(np.int16)
+    blue_corner = ((c_b >= 165) & (c_b - c_r >= 25)).mean()
+    edges = np.concatenate([
+        strip[42:46, cx - 17:cx + 17].reshape(-1, 3),
+        strip[14:44, cx - 19:cx - 15].reshape(-1, 3),
+        strip[14:44, cx + 15:cx + 19].reshape(-1, 3),
+    ])
+    e_r, e_b = edges[:, 0].astype(np.int16), edges[:, 2].astype(np.int16)
+    blue_edge = ((e_b >= 170) & (e_b - e_r >= 25)).mean()
+    return bool(white_v >= 0.12 and blue_corner >= 0.15 and blue_edge >= 0.18)
+
+
+def _privileged_equipment_centers(strip, center) -> list[float]:
+    return [cx for offset in (-1.0, -0.5, 0.0, 0.5, 1.0)
+            if _is_privileged_equipment_box(strip, cx := center + offset * 41.5)]
+
+
+def _privileged_aligned_count(strip, center) -> int:
+    priv = _privileged_equipment_centers(strip, center)
+    return max((n for n in range(1, 4)
+                if all(any(abs(cx - (center + (i - (n - 1) / 2) * 41.5)) <= 6 for cx in priv)
+                       for i in range(n))), default=0)
+
+
 def _mixed_equipment_pair(strip, center, gold_center):
-    """单件金边偏在一侧时，核实另一侧的基础装备和金边自身的完整方框。"""
+    """单件金边偏在一侧时，核实另一侧的基础装备或特权装备和金边自身的完整方框。"""
     offset = 20.75 if gold_center > center else -20.75
     silver = [(lo + hi) / 2 for lo, hi in _silver_equipment_boxes(strip)
               if abs((lo + hi) / 2 - center) <= 63]
-    if len(silver) != 1 or abs(silver[0] - (center - offset)) > 6:
+    other_silver = len(silver) == 1 and abs(silver[0] - (center - offset)) <= 6
+    other_priv = not silver and _is_privileged_equipment_box(strip, center - offset)
+    if not (other_silver or other_priv):
         return False
+    other_center = silver[0] if other_silver else center - offset
     colored = [cx for cx in _colored_equipment_centers(strip) if abs(cx - center) <= 63]
     return bool(colored) and all(abs(cx - (center + offset)) <= 6 and abs(cx - gold_center) <= 4
-                                 and abs(abs(cx - silver[0]) - 41.5) <= 5 for cx in colored)
+                                 and abs(abs(cx - other_center) - 41.5) <= 5 for cx in colored)
 
 
 def equipment_count(frame, slot):
@@ -120,30 +158,40 @@ def equipment_count(frame, slot):
     # 备席是平面卡槽，装备在卡片正下方。只有场上卡需要横向透视校正。
     center = x - left if slot.zone == "bench" else x + (x - 960) * 0.04 - left
     matches = [(start, end) for start, end in groups if start - 12 <= center <= end + 12]
+    strip = None
     if matches:
         width = matches[0][1] - matches[0][0] + 1
         candidates = [n for n in range(1, 4) if abs(width - n * 41.5) <= 12]
         if len(candidates) == 1:
-            # 银框和金框并排时，金色宽度只覆盖其中一件。
+            # 银框和金框并排时，金色宽度只覆盖其中一件；三件特权装中某件含金色图案时以特权框计数为准。
             gold_center = sum(matches[0]) / 2
-            if candidates == [1] and len(matches) == 1 and abs(abs(gold_center - center) - 20.75) <= 6:
+            if candidates == [1] and len(matches) == 1:
                 strip = frame.crop((left, y + 53, x + 110, y + 105))
-                if _mixed_equipment_pair(strip, center, gold_center):
+                if abs(abs(gold_center - center) - 20.75) <= 6 and _mixed_equipment_pair(strip, center, gold_center):
                     return 2
+                if (priv := _privileged_aligned_count(strip, center)) > 1:
+                    return priv
             return candidates[0]
         if width >= 41.5 - 12 or len(matches) != 1:
+            strip = frame.crop((left, y + 53, x + 110, y + 105))
+            if priv := _privileged_aligned_count(strip, center):
+                return priv
             return None
 
-    strip = frame.crop((left, y + 53, x + 110, y + 105))
+    if strip is None:
+        strip = frame.crop((left, y + 53, x + 110, y + 105))
     silver = list(_silver_equipment_boxes(strip))
     boxes = [(lo + hi) / 2 for lo, hi in silver]
     boxes.extend(_colored_equipment_centers(strip))
+    boxes.extend(_privileged_equipment_centers(strip, center))
     # 光能电池、幸运星的图案也含金色。只有过窄的色带完全落在单个
     # 居中银框内时，才按一件计数。三件装备范围内另有框或金边则存疑。
     if matches:
         half_span = 63  # 三件装备总宽约 3 × 41.5 像素
         centered = [(lo, hi) for lo, hi in silver if abs((lo + hi) / 2 - center) <= 6]
         if len(centered) != 1 or any(6 < abs(cx - center) <= half_span for cx in boxes):
+            if priv := _privileged_aligned_count(strip, center):
+                return priv
             return None
         lo, hi = centered[0]
         local = [(start, end) for start, end in groups if start <= center + half_span and end >= center - half_span]

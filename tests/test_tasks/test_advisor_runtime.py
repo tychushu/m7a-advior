@@ -700,6 +700,27 @@ def test_planner_rejects_unknown_item_with_explicit_reason():
             validate(plan, state, History())
 
 
+def test_full_loadout_dice_rules_in_planner_and_protocol():
+    from tasks.weekly.currency_advisor.protocol import request
+
+    equipped = board(inventory=("随便骰子", "随便骰子·特权", "幸运星", "幸运星", "蓝钻"),
+                     recipes=(("幸运星", "幸运星", "随便骰子"),),
+                     pieces=(Piece("R3", "克拉拉", 1, 1),), allowed=("eq", "craft", "fight"))
+    for ops in ([{"eq": ["随便骰子", "R3"]}], [{"eq": ["随便骰子·特权", "R3"]}],
+                [{"craft": ["幸运星", "幸运星", "R3"]}]):
+        plan = parse_decision(dict(t=90, ms=0, rg=0, ops=ops), equipped, 90)
+        with pytest.raises(InvalidPlan, match="gear=0"):
+            validate(plan, equipped, History())
+    prompt = request(equipped, turn=90, epoch=1, timeout=90, state=equipped.public_facts())["prompt"]
+    assert "随便骰子·特权" in prompt and "gear=0" in prompt
+
+    empty = replace(equipped, pieces=(Piece("R3", "克拉拉", 1, 0),))
+    double = parse_decision(dict(t=90, ms=0, rg=0, ops=[{"eq": ["随便骰子·特权", "R3"]}, {"eq": ["蓝钻", "R3"]}]),
+                            empty, 90)
+    with pytest.raises(InvalidPlan, match="装备已满"):
+        validate(double, empty, History())
+
+
 def test_basic_equipment_uses_projected_gear_and_allows_finished_items():
     state = board(inventory=("幸运星", "折叠小刀", "火力风暴潮"))
 

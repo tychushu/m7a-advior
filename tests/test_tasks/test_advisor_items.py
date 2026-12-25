@@ -27,3 +27,21 @@ def test_equipment_requires_inventory_and_target_change():
     assert receipt(op, prior(), state(["折叠小刀"], 1)) == "verified"
     assert receipt(op, prior(), state(["折叠小刀"], 0)) == "unknown"
     assert receipt(op, prior(), state(["折叠小刀"], 2)) == "unknown"
+
+
+def test_full_loadout_dice_verifies_three_gear_from_empty_slot():
+    for item in ("随便骰子", "随便骰子·特权"):
+        op = Op("eq", (item, "F1"))
+        before = dict(stage="3-2", page="BOARD", inventory=[item, "蓝钻"], tools=[],
+                      recipes=[], pieces=[dict(slot="F1", name="角色", stars=1, gear=0)])
+        assert receipt(op, before, NS(stage="3-2", page="BOARD", inventory=("蓝钻",), tools=(),
+                                      pieces=(NS(slot="F1", name="角色", stars=1, gear=3),))) == "verified"
+        for gear in (0, 1, 2):
+            assert receipt(op, before, NS(stage="3-2", page="BOARD", inventory=("蓝钻",), tools=(),
+                                          pieces=(NS(slot="F1", name="角色", stars=1, gear=gear),))) == "unknown"
+    craft_op = Op("craft", ("幸运星", "幸运星", "F1"))
+    before = dict(stage="1-1", page="BOARD", inventory=["幸运星", "幸运星"], tools=[],
+                  recipes=[["幸运星", "幸运星", "随便骰子"]],
+                  pieces=[dict(slot="F1", name="角色", stars=1, gear=0)])
+    assert receipt(craft_op, before, state([], 3)) == "verified"
+    assert receipt(craft_op, before, state([], 1)) == "unknown"

@@ -5,7 +5,7 @@ import json
 import re
 from uuid import uuid4
 
-from ..currency_wars_equipment import BASIC
+from ..currency_wars_equipment import BASIC, FULL_LOADOUT_ITEMS
 from . import AdvisorError, InvalidPlan, StalePlan
 from .snapshot import Snapshot
 
@@ -82,7 +82,7 @@ def request(snapshot: Snapshot, *, turn: int, epoch: int, timeout: float, scene:
             data = encode()
         # 旧 Notebook 对话仍沿用原始设定。只在本条列出材料且存在混穿风险时提示。
         if "eq" in snapshot.allowed and fields.get("inventory") and any(p.gear in (1, 2) for p in snapshot.pieces):
-            materials = sorted(BASIC.intersection(snapshot.inventory))
+            materials = sorted((BASIC | FULL_LOADOUT_ITEMS).intersection(snapshot.inventory))
             if materials:
                 hint = f"{'、'.join(materials)} 只能 eq 给 gear=0 的角色。"
                 # 扩展用 JS String.length 计数，非 BMP 字符占两个 UTF-16 单元。

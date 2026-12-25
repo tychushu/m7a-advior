@@ -3,7 +3,7 @@
 from collections import Counter
 from dataclasses import replace
 
-from ..currency_wars_equipment import BASIC, RECIPES
+from ..currency_wars_equipment import BASIC, FULL_LOADOUT_ITEMS, RECIPES
 from . import AdvisorError
 from .executor import NotSent
 from .perception import infer_recipes, reverse_recipes
@@ -217,6 +217,8 @@ def send(op, before, frame, io):
     if op.code == "eq":
         if args[0] in BASIC and piece.gear:
             raise NotSent("基础材料需要空装备位")
+        if args[0] in FULL_LOADOUT_ITEMS and piece.gear:
+            raise NotSent("随便骰子需要空装备栏")
         point = _points(frame, args[:-1])[0]
         io.check()
         io.drag(point, target.point)
@@ -225,6 +227,8 @@ def send(op, before, frame, io):
     result = next((name for a, b, name in before.recipes if sorted((a, b)) == sorted(parts)), None)
     if not result:
         raise NotSent("合成配方未确认")
+    if result in FULL_LOADOUT_ITEMS and piece.gear:
+        raise NotSent("随便骰子需要空装备栏")
     points = _points(frame, parts)
     # 跨列先拖左侧材料，避免吸附到右列同一行。
     points.sort()
@@ -304,10 +308,12 @@ def receipt(op, before, after):
     if not (op.code == "use" and args[0] == "投影仪") and current.stars != prior["stars"]:
         return "unknown"
     if op.code == "eq":
-        if current.gear == prior["gear"] + 1 and old - new == Counter({args[0]: 1}) and not (new - old):
+        expected_gear = 3 if args[0] in FULL_LOADOUT_ITEMS and prior["gear"] == 0 else prior["gear"] + 1
+        if current.gear == expected_gear and old - new == Counter({args[0]: 1}) and not (new - old):
             return "verified"
     elif op.code == "craft":
-        if product and current.gear == prior["gear"] + 1 and new == old - Counter(parts):
+        expected_gear = 3 if product in FULL_LOADOUT_ITEMS and prior["gear"] == 0 else prior["gear"] + 1
+        if product and current.gear == expected_gear and new == old - Counter(parts):
             return "verified"
     elif op.code == "use":
         tool = args[0]

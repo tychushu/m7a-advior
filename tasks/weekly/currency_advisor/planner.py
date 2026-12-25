@@ -3,7 +3,7 @@
 from collections import Counter
 from dataclasses import dataclass, field, replace
 
-from ..currency_wars_equipment import BASIC
+from ..currency_wars_equipment import BASIC, FULL_LOADOUT_ITEMS
 from . import InvalidPlan
 from .protocol import Advice, Op, TOOLS
 from .snapshot import Snapshot
@@ -204,8 +204,11 @@ def validate(plan: Advice, state: Snapshot, history: History) -> list[dict]:
                     raise InvalidPlan(code, "装备已满")
                 if code == "eq" and items[0] in BASIC and target.gear:
                     raise InvalidPlan(code, f"{pos} 已有装备，{items[0]} 只能直接穿给 gear=0 的角色")
+                equipped = items[0] if code == "eq" else product
+                if equipped in FULL_LOADOUT_ITEMS and target.gear:
+                    raise InvalidPlan(code, f"{pos} 已有装备，{equipped} 只能穿给 gear=0 的角色")
                 slots.subtract(items)
-                units[pos] = replace(target, gear=target.gear + 1)
+                units[pos] = replace(target, gear=3 if equipped in FULL_LOADOUT_ITEMS else target.gear + 1)
                 if bag is not None:
                     bag += len(items)
         elif code == "rf":

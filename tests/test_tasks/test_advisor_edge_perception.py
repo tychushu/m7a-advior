@@ -264,3 +264,25 @@ def test_field_count_matches_accepts_single_dragon_bond_summon(monkeypatch, faul
     monkeypatch.setattr(frame, "card_role", card_role)
     monkeypatch.setattr(frame, "card_stars", card_stars)
     assert frame._matches_field(8, slots) is (fault is None)
+
+
+@pytest.mark.parametrize("count", [0, 1, 3])
+def test_privileged_equipment_boxes_counted_under_highlight_glow(count):
+    image = Image.new("RGB", (1920, 1080), (66, 44, 150))
+    draw = ImageDraw.Draw(image)
+    x, y = 818, 667
+    center = x + (x - 960) * 0.04
+    # 模拟克拉拉顶部橙色高亮条（y+53..y+64），空槽不应误判。
+    draw.rectangle((round(center - 64), y + 53, round(center + 64), y + 64), fill=(245, 130, 50))
+    for i in range(count):
+        cx = round(center + (i - (count - 1) / 2) * 41.5)
+        draw.rectangle((cx - 19, y + 63, cx + 18, y + 99), fill=(110, 155, 220),
+                       outline=(65, 145, 250), width=3)
+        # 内部图案对比度 + 右下角蓝色角标与白色 V 徽标。
+        draw.ellipse((cx - 10, y + 71, cx + 6, y + 87), fill=(80, 195, 150))
+        draw.polygon([(cx + 1, y + 98), (cx + 18, y + 82), (cx + 18, y + 98)], fill=(45, 105, 240))
+        draw.line((cx + 5, y + 86, cx + 11, y + 96, cx + 17, y + 84), fill=(248, 250, 255), width=4)
+        if count == 3 and i == 2:
+            # 模拟第 3 格左下角深色“0”角标。
+            draw.rectangle((cx - 21, y + 83, cx - 8, y + 99), fill=(22, 22, 30))
+    assert Frame(image, ()).card_equipment(Slot("back", 2, (x, y), True)) == count
