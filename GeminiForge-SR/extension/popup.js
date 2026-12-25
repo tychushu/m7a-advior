@@ -66,31 +66,6 @@ async function update(action="status") {
   setInterval(()=>update(),800);
 })();
 
-el("recover").onclick=async()=>{
-  const info=el("info");
-  info.textContent="正在只读检查运行态…";
-  try {
-    const ins=await chrome.runtime.sendNativeMessage("local.geminiforge.starrail",
-      {seq:1,tool:"sr_recover",args:{action:"inspect"}});
-    if (!ins?.ok) { info.textContent="检查失败："+(ins?.error||"unknown"); return; }
-    const d=ins.data||{};
-    const lines=[
-      `对局：${d.match_id||"无"} · 节点：${d.node||"未知"}`,
-      `游戏连接：${d.game_connection?.ok?"在线":"离线"} · 顾问连接：${d.advisor_connection?.connected?"在线":"离线"}`,
-      `控制权：${d.control?.explicit_pause?"显式暂停（需人工交还）":(d.control?.state||"未知")}`,
-      `未决项：${(d.pending_unknowns||[]).length} · 下一步：${d.next_step||"未知"}`,
-    ];
-    if (d.remaining_budget) lines.push(`剩余预算：${d.remaining_budget.remaining_budget}金`);
-    if (d.last_confirmed_action) lines.push(`最近确认：${d.last_confirmed_action.semantic_target||d.last_confirmed_action.attempt_id}`);
-    info.textContent=lines.join("\n");
-    if (!d.control?.explicit_pause && d.next_step && d.next_step!=="edge_game_offline_start_or_attach_9222") {
-      const rec=await chrome.runtime.sendNativeMessage("local.geminiforge.starrail",
-        {seq:2,tool:"sr_recover",args:{action:"recover"}});
-      info.textContent+="\n恢复结果："+(rec?.data?.status||rec?.error||"unknown")+" · "+(rec?.data?.reason||"");
-    }
-  } catch(e){info.textContent="恢复异常："+e.message;}
-};
-
 el("diag").onclick=async()=>{
   const info=el("info");
   info.textContent="正在检查";

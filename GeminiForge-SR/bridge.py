@@ -31,7 +31,7 @@ ADVISOR_SOCKET = HOME / "advisor.sock"
 ADVISOR_TIMEOUT = 45.0
 ADVISOR_TIMEOUT_MAX = 60.0
 ADVISOR_MAX_FRAME = 2 * 1024 * 1024
-ADVISOR_TOOLS = {"advise_arm", "advise_stop", "advise_result", "sr_recover"}
+ADVISOR_TOOLS = {"advise_arm", "advise_stop", "advise_result"}
 DOCS = {"rules": "AGENTS.md", "workflow": "agent_workflow.md", "goals": "play_journal.md",
         "currency": "AGENT_PLAYBOOK.md", "strategy": "strategy_memory.md", "universe": "差分宇宙_速查.md"}
 LOOKUPS = {"role": cw_lookup.lookup_role, "recipe": cw_lookup.lookup_recipe,
@@ -529,21 +529,6 @@ class Session:
         if tool == "advise_stop":
             self.advisor.stop()
             return {"ok": True, "status": "disarmed"}
-        if tool == "sr_recover":
-            action = str(a.get("action") or "inspect")
-            require(action in ("inspect", "recover"), "参数不符合工具定义")
-            from m7a_advisor import recovery as _recovery
-            if action == "inspect":
-                data = _recovery.inspect_runtime(
-                    match_id=str(a.get("match_id") or ""),
-                    explicit_pause=bool(a.get("paused", False)),
-                )
-            else:
-                data = _recovery.check_and_recover(
-                    match_id=str(a.get("match_id") or ""),
-                    explicit_pause=bool(a.get("paused", False)),
-                )
-            return {"ok": True, "status": action, "data": data}
         allowed = ({"req_id"}, {"req_id", "decision"}, {"req_id", "error"},
                    {"req_id", "session_epoch"},
                    {"req_id", "session_epoch", "decision"},
