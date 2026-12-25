@@ -184,6 +184,8 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
                 from .edge_board import svarog_move_issue
                 if issue := svarog_move_issue(op, before, state):
                     fields.update(trigger=issue[0], slot=issue[1], page=state.page)
+            if status == "candidate" and state.page in ("DRAGON_BOND", "SVAROG_MODIFICATION"):
+                fields.update(trigger="overlay_verified", page=state.page)
         emit("recover_poll", tx=tx, op=op.code, polls=index + 1, status=status,
              elapsed_ms=round((monotonic() - start) * 1000), **fields)
 

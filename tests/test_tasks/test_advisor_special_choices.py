@@ -208,3 +208,33 @@ def test_svarog_rejects_outlined_paid_or_unknown_card(price):
     assert state.allowed == ()
     with pytest.raises(NotSent):
         edge_events.send(Op("pick", 1), state, frame, SimpleNamespace())
+
+
+def test_svarog_read_omits_dimmed_hp_for_multiframe_stability():
+    from PIL import Image
+    from tasks.weekly.currency_advisor import adapter, edge_events
+
+    one = Label("反击模组", (650, 285))
+    two = Label("导弹模组", (1046, 285))
+    hp_samples = iter([92, 22, 2, None, 22, 92])
+
+    def capture():
+        hp = next(hp_samples, 92)
+        img = Image.new("RGB", (1920, 1080), (hp or 0, 0, 0))
+        return SimpleNamespace(
+            image=img,
+            page=Page.SVAROG_MODIFICATION,
+            stage="3-1",
+            gold=35,
+            squad_health=hp,
+            svarog_offers=((one, 0), (two, 0)),
+            svarog_card_outlined=lambda card: False,
+        )
+
+    reader = adapter.EdgeReader(capture, adapter.read_visible)
+    first = reader()
+    second = reader()
+    assert first.page == "SVAROG_MODIFICATION"
+    assert first.hp is None and second.hp is None
+    assert first == second
+    assert edge_events.read(capture()).hp is None
