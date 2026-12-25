@@ -468,5 +468,21 @@
 - 离线验证：顾问回归测试集 `647` 项全部通过（原 646 通过，修正新用例预期返回值后 `3 passed`）。使用 R6q 2-6 1080p 原图（`23-34-20`）校验 `EdgeMatch.advance_ready() is True`，`adapter.read_visible` 稳定读出 `SHOP 2-6 gold=69` 及全部 5 张商品（`椒丘3/桂乃芬1/波提欧1/飞霄3/长夜月1`）。
 - 下一步实机操作指引（呼应下方 `##人工提示`）：拉取包含 `aa199861` 的 `main`，保持 Edge 窗口可见（`document.visibilityState === "visible"`，如需重启继续不带 `--standard`），保留原局 2-6、原 Notebook 对话和账本（`pending=[]`、`interrupted_swap=false`、124 条），直接运行 `resume` 完成 2-6 备战与【幕后茶歇】并继续推进整局直至结算或出现新异常；回传实测提交、2-6 商店与茶歇回执、两锁状态及续跑日志包。
 
+## R6r 茶歇推进至 2-7 通过，修复 xp 未生效自动 no_effect 收口与 Edge 控制台周期清理
+
+- 日志包为 `R6r_eaf30de0_aa199861茶歇通过推进2-7_tab崩溃重进完成_tx136-152通过_tx153xp未生效recover_unchanged保留锁_20261225_0150.zip`，实测 `eaf30de0`。SHA-256 为 `28d78bb52bbff763fa657afa8f679adfd533995a3c320007444c544d69b37bdb`。
+- `aa199861` 实机验证通过：2-6【幕后茶歇】连续 7 步选择（`tx126–132`）全部 `verified` 并自动开店/收店推进至 2-7；2-7 光环、开关商店、出售（`tx136–138`）及连续 14 次 `xp:9`（`tx139–152`）均 `verified`。
+- 主阻塞根因（`tx153 xp:9`）：第 15 次 `xp:9` 疑似丢点击未生效。现场 16 次轮询（51.9s）与 `recover` 16 次轮询（51.0s）均读到 `2-7 BOARD gold=42 Lv.8 62/72 cap=(8, 8)`（`xp_snapshot_unchanged` / `xp_values_unchanged`），但状态机此前永不自动收口 `no_effect`，导致保留锁卡死；且错误截图中存在无关槽位偶发读数闪动（`pieces` 15→14），连人工 `CONFIRMED_NO_EFFECT` 也会因全盘 `pieces`/`occupied` 差异被拒。
+- 次要问题根因（`resume #1` Edge `tab crashed`）：`turn=64`（`tx125 verified`）后 Edge V8 堆崩页，重连后未落盘的 2-6 茶歇界面退回初始 `聊一聊 / 摇一摇`（`resume #2` 经 `tx126` 恢复）；此前未接入 `Runtime.discardConsoleEntries` 定期清理。
+- 修复 `52bf5b33`：
+  1. `executor.py` 新增 `_xp_unchanged`（核对同节点 `BOARD`/`BENCH_FULL`、`gold`/`level`/`exp`/`xp_cost` 一致且 `capacity` 无冲突，忽略无关 `pieces`/`occupied` 抖动）；在 `_observe` 中，现场 `xp` 至少 4 次连续稳定读盘且满足最小等待窗口（`XP_NO_EFFECT_LIVE_SECONDS = 8.0`，`interval == 0` 离线用例除外）、`recover` 至少 3 次连续稳定读盘时自动结案为 `no_effect` 并解锁（绝不自动重放；半生效、读数缺失、容量冲突或跨页/跨节点仍保留 `unknown` 锁定）；同步放宽 `confirmed_no_effect` 对 `xp` 的核心字段校验并记录 `xp_*_unchanged` 原因；
+  2. `match.py` 在 `BOARD`/`BENCH_FULL` 收到 `no_effect` 时不再中止整局，而是将最新盘面交还下一轮顾问重新规划（`spent > 0` 才重置 `previous`，零进展连续 `no_effect` 仍受 `stalls >= 6` 护栏约束）；
+  3. `adapter.py` 新增 `_maybe_discard_console`（每 `150.0` 秒非阻塞调用一次 `Runtime.discardConsoleEntries`，异常吞掉不影响抓帧），缓解 Edge V8 堆上涨；
+  4. `tools/currency_advisor/README.md` 同步更新 `xp` 自动 `no_effect` 收口说明。
+- 离线验证：
+  - 顾问回归测试集（`tests/test_tasks/test_advisor_*.py` + `tests/test_module/test_advisor_input.py`）`657` 项全部通过（0 failed）。
+  - 使用两张 R6r 1080p 原图（`error_2026-12-25_01-44-57_074141.png`、`error_2026-12-25_01-46-37_845316.png`）配合临时目录账本离线回放真实 `EdgeBackend` + `Runtime.recover(rollback_swap=True)`：两图均稳定解析 `stage=2-7 page=BOARD gold=42 level=8 exp=(62, 72) xp_cost=4 cap=(8, 8) pieces=14 occupied=15`（`before_pieces=15`），均在第 3 次轮询返回 `status=no_effect`（`trigger=xp_values_unchanged`、`reason=recover`），`pending` 与 `interrupted_swap` 均清空，零游戏输入、零顾问请求。
+- 下一步实机操作指引（呼应下方 `##人工提示`）：拉取包含 `52bf5b33` 的 `main`，保持 Edge 窗口可见（`visibilityState === "visible"`），保留原局 2-7 现场、原 Notebook 对话和账本（确认 `pending=[{id:153,status:unknown}]`、`interrupted_swap=false`、153 条），**无需**使用 `M7A_ADVISOR_CONFIRMED_NO_EFFECT`，直接运行 `resume` 自动对账将 `tx153` 结案为 `no_effect` 清空锁并继续推进整局直至结算或出现新异常；回传实测提交、`tx153` 自动对账回执、后续 `2-7` 决策与推进情况、两锁状态及续跑日志包。
+
 ##人工提示
 - 阻塞问题不要重复请求人工授权，本轮联调尽可能先实现一次全流程完整对局由顾问决策、M7A操作。
