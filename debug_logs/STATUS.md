@@ -20,5 +20,18 @@
   - 两张 R6t 1080p 原图（`error_2026-12-25_03-36-45_377076.png`、`03-37-44_725944.png`）配合临时目录账本离线回放真实 `EdgeBackend` + `Runtime.recover(rollback_swap=True)`：两图均识别 `page=INVENTORY_CRAFT stage=3-1 gold=35` 及 `Equipment(name='连击星徽', ingredients=('折叠小刀', '蓝钻'))`，均在第 2 次轮询返回 `status=no_effect`（`reason=recover`），`pending` 与 `interrupted_swap` 均清空，零游戏输入、零顾问请求。
 - 下一步实机操作指引（呼应下方 `##人工提示`）：拉取包含 `f5dfbabe` 的 `main`，保持 Edge 窗口可见（`visibilityState === "visible"`）与原 Notebook 对话，保留原局 `3-1` 右侧合成确认浮层现场（9/9、HP92、Lv.9 12/84、金币 35、`pending=[{id:164,status:unknown}]`、`interrupted_swap=false`、164 条），**无需**手动点击 X/✓ 或使用 `M7A_ADVISOR_CONFIRMED_NO_EFFECT`，直接运行 `resume` 自动对账将 `tx164` 结案为 `no_effect` 清锁并自动关闭浮层回到 `3-1` 棋盘继续推进整局直至结算或出现新异常；回传实测提交、`tx164` 自动对账回执、后续 `3-1` 推进情况、两锁状态及续跑日志包。
 
+## R6u 重连丢弃 tx164 浮层回到 BOARD，支持 eq/craft 未生效安全自动 no_effect 收口
+
+- 日志包为 `R6u_76bb0ea8重连丢弃tx164浮层_直接resume自动对账16次unknown_BOARD未清锁_20261225_0355.zip`，实测 `76bb0ea8`。SHA-256 为 `4ace5255eead893e47430e8aecf2f43b8435deec5dd72ddc789ebdef260e9e81`。
+- 根因：云游戏 `-1022` 重连后自行丢弃了未提交的 `tx164` 合成确认浮层，回到普通 `3-1 BOARD`（9/9、HP92、Lv.9 12/84、金币 35、`F4 丹恒·饮月 1星 gear=1`、背包 `('折叠小刀', '蓝钻', '冶金炉')` 与 `tx164.before` 完全一致，仅无关棋子数 17 vs 18）。此前 `f5dfbabe` 仅覆盖了 `BOARD → INVENTORY_CRAFT`（浮层仍在），缺少 `BOARD → BOARD` 下 `eq`/`craft` 未生效的自动 `no_effect` 收口，导致 `resume` 自动对账 16 次均 `unknown` 保留锁。
+- 修复 `95490168`：
+  1. `tasks/weekly/currency_advisor/executor.py` 新增 `_item_unchanged` 与 `_auto_no_effect_unchanged` / `_auto_no_effect_trigger`，在同节点 `BOARD → BOARD` 下核对核心资源（`gold`/`level`/`exp` 一致、`capacity` 无冲突）、背包物品计数（排除工具且 `bag_space` 无冲突）及目标角色身份/星级/装备数均完全一致（忽略无关槽位 `pieces` 抖动）；在 `_observe` 中，现场 `xp`/`eq`/`craft` 至少 4 次连续稳定读盘且满足最小等待窗口（`8.0s`，`interval == 0` 离线用例除外）、`recover` 至少 3 次连续稳定读盘时自动结案为 `no_effect` 并解锁（绝不重放；半生效/扣料/读数缺失/目标变化/跨页或跨节点仍保留 `unknown` 锁）；同时在 `recover_poll`、`receipt` 与账本记录 `eq_*_unchanged` / `craft_*_unchanged` 原因；
+  2. `tools/currency_advisor/README.md` 同步更新 `xp`/`eq`/`craft` 自动 `no_effect` 收口说明；
+  3. `tests/test_tasks/test_advisor_edge.py` 新增 `eq`/`craft` 在 `BOARD` 未生效自动 `no_effect` 结案（含无关槽位差异、半生效/变化拒绝、live 丢拖拽不重放）参数化用例。
+- 离线验证：
+  - 顾问回归测试集（`tests/test_tasks/test_advisor_*.py` + `tests/test_module/test_advisor_input.py`）：`681` 项全部通过（10.17s，0 failed）。
+  - R6u 1080p 原图离线回放（`error_2026-12-25_03-53-53_593597.png`，临时目录账本 + 真实 `EdgeBackend` + `Runtime.recover(rollback_swap=True)`）：稳定解析 `stage=3-1 page=BOARD gold=35 level=9 exp=(12, 84) cap=(9, 9) inventory=('折叠小刀', '蓝钻', '冶金炉') F4=丹恒·饮月(1星,gear=1) pieces=17(before=18)`，第 3 次轮询返回 `status=no_effect`（`trigger=craft_values_unchanged`、`reason=recover`），`pending` 与 `interrupted_swap` 均清空，零游戏输入、零顾问请求。
+- 下一步本机实机操作指引（呼应下方 `##人工提示`）：本机工作区已包含 `95490168`，保持 Edge 窗口可见（`visibilityState === "visible"`）与原 Notebook 对话，核对原局 `3-1` 棋盘（9/9、HP92、Lv.9 12/84、金币 35、`pending=[{id:164,status:unknown}]`、`interrupted_swap=false`、164 条），**无需**人工确认，直接运行 `resume` 自动对账将 `tx164` 结案为 `no_effect` 清锁并继续推进 `3-1` 直至整局结算或出现新异常。
+
 ##人工提示
 - 阻塞问题不要重复请求人工授权，本轮联调尽可能先实现一次全流程完整对局由顾问决策、M7A操作。
