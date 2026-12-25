@@ -457,5 +457,16 @@
   2. **先消除 Edge 后台遮挡节流**：保持 Edge 游戏窗口可见未被完全遮挡（或若需重启 Edge，改用不带 `--standard` 的 `sr_relaunch.py` 以保留 `BACKGROUND_FLAGS`），并确认页面 `document.visibilityState === "visible"`（非 `hidden`）；
   3. 保留原局 2-5、原 Notebook 对话和账本（`pending=[]`、`interrupted_swap=false`、123 条；若 F4 详情仍打开，`resume` 会自动通过 `advance_page("DETAIL")` 关闭并回到 2-5 棋盘），直接运行 `resume` 继续推进整局直至结算或出现新异常；回传实测提交、扫描耗时、慢移情况、两锁状态及续跑日志包。
 
+## R6q Edge 慢输入消除并推进至 2-6，修复茶歇节点推进遇自动开店超时与跳过收店
+
+- 日志包为 `R6q_f7396b88_Edge可见性修复慢移消除_0ee2d1cb扫描通过_tx124fight胜进2-6_幕后茶歇商店导航回执超时_20261224_2338.zip`，实测 `f7396b88`。SHA-256 为 `85b390a26b007794cc9fe9ef33f99680099a176afd5e9313572bc9df19d40cc3`。
+- Edge 可见性根因与 `0ee2d1cb` 实机通过：改用不带 `--standard` 的 `sr_relaunch.py` 重启后 `visibilityState=visible`，鼠标移动恢复 0.004–0.019s，2-5 全量 14 张扫描仅 55.921s；turn62 有效，`tx124 fight` verified 并胜进 2-6，两锁均空。
+- 2-6 导航超时根因：`23:33:52.8` 在 2-6 入场动画尚未结束时点击 `幕后茶歇 (1816, 750)`，3 秒后游戏自动弹开 2-6 商店（`Page.SHOP`，5 张商品与右侧 `幕后茶歇` 均可清晰识别）。继承自 `currency_wars.py` 的 `_advance_board` 因 `default_strategy=False` 拒绝 `Page.SHOP`，导致空等 22 秒抛出 `SHOP 导航回执超时`；同时若后续顾问在 2-6 合并商店选择跳过（`ops=[]`，`status="skipped"`），无 `出战` 按钮时 `match.py` 原守卫会误拦 `SHOP 无可执行指令`。
+- 修复 `aa199861`：
+  1. `edge_match.py` 新增 `BOARD_ADVANCE_LABELS` 与 `advance_ready()`，并重写 `EdgeMatch._advance_board` 接受自动弹开的 `Page.SHOP` 交还主循环处理；
+  2. `match.py` 在 `page == "SHOP"`、`result.status == "skipped"`、`"fight" not in result.state.allowed` 且 `driver.advance_ready()` 为真时，允许记录 `shop` 并调用 `close_shop()` 返回棋盘进入 `幕后茶歇` 等推进按钮。
+- 离线验证：顾问回归测试集 `647` 项全部通过（原 646 通过，修正新用例预期返回值后 `3 passed`）。使用 R6q 2-6 1080p 原图（`23-34-20`）校验 `EdgeMatch.advance_ready() is True`，`adapter.read_visible` 稳定读出 `SHOP 2-6 gold=69` 及全部 5 张商品（`椒丘3/桂乃芬1/波提欧1/飞霄3/长夜月1`）。
+- 下一步实机操作指引（呼应下方 `##人工提示`）：拉取包含 `aa199861` 的 `main`，保持 Edge 窗口可见（`document.visibilityState === "visible"`，如需重启继续不带 `--standard`），保留原局 2-6、原 Notebook 对话和账本（`pending=[]`、`interrupted_swap=false`、124 条），直接运行 `resume` 完成 2-6 备战与【幕后茶歇】并继续推进整局直至结算或出现新异常；回传实测提交、2-6 商店与茶歇回执、两锁状态及续跑日志包。
+
 ##人工提示
 - 阻塞问题不要重复请求人工授权，本轮联调尽可能先实现一次全流程完整对局由顾问决策、M7A操作。
