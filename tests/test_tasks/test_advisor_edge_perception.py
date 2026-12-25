@@ -536,3 +536,28 @@ def test_board_level_uses_tight_local_crop_before_wide_fallback(monkeypatch):
     monkeypatch.setattr(frame, "read_local", fake_fallback)
     assert frame.level == 10
     assert ui.BOARD_LEVEL_LOCAL in calls and ui.BOARD_LEVEL in calls
+
+
+def test_board_level_rereads_low_confidence_full_frame_label(monkeypatch):
+    from tasks.weekly import currency_wars_ui as ui
+
+    image = Image.new("RGB", (1920, 1080), (35, 30, 74))
+    low = Frame(image, (
+        Label("购买经验", (298, 864)),
+        Label("LV.7", (292, 920), 0.87),
+    ))
+    monkeypatch.setattr(low, "read_local", lambda area, *a, **kw: "Lv.9" if area == ui.BOARD_LEVEL_LOCAL else None)
+    assert low.level == 9
+
+    del low.__dict__["level"]
+    monkeypatch.setattr(low, "read_local", lambda area, *a, **kw: None)
+    assert low.level == 7
+
+    high = Frame(image, (
+        Label("购买经验", (298, 864)),
+        Label("Lv.7", (292, 920), 0.99),
+    ))
+    called = []
+    monkeypatch.setattr(high, "read_local", lambda area, *a, **kw: called.append(area))
+    assert high.level == 7
+    assert called == []

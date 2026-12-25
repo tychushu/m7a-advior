@@ -590,14 +590,21 @@ class Frame:
     @cached_property
     def level(self) -> int | None:
         pattern = r"Lv?\.?([3-9]|10)"
-        value = self.value(pattern, BOARD_LEVEL)
-        if value is None and self.has("购买经验", area=BOARD_XP):
+        matches = [label for label in self.texts(BOARD_LEVEL) if re.fullmatch(pattern, label.text, re.IGNORECASE)]
+        distinct = {label.text for label in matches}
+        value = next(iter(distinct)) if len(distinct) == 1 else None
+        low_conf = value is not None and max(label.confidence for label in matches) < 0.95
+        if (value is None or low_conf) and self.has("购买经验", area=BOARD_XP):
             for area in (BOARD_LEVEL_LOCAL, BOARD_LEVEL):
-                value = self.read_local(area, recognition_only=True)
-                if re.fullmatch(pattern, value or "", re.IGNORECASE):
+                local = self.read_local(area, recognition_only=True)
+                if re.fullmatch(pattern, local or "", re.IGNORECASE):
+                    value = local
                     break
-                value = self.read_local(area)
-                if re.fullmatch(pattern, value or "", re.IGNORECASE):
+                local = self.read_local(area)
+                if re.fullmatch(pattern, local or "", re.IGNORECASE):
+                    value = local
+                    break
+                if value is not None:
                     break
         return int(level[1]) if (level := re.fullmatch(pattern, value or "", re.IGNORECASE)) else None
 
