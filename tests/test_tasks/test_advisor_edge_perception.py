@@ -495,3 +495,14 @@ def test_frame_offers_rereads_non_empty_shop_slot_when_full_frame_labels_empty(m
     del frame.__dict__["offers"]
     assert [(o.column, o.name, o.cost, o.stars) for o in frame.offers] == [(0, "绯英", 2, 1)]
     assert (col2_x + 12, 288, col2_x + 170, 324) not in calls
+
+
+@pytest.mark.parametrize("texts,price,local_name,expected", [
+    (("藿蕾", "4"), "4", None, ("藿藿", 4)),
+    (("蕾藿", "4"), "4", None, ("藿藿", 4)),
+    (("蕾蕾", "4"), "4", None, ("藿藿", 4)),
+    ((), "4", "藿蕾", ("藿藿", 4)),
+    ((), "4", "蕾藿", ("藿藿", 4)),
+])
+def test_shop_quote_normalizes_huohuo_ocr_confusion(texts, price, local_name, expected):
+    assert shop_quote(labels(*texts), price, stars=1, local_name=local_name) == expected

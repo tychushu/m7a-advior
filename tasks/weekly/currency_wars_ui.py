@@ -229,7 +229,11 @@ class Label:
 
 
 def _employee_name(text: str) -> str:
-    return "千冶·刃" if text == "干冶·刃" else text
+    if text == "干冶·刃":
+        return "千冶·刃"
+    if text in ("藿蕾", "蕾藿", "蕾蕾"):
+        return "藿藿"
+    return text
 
 
 class Page(Enum):
