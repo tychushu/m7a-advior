@@ -291,3 +291,43 @@ def test_garden_strips_trailing_period_and_recovers_partial_on_preselected_card(
     io = SimpleNamespace(click=clicks.append, wait=wait, frame=lambda: current)
     edge_events.send(Op("pick", 1), before_state, frame(None, period=True), io)
     assert clicks == [one.point, confirm.point]
+
+
+@pytest.mark.parametrize(("gold", "selected", "expected"), [
+    (45, None, "no_effect"),
+    (44, None, "unknown"),
+    (45, "two", "unknown"),
+])
+def test_garden_recover_closes_no_effect_when_reconnect_drops_selection(tmp_path, gold, selected, expected):
+    from tasks.weekly.currency_advisor import edge_events
+    from tasks.weekly.currency_advisor.adapter import EdgeBackend
+    from tasks.weekly.currency_advisor.controller import Runtime
+    from tasks.weekly.currency_advisor.executor import Wait
+    from tasks.weekly.currency_advisor.ledger import Ledger
+    from utils.pause import PauseController
+
+    one, two = Label("努努斯", (488, 403)), Label("车厘比斯", (908, 403))
+    confirm = Label("确认选择", (1492, 600))
+    chosen = two if selected == "two" else None
+    before = edge_events.read(SimpleNamespace(
+        page=Page.GARDEN, stage="3-2", gold=45, squad_health=94,
+        board_effect_cards=((one, "普攻伤害提升16%。"), (two, "治疗提升10%。")),
+        garden_card_outlined=lambda card: False,
+        enabled_button=lambda _: None,
+    )).facts() | {"choices": ["努努斯 / 普攻伤害提升16%。", "车厘比斯 / 治疗提升10%。"]}
+    after = edge_events.read(SimpleNamespace(
+        page=Page.GARDEN, stage="3-2", gold=gold, squad_health=94,
+        board_effect_cards=((one, "普攻伤害提升16%"), (two, "治疗提升10%。")),
+        garden_card_outlined=lambda card: chosen is not None and card.point == chosen.point,
+        enabled_button=lambda _: confirm if chosen else None,
+    ))
+    with Ledger(tmp_path / "db", "test") as db:
+        tx = db.plan("match", "3-2", 84, {"pick": 1}, before)
+        db.transition(tx, "attempted")
+        db.transition(tx, "unknown", after=None, reason="dispatch")
+        backend = EdgeBackend(SimpleNamespace(), lambda: after)
+        backend.reader = lambda: after
+        backend.observe = lambda: after
+        rt = Runtime(backend, SimpleNamespace(), PauseController(), db, "match", wait=Wait(0, 0, 5))
+        assert rt.recover(rollback_swap=True) == expected
+        assert (db.pending() is None) == (expected == "no_effect")

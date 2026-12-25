@@ -104,11 +104,30 @@ def _item_unchanged(op: Op, before: dict, state: Snapshot | None) -> bool:
     return True
 
 
+def _garden_unselected_unchanged(before: dict, state: Snapshot | None) -> bool:
+    """GARDEN 重连丢弃未确认高亮后回到同节点、同金币、同选项且无预选的初始态时为真。"""
+    if state is None:
+        return False
+    if before.get("page") != "GARDEN" or state.page != "GARDEN":
+        return False
+    if not before.get("stage") or state.stage != before["stage"]:
+        return False
+    if state.gold is None or before.get("gold") is None or state.gold != before["gold"]:
+        return False
+    if before.get("choice_counts") or state.choice_counts or "pick" not in state.allowed:
+        return False
+    before_choices = tuple(c.rstrip("。.") for c in before.get("choices") or ())
+    after_choices = tuple(c.rstrip("。.") for c in state.choices or ())
+    return bool(before_choices) and before_choices == after_choices
+
+
 def _auto_no_effect_unchanged(op: Op, before: dict, state: Snapshot | None) -> bool:
     if op.code == "xp":
         return _xp_unchanged(before, state)
     if op.code in ("eq", "craft"):
         return _item_unchanged(op, before, state)
+    if op.code == "pick":
+        return _garden_unselected_unchanged(before, state)
     return False
 
 
@@ -117,6 +136,8 @@ def _auto_no_effect_trigger(op: Op, before: dict, state: Snapshot | None) -> str
         return _xp_diagnostic(before, state)
     if op.code in ("eq", "craft"):
         return f"{op.code}_snapshot_unchanged" if state is not None and state.facts() == before else f"{op.code}_values_unchanged"
+    if op.code == "pick":
+        return "garden_unselected_unchanged"
     return ""
 
 
@@ -211,7 +232,8 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
             outcome = "unknown"
         if outcome == "partial" and op.code not in ("craft", "pick"):
             outcome = "unknown"
-        if op.code in ("xp", "eq", "craft") and outcome == "unknown" and _auto_no_effect_unchanged(op, before, current):
+        if ((op.code in ("xp", "eq", "craft") or (op.code == "pick" and recovery_stage is not None))
+                and outcome == "unknown" and _auto_no_effect_unchanged(op, before, current)):
             unchanged_auto += 1
             min_polls = XP_NO_EFFECT_RECOVER_POLLS if recovery_stage is not None else XP_NO_EFFECT_LIVE_POLLS
             min_seconds = 0.0 if recovery_stage is not None or wait.interval == 0 else XP_NO_EFFECT_LIVE_SECONDS
