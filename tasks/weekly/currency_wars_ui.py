@@ -56,6 +56,7 @@ BOARD_XP = (236, 835, 359, 895)
 BOARD_XP_GAIN = (196, 769, 392, 839)
 BOARD_EXP = (235, 929, 354, 969)
 BOARD_LEVEL = (242, 881, 352, 932)
+BOARD_LEVEL_LOCAL = (248, 895, 346, 932)
 BOARD_XP_COST = (303, 972, 342, 1008)
 BOARD_FIGHT = (1690, 704, 1918, 800)
 FRONT_Y, BACK_Y, BENCH_Y = 405, 667, 912
@@ -591,9 +592,13 @@ class Frame:
         pattern = r"Lv?\.?([3-9]|10)"
         value = self.value(pattern, BOARD_LEVEL)
         if value is None and self.has("购买经验", area=BOARD_XP):
-            value = self.read_local(BOARD_LEVEL, recognition_only=True)
-            if not re.fullmatch(pattern, value or "", re.IGNORECASE):
-                value = self.read_local(BOARD_LEVEL)
+            for area in (BOARD_LEVEL_LOCAL, BOARD_LEVEL):
+                value = self.read_local(area, recognition_only=True)
+                if re.fullmatch(pattern, value or "", re.IGNORECASE):
+                    break
+                value = self.read_local(area)
+                if re.fullmatch(pattern, value or "", re.IGNORECASE):
+                    break
         return int(level[1]) if (level := re.fullmatch(pattern, value or "", re.IGNORECASE)) else None
 
     @cached_property

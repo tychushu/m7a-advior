@@ -506,3 +506,33 @@ def test_frame_offers_rereads_non_empty_shop_slot_when_full_frame_labels_empty(m
 ])
 def test_shop_quote_normalizes_huohuo_ocr_confusion(texts, price, local_name, expected):
     assert shop_quote(labels(*texts), price, stars=1, local_name=local_name) == expected
+
+
+def test_board_level_uses_tight_local_crop_before_wide_fallback(monkeypatch):
+    from tasks.weekly import currency_wars_ui as ui
+
+    image = Image.new("RGB", (1920, 1080), (35, 30, 74))
+    frame = Frame(image, (
+        Label("购买经验", (298, 864)),
+        Label("Lv.", (284, 919)),
+    ))
+    calls = []
+
+    def fake_local(area, *args, **kwargs):
+        calls.append(area)
+        return "Lv.9" if area == ui.BOARD_LEVEL_LOCAL else None
+
+    monkeypatch.setattr(frame, "read_local", fake_local)
+    assert frame.level == 9
+    assert calls == [ui.BOARD_LEVEL_LOCAL]
+
+    del frame.__dict__["level"]
+    calls.clear()
+
+    def fake_fallback(area, *args, **kwargs):
+        calls.append(area)
+        return "Lv.10" if area == ui.BOARD_LEVEL else None
+
+    monkeypatch.setattr(frame, "read_local", fake_fallback)
+    assert frame.level == 10
+    assert ui.BOARD_LEVEL_LOCAL in calls and ui.BOARD_LEVEL in calls
