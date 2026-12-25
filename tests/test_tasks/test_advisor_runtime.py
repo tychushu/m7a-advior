@@ -145,6 +145,30 @@ def test_socket_decision_deadline(journal, monkeypatch, scene, remaining, delay,
     assert [e["timeout_ms"] for e in map(json.loads, events) if e["event"] == "request"] == [budget * 1000]
 
 
+def test_socket_choice_pick_uses_60s_deadline(journal, monkeypatch):
+    clock = [0]
+    monkeypatch.setattr("tasks.weekly.currency_advisor.session.monotonic", lambda: clock[0])
+    game = Game(page="GARDEN", shop=None, choices=("甲", "乙"), choice_kind="奇兽花园", allowed=("pick",))
+    events, messages = [], []
+
+    def exchange(message, *, deadline, check):
+        if message["kind"] == "advisor_health":
+            return {"ok": True, "pending": False, "ready": True}
+        messages.append(message)
+        assert deadline == 60
+        clock[0] += 52
+        return {"ok": True, "decision": dict(t=message["turn"], ms=0, rg=0, ops=[{"pick": 1}])}
+
+    game.dispatch = lambda op, before, check: setattr(game, "state", replace(before, page="BOARD", choices=()))
+    game.verify = lambda op, before, after: "verified" if after.page == "BOARD" else "unknown"
+    advisor = SocketAdvisor("")
+    monkeypatch.setattr(advisor, "exchange", exchange)
+    run = runtime(game, advisor, journal, emit=Stats(events.append))
+    assert run.step(timeout=165).status == "verified"
+    assert messages[0]["scene"] == "choice_pick" and messages[0]["timeout_sec"] == 60
+    assert [e["timeout_ms"] for e in map(json.loads, events) if e["event"] == "request"] == [60000]
+
+
 def test_socket_prep_correction_shares_deadline(journal, monkeypatch):
     clock = [0]
     monkeypatch.setattr("tasks.weekly.currency_advisor.session.monotonic", lambda: clock[0])

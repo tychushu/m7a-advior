@@ -221,6 +221,20 @@ class Frame(ui.Frame):
         name = super().employee_name(local=local)
         return normalize_name(name) if name else None
 
+    def garden_card_outlined(self, card) -> bool:
+        """奇兽花园选中卡片后四周出现高亮白框（上下边约 y=179..182、426..428）。"""
+        col = next(((left, right) for left, right in ui.GARDEN_COLUMNS if left <= card.point[0] <= right), None)
+        if col is None:
+            return False
+        left, right = col
+        top = self.crop((left + 20, 177, right - 20, 185))
+        bottom = self.crop((left + 20, 424, right - 20, 431))
+        return bool(
+            top.size and bottom.size
+            and (top.min(axis=2) > 200).mean(axis=1).max() >= 0.70
+            and (bottom.min(axis=2) > 200).mean(axis=1).max() >= 0.70
+        )
+
     def trait_terms(self, area, known=()):
         return trait_terms(self, area, known)
 

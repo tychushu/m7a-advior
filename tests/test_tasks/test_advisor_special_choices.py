@@ -100,6 +100,7 @@ def test_event_cards_rechecked_before_confirmation(page):
             board_effect_cards=((one, "友方提升"), (two, "敌方降低")),
             enabled_button=lambda _: button(), find=lambda *a, **kw: confirm,
             svarog_offers=((one, 0), (two, 1)), svarog_card_outlined=lambda card: card == one and count,
+            garden_card_outlined=lambda card: card.point == one.point and count,
         )
 
     before = event(0)
@@ -121,12 +122,12 @@ def test_event_cards_rechecked_before_confirmation(page):
     assert clicks == [one.point] + ([two.point] if page == Page.DANCE else []) + [confirm.point]
     assert receipt(op, state.facts(), state) == "unknown"
     assert receipt(op, state.facts(), replace(state, page="BOARD")) == "verified"
-    if page not in (Page.DANCE, Page.DRAGON_BOND, Page.SVAROG_MODIFICATION):
+    if page not in (Page.DANCE, Page.DRAGON_BOND, Page.SVAROG_MODIFICATION, Page.GARDEN):
         with pytest.raises(NotSent):
             send(op, state, event(1), SimpleNamespace())
 
 
-@pytest.mark.parametrize("page", [Page.DANCE, Page.DRAGON_BOND, Page.SVAROG_MODIFICATION])
+@pytest.mark.parametrize("page", [Page.DANCE, Page.DRAGON_BOND, Page.SVAROG_MODIFICATION, Page.GARDEN])
 def test_authorized_preselected_group_is_confirmed_without_reselection(page):
     from tasks.weekly.currency_advisor import edge_events
 
@@ -138,6 +139,8 @@ def test_authorized_preselected_group_is_confirmed_without_reselection(page):
         employee_event_confirm=lambda: confirm, dragon_bond_card=lambda name: {"召唤": one, "治疗": two}.get(name),
         dragon_bond_selected=lambda card: card == one, dragon_bond_confirm=lambda: confirm,
         svarog_offers=((one, 0), (two, 1)), svarog_card_outlined=lambda card: card == one,
+        board_effect_cards=((one, "友方提升。"), (two, "敌方降低。")),
+        garden_card_outlined=lambda card: card.point == one.point,
         enabled_button=lambda _: confirm, find=lambda *a, **kw: confirm,
     )
     state = edge_events.read(selected)
@@ -157,6 +160,8 @@ def test_authorized_preselected_group_is_confirmed_without_reselection(page):
         changed.svarog_offers = ((one, 1), (two, 1))
     elif page == Page.DRAGON_BOND:
         changed.dragon_bond_selected = lambda card: card == two
+    elif page == Page.GARDEN:
+        changed.garden_card_outlined = lambda card: card.point == two.point
     else:
         changed.employee_event_card_selected = lambda x: x == 601
     clicks.clear()
@@ -238,3 +243,51 @@ def test_svarog_read_omits_dimmed_hp_for_multiframe_stability():
     assert first.hp is None and second.hp is None
     assert first == second
     assert edge_events.read(capture()).hp is None
+
+
+def test_garden_strips_trailing_period_and_recovers_partial_on_preselected_card():
+    from tasks.weekly.currency_advisor import edge_events
+
+    one, two = Label("努努斯", (488, 403)), Label("车厘比斯", (908, 403))
+    confirm = Label("确认选择", (1492, 600))
+
+    def frame(selected_card, *, period=True):
+        suffix = "。" if period else ""
+        return SimpleNamespace(
+            page=Page.GARDEN, stage="3-2", gold=45, squad_health=94,
+            board_effect_cards=((one, f"普攻伤害提升16%{suffix}"), (two, "治疗提升10%。")),
+            garden_card_outlined=lambda card: selected_card is not None and card.point == selected_card.point,
+            enabled_button=lambda _: confirm if selected_card else None,
+            find=lambda *a, **kw: confirm if selected_card else None,
+        )
+
+    before_state = edge_events.read(frame(None, period=True))
+    assert before_state.hp is None
+    assert before_state.choices == ("努努斯 / 普攻伤害提升16%", "车厘比斯 / 治疗提升10%")
+    assert before_state.choice_counts == ()
+
+    # 模拟 tx170 历史账本中带尾句号的 before.choices
+    legacy_before = before_state.facts() | {
+        "choices": ["努努斯 / 普攻伤害提升16%。", "车厘比斯 / 治疗提升10%。"]
+    }
+    after_selected = edge_events.read(frame(one, period=False))
+    assert edge_events.receipt(Op("pick", 1), legacy_before, after_selected) == "partial"
+    assert edge_events.receipt(Op("pick", 1), legacy_before, edge_events.read(frame(two, period=False))) == "unknown"
+    assert edge_events.receipt(Op("pick", 1), legacy_before, before_state) == "unknown"
+
+    # 点卡后即使尾句号消失也能继续点击确认选择
+    clicks = []
+    dest = SimpleNamespace(page=Page.BOARD)
+    mid = frame(one, period=False)
+    turns = iter((mid, dest))
+    current = None
+
+    def wait(predicate):
+        nonlocal current
+        current = next(turns)
+        assert predicate(current)
+        return current
+
+    io = SimpleNamespace(click=clicks.append, wait=wait, frame=lambda: current)
+    edge_events.send(Op("pick", 1), before_state, frame(None, period=True), io)
+    assert clicks == [one.point, confirm.point]
