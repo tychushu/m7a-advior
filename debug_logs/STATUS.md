@@ -433,5 +433,14 @@
 - 离线验证：顾问回归测试（`tests/test_tasks/test_advisor_*.py` + `tests/test_module/test_advisor_input.py`）631 项全部通过。基于 R6n 两张 1080p 原图（`22-48-23`、`22-50-26`）与临时账本离线回放真实 `EdgeBackend` + `Runtime.recover(rollback_swap=True)`：返回 `verified`、`tx122` 转为 `verified`（`reason=recover`）、`pending` 与 `interrupted_swap` 两锁清空、零游戏输入；随后清空 `roster.entries` 可读标准 `DRAGON_BOND` `Snapshot`（`('召唤', '治疗', '连击', '反击')`，`allowed=('pick',)`）。
 - 下一步实机操作指引（呼应下方 `##人工提示`）：拉取包含 `3213c66f` 的 `main`，保留原局 2-5【双龙吟】选择层现场、原 Notebook 对话和账本（确认 `pending=[{id:122,unknown}]`、`interrupted_swap=true`、金币 45、Lv.8 4/72），直接运行 `resume` 自动核实 `tx122` 并清空两锁，随后由顾问自动完成【双龙吟】选羁绊并继续推进整局直至结算或出现新异常；回传实测提交、`tx122` 回执、双龙吟选择回执、两锁状态及续跑日志包。
 
+## R6o tx122 两锁清空与双龙吟选择通过，修复双龙吟伴生卡导致棋盘人数核对失败
+
+- 日志包为 `R6o_de42ec44_resume自动recover确认tx122verified清空两锁_双龙吟pick4反击导航通过但tx123回执unknown_recover16次unstable_20261224_2306.zip`，实测 `de42ec44`。SHA-256 为 `0865e65e6b7332f45cc683e18cf3f709e36a71abfbe7758953b434ae1d8a31bc`。
+- `3213c66f` 实机验证通过：`resume` 自动只读对账确认 `tx122`（`mv B5→F4`）`verified` 并清空 `pending` 与 `interrupted_swap`；随后 turn61 顾问在 `DRAGON_BOND` 选择 `pick:4`（反击），两次点击导航均 `verified` 并返回 2-5 棋盘（`反击` 计数 2→3）。
+- 根因：根据 `advisor_knowledge.md` L41，【双龙吟】激活后前台 `丹恒·饮月`（5 费仅前排）会在后台召唤同星级且不占人口的伴生卡 `丹恒·腾荒`（5 费仅后排，R5）。返回 2-5 棋盘后可见 9 张（4 前 + 5 后）而人口显示 `8/8`，`currency_wars_ui.Frame._matches_field` 在 `used < visible` 时直接返回 `False`，导致 `edge_board.available()` 反复抛 `UnstableFrame("卡位与上场人数不一致")`，阻断 `tx123` 回执与后续 `recover`。
+- 修复 `de1cc0b5`：`edge_perception.Frame` 新增 `_has_dragon_summon` 并重写 `_matches_field`（不改动上游 `currency_wars_ui.py`），仅在侧栏含 `双龙吟`、前台存在 5 费仅前排卡且后台存在同星级 5 费仅后排卡时允许 `visible == used + 1`。
+- 离线验证：顾问回归测试集 `638` 项全部通过（原 632 通过，新增 7 项补充 `ui` 导入后 `7 passed`）。基于 R6o 两张 1080p 原图（`23-02-55`、`23-03-41`）与临时账本离线回放真实 `EdgeBackend` + `Runtime.recover(rollback_swap=True)`：两图均稳定解析 `BOARD 2-5 (8, 8) 金币45 HP68 Lv.8 (4, 72)`，返回 `verified`、`tx123` 转为 `verified`（`reason=recover`）、`pending` 与 `interrupted_swap` 均清空、零游戏输入。
+- 下一步实机操作指引（呼应下方 `##人工提示`）：拉取包含 `de1cc0b5` 的 `main`，保留原局 2-5 棋盘（8/8、HP68、金币 45、Lv.8 4/72、双龙吟 1/2、反击 3）、原 Notebook 对话和账本（确认 `pending=[{id:123,unknown}]`、`interrupted_swap=false`），直接运行 `resume` 自动核实 `tx123` 清空交易锁并自然继续推进整局直至结算或出现新异常；回传实测提交、`tx123` 回执、后续扫描/决策表现、两锁状态及续跑日志包。
+
 ##人工提示
 - 阻塞问题不要重复请求人工授权，本轮联调尽可能先实现一次全流程完整对局由顾问决策、M7A操作。
