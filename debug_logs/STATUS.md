@@ -409,3 +409,17 @@
 - tx99 人工确认 no_effect。扩展 1.3.4 原会话 turn55 有效，tx100–108 通过，升至 Lv8。tx109 R3→B3 换人首步回执 unknown，现场为 7/8、B3 占位，16 轮均 `target_unconfirmed`，两锁保留。
 - 修复 `ad76c7af` 校正备席装备框中心，区分 B3 带装爻光与 B7 同名裸卡。2028 项测试通过。图 01 配临时账本模拟中断换人，换入位仅模拟；两次 `target_identified` 后 tx109 verified，无输入，整体仍 unknown，换人锁保留。未验证同轮连续操作或实机。
 - 获授权且原局 2-4、状态和两锁一致时，先备份，仅运行一次 `recover`。回传脱敏 `recover_poll`、`receipt`、pending 和 `interrupted_swap`。禁止重放、强行解锁、续跑或套用人工未生效流程。本文不授予新操作。
+
+## R6m tx109 恢复通过，修复 R4 移位肖像与换人回滚核对
+
+- 日志包为 `R6m_cdb7008e_ad76c7af实机tx109recover verified_B3带装爻光区分成功_pending清空但interrupted_swap保留_20261224_2126.zip`，实测 `cdb7008e`。SHA-256 为 `9f691109c73a58714af7ba62831ec873ed1421a5e704d814e5e423e32748cd5b`。
+- `ad76c7af` 实机验证通过：重连原局 2-4 后一次 `recover` 两次 `target_identified` 确认 `tx109`（`R3→B3`）`verified`，成功区分 B3 带装爻光与 B7 同名裸卡，`pending` 已清空；`interrupted_swap=true` 仍保留。
+- 根因：`tx108` 将 `千冶·刃` 从 `B4` 移至 `R4` 后在 `R4` 保留了原备席肖像摘要。重启后 `_matches` 跳过了 `R4` 的 `_back_as_bench` 透视还原（三张 1080p 原图最佳距离 25–29 位，略超 24 位），导致 `tx109.after.pieces` 漏记 `R4`；且旧 `_matches_swap_receipt` 只允许漏记 `incoming`，会阻断后续 `resume` 的 `restore_swap()`。
+- 修复 `a11d7bca`：
+  1. `edge_board.py` 新增 `Roster._restored_back`，对重启后保留原备席肖像摘要的后台卡执行 `_back_as_bench` 透视还原，核对 `cost/stars/gear/roles` 与唯一性（距离 <= 32，异名卡防混淆）；
+  2. `executor.py` 更新 `_matches_swap_receipt`，允许旧 `recover` 回执漏记与 `before` 完全一致且仍在原位的后台卡或 `incoming` 备席卡（仍要求 `spare` 已确认、其余字段完全一致）。
+- 离线验证：三张 R6l/R6m 1080p 原图（`21-05-40`、`21-06-59`、`21-25-01`）均完整识别 `13/13` 张棋子（含 `R4 千冶·刃`）；基于 `21-25-01` 原图与临时账本模拟 `Runtime.recover(rollback_swap=True)` 派发唯一一次 `{"mv": ["B3", "R3"]}`，返回 `rolled_back` 并清空 `pending` 与 `interrupted_swap`。全量 `tests/test_tasks/` 回归正在运行中，完成后补充最终通过数。
+- 下一步实机操作指引（呼应下方 `##人工提示`）：拉取包含 `a11d7bca` 的 `main`，保留原局 2-4、原 Notebook 对话和账本（确认 `pending=[]`、`interrupted_swap=true`、7/8、Lv.8 2/72、金币 35、B3 爻光带和平手枪），运行 `resume` 触发 `restore_swap()` 自动将 `B3→R3` 回滚并清空 `interrupted_swap`，随后自然继续推进整局直至结算或出现新异常；回传实测提交、回滚回执、两锁状态及续跑日志包。
+
+##人工提示
+- 阻塞问题不要重复请求人工授权，本轮联调尽可能先实现一次全流程完整对局由顾问决策、M7A操作。
