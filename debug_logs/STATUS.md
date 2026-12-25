@@ -484,5 +484,20 @@
   - 使用两张 R6r 1080p 原图（`error_2026-12-25_01-44-57_074141.png`、`error_2026-12-25_01-46-37_845316.png`）配合临时目录账本离线回放真实 `EdgeBackend` + `Runtime.recover(rollback_swap=True)`：两图均稳定解析 `stage=2-7 page=BOARD gold=42 level=8 exp=(62, 72) xp_cost=4 cap=(8, 8) pieces=14 occupied=15`（`before_pieces=15`），均在第 3 次轮询返回 `status=no_effect`（`trigger=xp_values_unchanged`、`reason=recover`），`pending` 与 `interrupted_swap` 均清空，零游戏输入、零顾问请求。
 - 下一步实机操作指引（呼应下方 `##人工提示`）：拉取包含 `52bf5b33` 的 `main`，保持 Edge 窗口可见（`visibilityState === "visible"`），保留原局 2-7 现场、原 Notebook 对话和账本（确认 `pending=[{id:153,status:unknown}]`、`interrupted_swap=false`、153 条），**无需**使用 `M7A_ADVISOR_CONFIRMED_NO_EFFECT`，直接运行 `resume` 自动对账将 `tx153` 结案为 `no_effect` 清空锁并继续推进整局直至结算或出现新异常；回传实测提交、`tx153` 自动对账回执、后续 `2-7` 决策与推进情况、两锁状态及续跑日志包。
 
+## R6s tx153 自动 no_effect 清锁并胜 2-7 进 3-1，修复键山/键山雏别名不一致与出售首帧姓名漏读
+
+- 日志包为 `R6s_80f8cc01_tx153自动no_effect清锁_胜2-7首领进3-1_tx160卖B5姓名键山与键山雏不一致sale_check拒绝_20261225_0315.zip`，实测 `80f8cc01`。SHA-256 为 `8299128b98ae77054498c9d86eb00fbb284b2579d107c1cb86a39af47c523412`。
+- `52bf5b33` 实机验证通过：`resume` 启动自动只读 `recover`，第 3 次轮询（`11.217s`、`trigger=xp_snapshot_unchanged`）将 `tx153` 自动结案为 `no_effect` 并清空 `pending`（未使用 `M7A_ADVISOR_CONFIRMED_NO_EFFECT`）；随后 2-7 `tx154–159`（3 次 `xp:9`、移动、合成与出战）全部 `verified`，击败 2-7 首领进入 **3-1**（HP92、金币 42、Lv.9 12/84、9/9），全程无慢移、无 `tab crashed`。
+- 阻塞根因（`tx160 s:5` 卖 B5 被 `sale_check` 拒绝 `identity`）：本账号开拓者显示名为「键山雏」，此前 `perception.py` 仅映射 `"键山雏": "开拓者"`。R6s 日志实证 OpenVINO OCR 频繁丢失 `雏` 字，在 2-7 静止商店、3-1 开拓商店、3-1 B5 详情扫描与 `tx160` 预检首帧中均读成「键山」；导致 3-1 扫描把 B5 记为 `name="键山"`，而 `tx160` 预检第 2 帧读出完整 `键山雏` 并归一化为 `"开拓者"`，两者精确比对不一致触发 `sale_check status=rejected trigger=identity`（未点击出售，`pending=[]`、`interrupted_swap=false`）。
+- 修复 `fd74e839`：
+  1. `perception.py` 在 `normalize_name()` 的 `canonical` 中补充 `"键山": "开拓者"`，使商店、开拓商店、扫描详情与出售预检中的 `键山` 和 `键山雏` 统一归一化为 `"开拓者"`；
+  2. `scan_cache.py` 在 `ScanCache.lookup()` 返回 `Piece` 时同步对 `prior["name"]` 调用 `normalize_name`，避免旧缓存残留未归一化别名；
+  3. `edge_board.py` 在 `_confirm_sale()` 中预归一化 `expected_name = normalize_name(unit.name)` 并使用它调用 `_sale_offer`；同时仅在首帧（`polls == 1`）未读出姓名时发出 `reread`（`trigger="identity_unreadable"`）等待下一帧稳定，第 2 帧仍为空或任意帧出现不同角色名时继续严格按 `identity` 拒绝；
+  4. 新增单元测试覆盖 `键山 → 开拓者`、旧缓存归一化以及出售预检首帧姓名漏读重读/二帧拒判。
+- 离线验证：
+  - 顾问回归测试集（`tests/test_tasks/test_advisor_*.py` + `tests/test_module/test_advisor_input.py`）`661` 项全部通过（9.42s，0 failed）。
+  - 3-1 错误截图（`error_2026-12-25_03-12-01_465490.png`）离线解析复核：`stage=3-1 page=BOARD gold=42 hp=92 level=9 exp=(12, 84) cap=(9, 9) allowed=('xp', 'use') occupied=17`。
+- 下一步实机操作指引（呼应下方 `##人工提示`）：拉取包含 `fd74e839` 的 `main`，保持 Edge 窗口可见（`visibilityState === "visible"`）与原 Notebook 对话，核对原局 3-1 棋盘（9/9、HP92、金币 42、Lv.9 12/84、`pending=[]`、`interrupted_swap=false`、160 条），直接运行 `resume` 继续推进 3-1 直至整局结算或出现新异常；回传实测提交、3-1 出售/推进回执、两锁状态及续跑日志包。
+
 ##人工提示
 - 阻塞问题不要重复请求人工授权，本轮联调尽可能先实现一次全流程完整对局由顾问决策、M7A操作。
