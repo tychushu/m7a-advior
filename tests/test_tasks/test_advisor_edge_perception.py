@@ -443,3 +443,55 @@ def test_frame_offers_rereads_truncated_shop_name_only_on_failure(monkeypatch):
     ]
     assert (col4_x + 12, 288, col4_x + 170, 324) in calls
     assert (col0_x + 12, 288, col0_x + 170, 324) not in calls
+
+
+def test_shop_quote_local_name_recovers_empty_labels_with_local_price():
+    assert shop_quote((), "4", stars=1, local_name="藿藿") == ("藿藿", 4)
+    assert shop_quote((), None, stars=1, local_name="藿藿") is None
+    assert shop_quote((), "12", stars=2, local_name="藿藿") == ("藿藿", 12)
+
+
+def test_frame_offers_rereads_non_empty_shop_slot_when_full_frame_labels_empty(monkeypatch):
+    image = Image.new("RGB", (1920, 1080), (35, 30, 74))
+    draw = ImageDraw.Draw(image)
+    col0_x = 367
+    col2_x = 367 + 269 * 2
+    # 为第 3 列卡面绘制高对比纹理，其余无标签列保持纯色。
+    draw.rectangle((col2_x + 20, 78, col2_x + 120, 185), fill=(220, 210, 190))
+    draw.rectangle((col2_x + 120, 78, col2_x + 221, 185), fill=(40, 120, 160))
+    frame = Frame(image, (
+        Label("绯英", (col0_x + 40, 306)),
+        Label("2", (col0_x + 223, 306)),
+    ))
+    calls = []
+    col2_price = "4"
+
+    def fake_read_local(area, *args, **kwargs):
+        calls.append(area)
+        if area == (col0_x + 208, 282, col0_x + 245, 333):
+            return "2"
+        if area == (col2_x + 208, 282, col2_x + 245, 333):
+            return col2_price
+        if area == (col2_x + 12, 288, col2_x + 170, 324):
+            return "藿藿"
+        return None
+
+    monkeypatch.setattr(frame, "read_local", fake_read_local)
+    offers = frame.offers
+    assert [(o.column, o.name, o.cost, o.stars) for o in offers] == [
+        (0, "绯英", 2, 1),
+        (2, "藿藿", 4, 1),
+    ]
+    assert (col2_x + 208, 282, col2_x + 245, 333) in calls
+    assert (col2_x + 12, 288, col2_x + 170, 324) in calls
+    assert (col0_x + 12, 288, col0_x + 170, 324) not in calls
+    for idx in (1, 3, 4):
+        ox = 367 + 269 * idx
+        assert (ox + 208, 282, ox + 245, 333) not in calls
+
+    # 报价为空时不应多余复读姓名区，且应跳过该列。
+    calls.clear()
+    col2_price = None
+    del frame.__dict__["offers"]
+    assert [(o.column, o.name, o.cost, o.stars) for o in frame.offers] == [(0, "绯英", 2, 1)]
+    assert (col2_x + 12, 288, col2_x + 170, 324) not in calls

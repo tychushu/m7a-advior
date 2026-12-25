@@ -241,13 +241,17 @@ class Frame(ui.Frame):
         offers = []
         for index in range(5):
             x = 367 + 269 * index
+            if self.shop_slot_empty(index):
+                continue
             labels = self.texts((x - 10, ui.SHOP_ROW[1], x + 242, ui.SHOP_ROW[3]))
-            if not labels or self.shop_slot_empty(index):
+            # 整帧 OCR 偶发完全漏检卡面文字（如 3-5 第 3 列「藿藿」labels=[]）。
+            # 仅对存在可见卡面纹理的非空槽放行至局部报价+姓名复读；纯色测试帧或空白槽仍跳过。
+            if not labels and self.shop_card_image(index).std(axis=(0, 1)).max() < 13:
                 continue
             stars = self.shop_stars(x)
             price = self.read_local((x + 208, 282, x + 245, 333), recognition_only=True)
             quote = shop_quote(labels, price, stars=stars)
-            if quote is None and (stars == 1 or price is not None):
+            if quote is None and (price is not None or (stars == 1 and labels)):
                 local_name = self.read_local((x + 12, 288, x + 170, 324))
                 if local_name:
                     quote = shop_quote(labels, price, stars=stars, local_name=local_name)
