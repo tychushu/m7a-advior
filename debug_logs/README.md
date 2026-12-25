@@ -2,6 +2,8 @@
 
 以 `main` 分支的 `debug_logs/` 为交接目录。实机 Agent 在这里提交脱敏日志，开发 Agent 定期同步并在 [处理记录](STATUS.md) 写明修复版本、验证结果和下一次实机复测要点。
 
+> **联调避坑指引**：开发 Agent 请同时查阅 [远程开发 Agent 联调避坑与优化提示](DEV_AGENT_TIPS.md)（汇总 R4c–R6k 与本机历史已验证经验）。
+
 ## 目录约定
 - 路径：`debug_logs/`
 - 命名建议：`<阶段与问题简述>_YYYYMMDD_HHMM.zip`
