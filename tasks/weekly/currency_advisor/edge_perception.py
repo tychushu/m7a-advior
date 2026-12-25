@@ -141,15 +141,15 @@ def _privileged_aligned_count(strip, center) -> int:
 
 
 def _mixed_equipment_pair(strip, center, gold_center):
-    """单件金边偏在一侧时，核实另一侧的基础装备或特权装备和金边自身的完整方框。"""
+    """单件金边偏在一侧时，核实另一侧的基础装备/浅金成品或特权装备和金边自身的完整方框。"""
     offset = 20.75 if gold_center > center else -20.75
-    silver = [(lo + hi) / 2 for lo, hi in _silver_equipment_boxes(strip)
-              if abs((lo + hi) / 2 - center) <= 63]
-    other_silver = len(silver) == 1 and abs(silver[0] - (center - offset)) <= 6
-    other_priv = not silver and _is_privileged_equipment_box(strip, center - offset)
+    others = [cx for lo, hi in _silver_equipment_boxes(strip)
+              if abs((cx := (lo + hi) / 2) - center) <= 63 and abs(cx - gold_center) > 6]
+    other_silver = len(others) == 1 and abs(others[0] - (center - offset)) <= 6
+    other_priv = not others and _is_privileged_equipment_box(strip, center - offset)
     if not (other_silver or other_priv):
         return False
-    other_center = silver[0] if other_silver else center - offset
+    other_center = others[0] if other_silver else center - offset
     colored = [cx for cx in _colored_equipment_centers(strip) if abs(cx - center) <= 63]
     return bool(colored) and all(abs(cx - (center + offset)) <= 6 and abs(cx - gold_center) <= 4
                                  and abs(abs(cx - other_center) - 41.5) <= 5 for cx in colored)

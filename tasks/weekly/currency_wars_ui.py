@@ -1138,9 +1138,23 @@ class Frame:
         return tuple(Slot("bench", i, point, self.slot_occupied(point), blocked=point in blocked)
                      for i, point in enumerate(BENCH_POINTS))
 
+    def _card_lift(self, slot: Slot) -> int:
+        # 选中或悬停的场上卡会上抬约 12 像素并带白框，补偿 role 与 stars 读取高度。
+        if slot.zone not in ("front", "back"):
+            return 0
+        x, y = slot.point
+        top = self.crop((x - 45, y - 79, x + 45, y - 72))
+        bot = self.crop((x - 45, y + 44, x + 45, y + 50))
+        if (top.size and bot.size
+                and (top.min(axis=2) > 220).mean(axis=1).max() >= 0.50
+                and (bot.min(axis=2) > 220).mean(axis=1).max() >= 0.50):
+            return 12
+        return 0
+
     def card_role(self, slot: Slot) -> tuple[bool, bool]:
         # 角色卡右上角两格，上方亮块表示能站前台，下方亮块表示能站后台。
-        return self._card_role(slot.point, 36 if slot.zone == "bench" else 44)
+        x, y = slot.point
+        return self._card_role((x, y - self._card_lift(slot)), 36 if slot.zone == "bench" else 44)
 
     def card_cost(self, slot: Slot) -> int | None:
         # 五档费用沿用灰、绿、蓝、紫、金底边。避开中心星标，左右两侧共同确认同一行。
@@ -1167,10 +1181,11 @@ class Frame:
         return bool(light[3:10].sum() >= 22), bool(light[13:22].sum() >= 22)
 
     def card_stars(self, slot: Slot, *, separate_glow=False) -> int | None:
-        x, y = slot.point
+        lift = self._card_lift(slot)
+        x, y = slot.point[0], slot.point[1] - lift
         radius = 39 if separate_glow else 34
-        # 选中或刚移动的前台卡会上抬，保留星标的两种高度。
-        top = y + (18 if slot.zone == "front" else 30)
+        # 选中或刚移动的前台卡会上抬，保留星标的两种高度；已检测到白框上抬时按上抬坐标读取。
+        top = y + (30 if lift else 18 if slot.zone == "front" else 30)
         img = self.crop((x - radius, top, x + radius, y + 51)).astype(np.int16)
         r, g, b = img.transpose(2, 0, 1)
         # 只取星标的高亮核心，分离相邻星星的光晕。

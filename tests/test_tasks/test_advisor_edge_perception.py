@@ -325,3 +325,44 @@ def test_privileged_equipment_count_overrides_split_gold_groups():
     draw.rectangle((round(center - 58), y + 66, round(center - 10), y + 70), fill=(235, 180, 50))
     draw.rectangle((round(center + 10), y + 66, round(center + 16), y + 70), fill=(235, 180, 50))
     assert Frame(image, ()).card_equipment(Slot("back", 2, (x, y), True)) == 3
+
+
+def test_mixed_equipment_pair_ignores_gold_box_also_matched_as_silver():
+    image = Image.new("RGB", (1920, 1080), (75, 62, 162))
+    draw = ImageDraw.Draw(image)
+    x, y = 1173, 405
+    center = x + (x - 960) * 0.04
+    left_cx, right_cx = round(center - 21), round(center + 21)
+    pale = (214, 202, 186)
+    # 左框：浅金外框（也命中 silver 掩码）+ 内部金色图案（命中 gold 掩码与 colored 轮廓）。
+    draw.rectangle((left_cx - 19, y + 60, left_cx + 19, y + 96), fill=(225, 232, 240), outline=pale, width=3)
+    draw.rectangle((left_cx - 16, y + 62, left_cx + 16, y + 94), fill=(232, 186, 70))
+    # 右框：浅金成品框（仅命中 silver 掩码）。
+    draw.rectangle((right_cx - 19, y + 60, right_cx + 19, y + 96), fill=(225, 232, 240), outline=pale, width=3)
+    draw.ellipse((right_cx - 12, y + 68, right_cx + 10, y + 88), fill=(55, 115, 235))
+    draw.line((right_cx - 8, y + 84, right_cx + 8, y + 70), fill=(250, 252, 255), width=4)
+    assert Frame(image, ()).card_equipment(Slot("front", 3, (x, y), True)) == 2
+
+
+@pytest.mark.parametrize("lifted", [True, False])
+def test_lifted_back_row_card_compensates_role_and_stars(lifted):
+    image = Image.new("RGB", (1920, 1080), (75, 62, 162))
+    draw = ImageDraw.Draw(image)
+    x, y = 1102, 667
+    shift = 12 if lifted else 0
+    if lifted:
+        draw.rectangle((x - 45, y - 77, x + 45, y - 75), fill=(250, 250, 255))
+        draw.rectangle((x - 45, y + 46, x + 45, y + 48), fill=(250, 250, 255))
+    # 角色右上角仅后排图标（上空下实），按 shift 绘入。
+    ry = y - shift
+    draw.rectangle((x + 38, ry - 57, x + 50, ry - 31), fill=(20, 20, 24))
+    draw.rectangle((x + 41, ry - 44, x + 47, ry - 36), fill=(245, 245, 250))
+    # 两颗金色星标，按 shift 绘入。
+    for dx in (-9, 9):
+        sx = x + dx
+        sy = ry + 37
+        draw.polygon([(sx, sy - 6), (sx + 6, sy), (sx, sy + 6), (sx - 6, sy)], fill=(250, 215, 95))
+    frame = Frame(image, ())
+    slot = Slot("back", 4, (x, y), True)
+    assert frame.card_role(slot) == (False, True)
+    assert frame.card_stars(slot, separate_glow=True) == 2
