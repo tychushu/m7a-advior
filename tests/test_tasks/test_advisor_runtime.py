@@ -517,6 +517,55 @@ def test_dragon_bond_swap_second_step_recovers_and_clears_swap(journal, fault):
         assert not game.inputs and not journal.pending() and not journal.interrupted_swap()
 
 
+@pytest.mark.parametrize("outgoing_slot", ["R3", "F4"])
+@pytest.mark.parametrize("fault", [None, "changed_board", "wrong_turn", "first_unverified"])
+def test_svarog_swap_second_step_recovers_and_clears_swap(journal, outgoing_slot, fault):
+    clara = Piece("B5", "克拉拉", 1, 0, "FR", cost=5, portrait="ab" * 32)
+    outgoing = Piece(outgoing_slot, "爻光", 1, 1, "FR", cost=3, portrait="cd" * 32)
+    zone = "back" if outgoing_slot.startswith("R") else "front"
+    idx = int(outgoing_slot[1:])
+    game = Game(stage="3-1", page="BOARD", shop=None, gold=35, level=9, exp=(12, 84), capacity=(9, 9),
+                pieces=(outgoing, clara), empty=("B8",),
+                occupied=((zone, idx, 1, 1), ("bench", 5, 1, 0)))
+    original = game.state.facts()
+    journal.begin_swap(dict(match="match", stage="3-1", turn=79, before=original,
+                            incoming="B5", outgoing=outgoing_slot, spare="B8"))
+    first_tx = journal.plan("match", "3-1", 79, {"mv": [outgoing_slot, "B8"]}, original)
+    journal.transition(first_tx, "attempted")
+    moved_out = replace(outgoing, slot="B8")
+    mid = replace(game.state, capacity=(8, 9), empty=(outgoing_slot,),
+                  occupied=(("bench", 5, 1, 0), ("bench", 8, 1, 1)),
+                  pieces=(moved_out, clara))
+    if fault == "first_unverified":
+        journal.transition(first_tx, "no_effect", after=mid.facts())
+    else:
+        journal.transition(first_tx, "verified", after=mid.facts())
+    second_tx = journal.plan("match", "3-1", 78 if fault == "wrong_turn" else 79,
+                             {"mv": ["B5", outgoing_slot]}, mid.facts())
+    journal.transition(second_tx, "attempted")
+    overlay = Snapshot(
+        "3-1", mid.gold, mid.hp, mid.level, mid.exp, None,
+        (("bench", 8, 1, 1),), None, None,
+        empty=("B5",),
+        page="SVAROG_MODIFICATION",
+        choices=("反击模组", "导弹模组", "响指模组"),
+        choice_kind="机心巧匠改装",
+        allowed=("pick",),
+    )
+    journal.transition(second_tx, "unknown", after=overlay.facts())
+    game.state = replace(overlay, gold=overlay.gold + 1) if fault == "changed_board" else overlay
+    run = runtime(game, Advisor([]), journal)
+    game.verify = lambda op, before, after: (
+        "verified" if op.code == "mv" and after.page == "SVAROG_MODIFICATION" and after.gold == before["gold"] else "unknown"
+    )
+    if fault:
+        assert run.recover(rollback_swap=True) == "unknown"
+        assert not game.inputs and journal.interrupted_swap()
+    else:
+        assert run.recover(rollback_swap=True) == "verified"
+        assert not game.inputs and not journal.pending() and not journal.interrupted_swap()
+
+
 def test_swap_waits_for_matching_population(journal):
     game = Game()
     send = game.dispatch

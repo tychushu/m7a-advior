@@ -542,10 +542,8 @@ class Roster:
                        pieces=tuple(pieces), empty=tuple(empty), occupied=tuple(occupied),
                        move_refused=frame.duplicate_deployment(), allowed=())
 
-    def dragon_bond_view(self, frame, state):
-        """双龙吟选择层遮住前台和人数。只读可见的备席和资源，保留选项。"""
-        if (not self.entries or self.stage != frame.stage or frame.shop_open
-                or not all(frame.dragon_bond_heading)):
+    def _bench_overlay_view(self, frame, state):
+        if not self.entries or self.stage != frame.stage or frame.shop_open:
             return state
         bench = frame.bench_slots()
         if not bench:
@@ -562,6 +560,16 @@ class Roster:
             occupied.append((slot.zone, slot.index + 1, stars, gear))
         return replace(state, gold=frame.gold, level=frame.level, exp=frame.experience,
                        empty=tuple(empty), occupied=tuple(occupied))
+
+    def dragon_bond_view(self, frame, state):
+        """双龙吟选择层遮住前台和人数。只读可见的备席和资源，保留选项。"""
+        if not all(frame.dragon_bond_heading):
+            return state
+        return self._bench_overlay_view(frame, state)
+
+    def svarog_view(self, frame, state):
+        """机心巧匠改装选择层遮住前台和人数。只读可见的备席和资源，保留选项。"""
+        return self._bench_overlay_view(frame, state)
 
     def enrich(self, frame, state):
         slots = available(frame)
@@ -702,6 +710,8 @@ def receipt(op, before, after):
         return "unknown" if rail_move_issue(op, before, after) else "verified"
     if op.code == "mv" and after.page == "DRAGON_BOND":
         return "unknown" if dragon_bond_move_issue(op, before, after) else "verified"
+    if op.code == "mv" and after.page == "SVAROG_MODIFICATION":
+        return "unknown" if svarog_move_issue(op, before, after) else "verified"
     if before["page"] == "BENCH_FULL" and after.page == "BOARD":
         # 溢出解除时仍按原节点、原位置和余额验收。
         after = replace(after, page="BENCH_FULL")
@@ -815,4 +825,33 @@ def dragon_bond_move_issue(op, before, after):
     expected_empty = {k for k in before["empty"] if k.startswith("B")} | {src}
     if set(after.occupied) != expected_occ or set(after.empty) != expected_empty:
         return "dragon_bond_bench", src
+    return None
+
+
+def svarog_move_issue(op, before, after):
+    """只验收克拉拉从备席上场（前台或后台）触发机心巧匠改装。返回未通过条件和卡位。"""
+    src, dst = op.arg
+    capacity = before["capacity"]
+    if (before["page"] != "BOARD" or not after.stage or after.stage != before["stage"]
+            or not src.startswith("B") or not dst.startswith(("F", "R")) or dst not in before["empty"]
+            or not capacity or capacity[0] >= capacity[1] or after.move_refused
+            or after.choice_kind != "机心巧匠改装" or not after.choices):
+        return "svarog_context", dst
+    if after.occupied is None or not after.empty:
+        return "svarog_bench_unreadable", dst
+    if (after.gold is None or after.gold != before["gold"]
+            or after.level is None or after.level != before["level"]
+            or not after.exp or list(after.exp) != before["exp"]):
+        return "svarog_resources", dst
+    old = next((p for p in before["pieces"] if p["slot"] == src), None)
+    if not old or old["name"] != "克拉拉" or dst[0] not in old["roles"]:
+        return "svarog_unit", src
+    before_bench = {(z, i, st, g) for z, i, st, g in (before["occupied"] or ()) if z == "bench"}
+    expected_src = ("bench", int(src[1:]), old["stars"], old["gear"])
+    if expected_src not in before_bench:
+        return "svarog_before", src
+    expected_occ = before_bench - {expected_src}
+    expected_empty = {k for k in before["empty"] if k.startswith("B")} | {src}
+    if set(after.occupied) != expected_occ or set(after.empty) != expected_empty:
+        return "svarog_bench", src
     return None

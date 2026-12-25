@@ -2546,3 +2546,50 @@ def test_eq_live_dropped_drag_auto_closes_no_effect_without_replay(game):
     assert result.status == "no_effect"
     assert db.pending() is None
     assert len(drags) == 1
+
+
+@pytest.mark.parametrize("dst", ["R3", "F4"])
+@pytest.mark.parametrize("fault", [None, "other_unit", "src_still_occupied", "bench_changed",
+                                   "gold_changed", "blocked", "empty_roster", "wrong_role"])
+def test_svarog_move_receipt_verifies_only_clara_bench_to_field(dst, fault):
+    from tasks.weekly.currency_advisor import edge_board as eb
+    from tasks.weekly.currency_advisor.protocol import Op
+    from tasks.weekly.currency_advisor.snapshot import Piece, Snapshot
+    from tasks.weekly.currency_wars_strategy import Slot
+
+    roles = "F" if fault == "wrong_role" and dst == "R3" else "R" if fault == "wrong_role" and dst == "F4" else "FR"
+    clara = Piece("B5", "克拉拉" if fault != "other_unit" else "万敌", 1, 0, roles, cost=5, portrait="ab" * 32)
+    other = Piece("B4", "绯英", 1, 0, "FR", cost=2, portrait="cd" * 32)
+    before = Snapshot(
+        "3-1", 35, 92, 9, (12, 84), (8, 9),
+        (("bench", 4, 1, 0), ("bench", 5, 1, 0)), None, None,
+        pieces=(clara, other),
+        empty=(dst, "B6"),
+        page="BOARD",
+    ).facts()
+    base_choice = Snapshot("3-1", 35, 92, None, None, None, None, None, None,
+                           page="SVAROG_MODIFICATION", choices=("反击模组", "导弹模组", "响指模组"),
+                           choice_kind="机心巧匠改装", allowed=("pick",))
+    roster = eb.Roster()
+    if fault != "empty_roster":
+        roster.restore(before)
+    bench = [
+        Slot("bench", 3, (815, 912), True),
+        Slot("bench", 4, (940, 912), fault == "src_still_occupied", blocked=fault == "blocked"),
+        Slot("bench", 5, (1065, 912), False),
+    ]
+    frame = SimpleNamespace(
+        stage="3-1", shop_open=False,
+        gold=34 if fault == "gold_changed" else 35,
+        level=9, experience=(12, 84),
+        locked_bench_slots=(),
+        bench_slots=lambda: bench,
+        card_stars=lambda s, **kw: 2 if fault == "bench_changed" and s.index == 3 else 1,
+        card_equipment=lambda s: 0,
+    )
+    after = roster.svarog_view(frame, base_choice)
+    if fault == "empty_roster":
+        assert after == base_choice
+        return
+    outcome = eb.receipt(Op("mv", ("B5", dst)), before, after)
+    assert outcome == ("verified" if fault is None else "unknown")

@@ -180,6 +180,10 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
                 from .edge_board import dragon_bond_move_issue
                 if issue := dragon_bond_move_issue(op, before, state):
                     fields.update(trigger=issue[0], slot=issue[1], page=state.page)
+            if state.page == "SVAROG_MODIFICATION" and status == "unknown":
+                from .edge_board import svarog_move_issue
+                if issue := svarog_move_issue(op, before, state):
+                    fields.update(trigger=issue[0], slot=issue[1], page=state.page)
         emit("recover_poll", tx=tx, op=op.code, polls=index + 1, status=status,
              elapsed_ms=round((monotonic() - start) * 1000), **fields)
 
@@ -359,10 +363,14 @@ def recover(game: Backend, journal: Journal, match: str, check: Check, wait=Wait
     check()
     state = game.read()
     check()
-    if state.page in ("RAIL_SHOP", "DRAGON_BOND"):
+    if state.page in ("RAIL_SHOP", "DRAGON_BOND", "SVAROG_MODIFICATION"):
         # 不从遮挡区推算人数。只接受已连续核实的第二步原始回执，且当前可见区仍完全一致。
-        second = (_back_swap_second(journal, swap) if state.page == "RAIL_SHOP"
-                  else _front_swap_second(journal, swap))
+        if state.page == "RAIL_SHOP":
+            second = _back_swap_second(journal, swap)
+        elif state.page == "DRAGON_BOND":
+            second = _front_swap_second(journal, swap)
+        else:
+            second = _front_swap_second(journal, swap) or _back_swap_second(journal, swap)
         if (not second or second.status != "verified" or second.after != state.facts()
                 or state.stage != swap["stage"] or state != game.read()):
             return "unknown"
@@ -646,7 +654,7 @@ class Executor:
                 state, spent = step.state, spent + step.spent
                 if single_step or step.status != "verified":
                     return Result(step.status, state, spent)
-                if op.code in ("mv", "swap") and state.page in ("RAIL_SHOP", "DRAGON_BOND"):
+                if op.code in ("mv", "swap") and state.page in ("RAIL_SHOP", "DRAGON_BOND", "SVAROG_MODIFICATION"):
                     # 不在叠层上继续原备战计划。交还整局调度重新观察页面。
                     return Result("replan", state, spent)
                 if op.code in ("pick", "fight", "skip", "reroll"):
