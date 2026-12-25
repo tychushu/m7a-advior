@@ -273,7 +273,9 @@ class MatchFlow:
             if result.status not in ("verified", "skipped", "replan", "unchanged", "unavailable"):
                 raise AdvisorError(f"节点动作未完成（{result.status}），已停止本局")
             if (page == "SHOP" and result.status in ("skipped", "unchanged", "unavailable")
-                    and result.state.shop is not None and result.state.occupied is not None):
+                    and result.state.shop is not None and result.state.occupied is not None
+                    and not (result.status == "skipped" and "fight" not in result.state.allowed
+                             and getattr(self.driver, "advance_ready", lambda: False)())):
                 raise AdvisorError("SHOP 无可执行指令，保留现场，不自动出战或代选")
             if page == "SHOP" and result.status != "replan":
                 self._save(shop=view.stage or s.stage)

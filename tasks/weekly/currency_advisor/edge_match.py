@@ -15,6 +15,7 @@ class EdgeMatch(cw.CurrencyWars):
     # 仅限奖励球横扫。Edge 移开指针约 5.5 秒，移至起点还可能耗时 10 秒。
     # 留出复读和拖动时间，仍受整局时限约束，最多按下一次。
     REWARD_SWEEP_SECONDS = 20
+    BOARD_ADVANCE_LABELS = ("开启宝库", "幕后茶歇", "开始茶歇", "前往茶歇", "前往补给")
 
     # 原版中只涉及导航或领取的处理器。新增决策页面须由顾问适配后再开放。
     NAVIGATION = frozenset({
@@ -268,7 +269,7 @@ class EdgeMatch(cw.CurrencyWars):
         advance = frame.board_advance
         if frame.halo_preview() or advance and advance.text == "选择主角":
             return False
-        if advance and advance.text in ("开启宝库", "幕后茶歇", "开始茶歇", "前往茶歇", "前往补给"):
+        if advance and advance.text in self.BOARD_ADVANCE_LABELS:
             self._next = self._advance_board(frame, advance)
             return True
         if box := self._box_button(frame):
@@ -286,6 +287,26 @@ class EdgeMatch(cw.CurrencyWars):
                                       allow_encounter=True)
             return True
         return False
+
+    def advance_ready(self) -> bool:
+        button = getattr(self.frame, "board_advance", None) if self.frame is not None else None
+        return bool(button and button.text in self.BOARD_ADVANCE_LABELS)
+
+    def _advance_board(self, frame, fight):
+        """V4 模式下点击节点推进按钮时若新节点自动弹开商店，接受 SHOP 并交还主循环处理。"""
+        stage = frame.stage
+
+        def advance(f):
+            button = f.board_advance
+            return button.point if button is not None and button.text == fight.text else None
+
+        return self._click_to(
+            frame, advance,
+            lambda f: f.page in cw.PLAY_PAGES | {Page.CONFIRM_FIGHT}
+            and (f.page != Page.BOARD or f.stage != stage),
+            f"点击{fight.text}后未确认离开当前备战节点", seconds=22, attempts=2,
+            before_click=self._mark_battle_entry if fight.text == "出战" or fight.text.startswith("跳过") else None,
+        )
 
     def close_shop(self):
         stage = self.frame.stage

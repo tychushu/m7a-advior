@@ -343,6 +343,58 @@ def test_combined_shop_without_actions_preserves_board(db):
     game.close_shop.assert_not_called()
 
 
+def test_edge_match_advance_board_accepts_auto_opened_shop():
+    driver = EdgeMatch(Lease.acquire(PauseController(), 10))
+    driver.reset("normal", None, Mock())
+    tea = ui.Label("幕后茶歇", (1817, 750))
+    start = SimpleNamespace(page=ui.Page.BOARD, stage="2-6", board_advance=tea)
+    shop = SimpleNamespace(page=ui.Page.SHOP, stage="2-6", board_advance=tea)
+    same_board = SimpleNamespace(page=ui.Page.BOARD, stage="2-6", board_advance=tea)
+
+    def click_to(frame, locate, done, message, **kw):
+        assert locate(frame) == (1817, 750)
+        assert not done(same_board)
+        assert done(shop)
+        return shop
+
+    driver._click_to = click_to
+    assert driver._advance_board(start, tea) is shop
+    driver.frame = shop
+    assert driver.advance_ready() is True
+    driver.frame = SimpleNamespace(page=ui.Page.SHOP, stage="2-6", board_advance=ui.Label("出战", (1817, 750)))
+    assert driver.advance_ready() is False
+
+
+@pytest.mark.parametrize(("ready", "has_fight", "allowed_close"), [
+    (True, False, True),
+    (False, False, False),
+    (True, True, False),
+])
+def test_combined_shop_skip_closes_shop_on_tea_advance_node(db, ready, has_fight, allowed_close):
+    game = Game()
+    game.view = View("SHOP", "2-6")
+    read = game.read
+    game.read = lambda: replace(read(), occupied=(), allowed=("b", "fight") if has_fight else ("b",))
+    game.advance_ready = lambda: ready
+    game.decide = lambda q: dict(t=q.turn, ms=0, rg=0, ops=[])
+    closed = []
+
+    def close_shop():
+        closed.append(True)
+        game.view = View("MATCH_RESULT", "2-6")
+
+    game.close_shop = close_shop
+    game.prepare_board = lambda visit_shop: False
+    if allowed_close:
+        assert game.flow(db, "resume").run() is True
+        assert closed == [True]
+        assert db.load_run()["shop"] == "2-6"
+    else:
+        with pytest.raises(AdvisorError, match="无可执行指令"):
+            game.flow(db, "resume").run()
+        assert closed == []
+
+
 @pytest.mark.parametrize(("limit", "seconds", "timeout"), [(105, 23, True), (600, 23, False), (600, 55, True)])
 def test_shop_plan_budget_and_match_deadline(db, monkeypatch, limit, seconds, timeout):
     from tasks.weekly.currency_advisor.backend import economic_receipt
