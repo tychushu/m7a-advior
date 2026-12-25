@@ -390,3 +390,56 @@ def test_partial_strict_blue_star_recovers_full_pair_via_soft_blue():
     draw.rectangle((lx - 1, sy - 1, lx + 1, sy + 1), fill=(210, 232, 250))
     draw.polygon([(rx, sy - 6), (rx + 6, sy), (rx, sy + 6), (rx - 6, sy)], fill=(150, 223, 250))
     assert Frame(image, ()).card_stars(Slot("front", 3, (x, y), True), separate_glow=True) == 2
+
+
+@pytest.mark.parametrize("texts,price,stars,local_name,expected", [
+    (("光", "3"), "3", 1, "爻光", ("爻光", 3)),
+    (("光3",), None, 1, "爻光", ("爻光", 3)),
+    (("光", "9"), "9", 2, "爻光", ("爻光", 9)),
+    (("?光", "3"), "3", 1, "爻光", ("爻光", 3)),
+])
+def test_shop_quote_local_name_recovers_truncated_rare_char(texts, price, stars, local_name, expected):
+    assert shop_quote(labels(*texts), price, stars=stars, local_name=local_name) == expected
+
+
+@pytest.mark.parametrize("texts,price,stars,local_name", [
+    (("光", "3"), "3", 1, "镜流"),
+    (("光", "4"), "3", 1, "爻光"),
+    (("飞霄", "2", "+"), "3", 1, "飞霄"),
+    (("银狼LV.999+",), "3", 1, "银狼LV.999"),
+    (("光",), None, 2, "爻光"),
+])
+def test_shop_quote_local_name_keeps_price_and_fragment_guards(texts, price, stars, local_name):
+    assert shop_quote(labels(*texts), price, stars=stars, local_name=local_name) is None
+
+
+def test_frame_offers_rereads_truncated_shop_name_only_on_failure(monkeypatch):
+    image = Image.new("RGB", (1920, 1080), (35, 30, 74))
+    col0_x = 367
+    col4_x = 367 + 269 * 4
+    frame = Frame(image, (
+        Label("忘归人", (col0_x + 52, 306)),
+        Label("1", (col0_x + 223, 306)),
+        Label("光", (col4_x + 40, 306)),
+        Label("3", (col4_x + 223, 306)),
+    ))
+    calls = []
+
+    def fake_read_local(area, *args, **kwargs):
+        calls.append(area)
+        if area == (col0_x + 208, 282, col0_x + 245, 333):
+            return "1"
+        if area == (col4_x + 208, 282, col4_x + 245, 333):
+            return "3"
+        if area == (col4_x + 12, 288, col4_x + 170, 324):
+            return "爻光"
+        return None
+
+    monkeypatch.setattr(frame, "read_local", fake_read_local)
+    offers = frame.offers
+    assert [(o.column, o.name, o.cost, o.stars) for o in offers] == [
+        (0, "忘归人", 1, 1),
+        (4, "爻光", 3, 1),
+    ]
+    assert (col4_x + 12, 288, col4_x + 170, 324) in calls
+    assert (col0_x + 12, 288, col0_x + 170, 324) not in calls

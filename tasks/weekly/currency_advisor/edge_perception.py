@@ -11,7 +11,7 @@ from .affixes import parse_affixes
 from .perception import normalize_name
 
 
-def shop_quote(labels, local_price, *, stars):
+def shop_quote(labels, local_price, *, stars, local_name=None):
     """核对同列姓名与报价。独立报价与整行冲突时保留未知。"""
     labels = sorted(labels, key=lambda label: label.point[0])
     price = int(local_price) if re.fullmatch(r"[1-9]\d?", local_price or "") else None
@@ -42,7 +42,17 @@ def shop_quote(labels, local_price, *, stars):
     text = re.sub(r"(?<=[\u3400-\u9fff])[0-9A-Za-z]$", "", text)
     name = normalize_name(ui._employee_name(text))
     if not re.fullmatch(ui.EMPLOYEE_NAME, name):
-        return None
+        # 整帧 OCR 偶尔漏读生僻字（如「爻光」→「光」），仅在报价已核实且无数字/加号冲突时接受局部复读姓名。
+        if not local_name or re.search(r"[\d+]", text):
+            return None
+        candidate = re.sub(r"(?<=[\u3400-\u9fff])[0-9A-Za-z]$", "", local_name)
+        reread = normalize_name(ui._employee_name(candidate))
+        if not re.fullmatch(ui.EMPLOYEE_NAME, reread):
+            return None
+        fragment = re.sub(r"[^\u3400-\u9fffA-Za-z·.]", "", name)
+        if fragment and fragment not in reread:
+            return None
+        name = reread
     return name, price
 
 
@@ -237,6 +247,10 @@ class Frame(ui.Frame):
             stars = self.shop_stars(x)
             price = self.read_local((x + 208, 282, x + 245, 333), recognition_only=True)
             quote = shop_quote(labels, price, stars=stars)
+            if quote is None and (stars == 1 or price is not None):
+                local_name = self.read_local((x + 12, 288, x + 170, 324))
+                if local_name:
+                    quote = shop_quote(labels, price, stars=stars, local_name=local_name)
             if quote is None:
                 continue
             name, cost = quote
