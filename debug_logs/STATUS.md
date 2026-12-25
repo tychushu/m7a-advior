@@ -63,5 +63,26 @@
   - 三张 R6v/R6w 1080p 原图**交替混播**离线回放（`04-15-13` 原 `hp=92`、`04-32-29` 原 `hp=22`、`04-17-10` 原 `hp=92`，临时目录账本 + 真实 3 帧投票 `EdgeBackend` + `Runtime.recover(rollback_swap=True)`）：第 2 次轮询即返回 `status=verified`（两次 `recover_poll` 均为 `('candidate', 'overlay_verified', 'SVAROG_MODIFICATION')`），`tx166` 转为 `verified`（`reason=recover`），`pending` 与 `interrupted_swap` 均清空，零游戏输入、零顾问请求；清空 `roster.entries` 后交替读取三图稳定返回 `SVAROG_MODIFICATION` `Snapshot`（`hp=None`、`choices=('反击模组', '导弹模组', '响指模组')`、`allowed=('pick',)`）。
 - 下一步本机实机操作指引（呼应下方 `##人工提示`）：本机工作区及 `origin/main` 均已同步至最新提交（含 `3045e995`），保持 Edge 窗口可见（`visibilityState === "visible"`）与原 Notebook 对话，保留原局 `3-1`【机心巧匠】模态现场（`pending=[{id:166,status:unknown}]`、`interrupted_swap=true`、166 条），**无需**手动点选或人工确认，直接运行 `resume` 即可在第 2 轮自动核实 `tx166` 清空两锁并交由顾问完成【机心巧匠】三选一后继续推进整局直至结算或新异常。
 
+## R6x 3045e995 验证通过胜 3-1 进 3-2，修复奇兽花园选中标点抖动、白框部分恢复与 choice_pick 超时
+
+- 日志包为 `R6x_d8bd2c39_3045e995实机验证tx166二轮清两锁_tx167-169通过3-1胜进3-2_奇兽花园tx170pick待确认unknown_recover未清锁与t83exchange超时_20261225_0700.zip`，实测 `d8bd2c39`。SHA-256 为 `ac775609be8ba73b63539c35faface256eecf54edb952b0a160550d414b462e1`。
+- `3045e995` 实机验证通过：`tx166` 第 2 轮即 `overlay_verified → verified` 清空两锁；随后 `tx167`（机心巧匠选反击模组）、`tx168`（穿折叠小刀）、`tx169`（出战）全部 `verified`，胜 `3-1` 首领推进至 **`3-2`**（HP94、金币 45、Lv.9 14/84、9/9）。
+- 阻塞根因（经 R6x 日志与 3 张 1080p 原图实证）：
+  1. **`tx170 pick:1` 奇兽花园点卡后停在确认按钮**：
+     - 点选前（`06-55-12`）卡 1 为 `'努努斯 / ...16%。'`，高亮后 48 帧实机 OCR 中 40 帧丢失尾句号变成 `'...16%'`；`edge_events.send()` 的 `selected(f)` 要求选项文本严格相等，导致连续 24 帧拒判、未点已点亮的「确认选择」`(1492, 600)`；
+     - `Page.GARDEN` 未纳入 `MARKED` 且缺少白框选中识别（像素比对确认选中卡四周白框上边 `y=179..182`、下边 `y=426..428`，白像素 >95%），导致 `recover` 无法将「已选卡 1 待确认」结案为 `partial`；且暗化模态下 `BOARD_HP` 同样被遮暗造成无效回退 OCR。
+  2. **`t83 choice_pick` 45s 超时取消**：`controller.py` 仅对 `prep_plan` 放宽至 `60s`，长会话 `choice_pick` 仍限 `45s`，恰好在 Gemini 刚吐出合法 JSON 时取消。
+- 修复 `f708bd82`：
+  1. `tasks/weekly/currency_advisor/edge_perception.py` 新增 `Frame.garden_card_outlined(card)` 检测选中卡上下白框；
+  2. `tasks/weekly/currency_advisor/edge_events.py` 将 `Page.GARDEN` 纳入 `MARKED`、新增 `_canonical_choices()` 消除尾句号抖动、屏蔽 `Page.GARDEN` 压暗的 `squad_health`（返回 `hp=None`），并在 `receipt()` 支持 `GARDEN`（无预选 → 仅高亮授权卡）返回 `partial` 只读清锁（兼容账本中带 `。` 的历史 `tx170.before.choices`）；
+  3. `tasks/weekly/currency_advisor/controller.py` 将 `SocketAdvisor` 的 60s 上限扩展至 `choice_pick`（`shop_decision` 与 `single_step` 仍限 45s）；
+  4. `tests/test_tasks/test_advisor_special_choices.py` 与 `tests/test_tasks/test_advisor_runtime.py` 更新并新增 `GARDEN` 尾句号归一化、`partial` 恢复与 `choice_pick` 60s 超时用例。
+- 离线验证：
+  - 顾问回归测试集（`tests/test_tasks/test_advisor_*.py` + `tests/test_module/test_advisor_input.py`）：`709` 项全部通过（`test_advisor_special_choices.py` 23 passed，0 failed）。
+  - 三张 R6x 1080p 原图离线回放：
+    - `06-55-12`（未选）：`outlined=[False, False, False]`、`hp=None`、`counts=()`、`choices` 无尾句号；
+    - `06-57-58` 与 `06-59-22`（卡 1 努努斯高亮）：均 `outlined=[True, False, False]`；交替喂给临时账本（含真实 `tx170` 带 `。` 记录）+ 真实 `EdgeBackend` + `Runtime.recover(rollback_swap=True)`，第 2 轮返回 `status=partial`、`tx170` 转为 `partial`（`reason=recover`）、`pending=None`、`interrupted_swap=None`，零输入、零顾问请求；随后 `backend.read()` 返回 `choice_counts=(('selected_card:1', 1),)`、`hp=None`，重授权 `pick:1` 调用 `edge_events.send()` 仅点击一次「确认选择」`(1492, 600)`。
+- 下一步本机实机操作指引（呼应下方 `##人工提示`）：本机工作区及 `origin/main` 均已同步至最新提交（含 `f708bd82`），保持 Edge 窗口可见（`visibilityState === "visible"`）与原 Notebook 对话，保留原局 `3-2`【奇兽花园】卡 1 已高亮现场（`pending=[{id:170,status:unknown}]`、`interrupted_swap=false`、170 条），**无需**手动点击确认或人工对账，直接运行 `resume` 自动对账将 `tx170` 结案为 `partial` 清锁，随后顾问授权 `pick:1` 将仅点击「确认选择」回到 `3-2` 棋盘并继续推进整局直至结算或新异常。
+
 ##人工提示
 - 阻塞问题不要重复请求人工授权，本轮联调尽可能先实现一次全流程完整对局由顾问决策、M7A操作。
