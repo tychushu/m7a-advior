@@ -22,3 +22,4 @@
 | 日期 | 文件 | 大小 | 说明 |
 | --- | --- | --- | --- |
 | 2026-12-25 | `R7d_c1676c36_c4a0017c实机F4gear2_R5上抬修复生效_但F4星标漏读致recover16轮unstable保留锁_20261225_0937.zip` | ~992 KiB | c1676c36（含 c4a0017c；SHA-256 `b3cb2bf6bafa7c2a80daeb05cb885ced190964f1a0a669435206ebc34405ea88`）：`c4a0017c` 的 `F4 gear=2`、`R5 (False,True)/stars=2` 实机生效；但 `F4` 蓝星动效变暗漏读为 `None`（面积 `15/10 < 21`）致 `_has_dragon_summon=False`；已由 `385b5e57` 修复（柔和蓝星回退）并离线回放 `R7d`/`R7c`/`R7b` 均第 2 轮 `verified` 清锁，无需重载扩展，直接 `resume` 复测 |
+| 2026-12-25 | `R7e_884cb09a_385b5e57实机F4星标漏读为1非None柔和回退未触发致recover16轮unstable保留锁_20261225_1000.zip` | ~935 KiB | 884cb09a（含 385b5e57；SHA-256 `64f128b715eafa241f16f103a13e832604429b0c5571744f95ef93cda0290bd0`）：重连恢复 3-4 后 `resume`，`tx191` recover 16 轮均 `unstable`；本帧 F4 `card_stars` 返回 `1`（非 None），原蓝阈值仅 1 枚面积 21 的候选使 `groups` 非空、`if not groups:` 的柔和蓝星回退未触发；`_has_dragon_summon` 因 `{1}` 不含 R5 二星而失败；已保留锁 |
