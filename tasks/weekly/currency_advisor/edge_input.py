@@ -123,7 +123,13 @@ class CdpInput(BaseCdpInput):
             "type": "mouseMoved", "x": x, "y": y, "pointerType": "mouse", "buttons": 0,
         })
         self.last_x, self.last_y = x, y
-        self.logger.debug(f"V4 鼠标移动 ({x}, {y})，CDP 耗时 {time.monotonic() - started:.3f} 秒")
+        elapsed = time.monotonic() - started
+        self.logger.debug(f"V4 鼠标移动 ({x}, {y})，CDP 耗时 {elapsed:.3f} 秒")
+        if elapsed >= 2.0:
+            self.logger.warning(
+                f"V4 鼠标移动 ({x}, {y}) 耗时 {elapsed:.3f} 秒，"
+                "疑似 Edge 窗口被遮挡进入后台节流（visibilityState=hidden）"
+            )
         return True
 
     def mouse_drag(self, start_x, start_y, end_x, end_y, duration=0.5, end_pause=0.0, repeats=1):

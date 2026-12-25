@@ -159,3 +159,18 @@ def test_r3_mismatched_viewport_stops_before_input(backend, view):
     with pytest.raises(AdvisorError, match="可视区域"):
         adapter.EdgeInput(device, viewport=device.check_viewport).click((1624, 982), lambda: None)
     assert not events
+
+
+@pytest.mark.parametrize("elapsed,warned", [(0.02, False), (2.5, True)])
+def test_mouse_move_logs_warning_when_slow(backend, elapsed, warned):
+    handler, events, clock = backend
+
+    def dispatch(_, event):
+        events.append(event.copy())
+        clock.now += elapsed
+
+    handler.cloud_game.execute_cdp_cmd = dispatch
+    assert handler.mouse_move(12, 12) is True
+    assert handler.logger.warning.called is warned
+    if warned:
+        assert "visibilityState=hidden" in handler.logger.warning.call_args[0][0]

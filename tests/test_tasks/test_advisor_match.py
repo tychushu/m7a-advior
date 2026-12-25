@@ -401,6 +401,23 @@ def test_rank_metadata_is_saved_before_start(db):
     assert game.requests[-1].context["effects"]["rank"]["affix_count"] == 3
 
 
+@pytest.mark.parametrize(("limit", "expected"), [(600, 240), (90, 90)])
+def test_board_plan_budget_uses_240_seconds_bounded_by_match_deadline(db, limit, expected):
+    from unittest.mock import Mock
+
+    game = Game()
+    game.view = View("BOARD", "2-5")
+    flow = game.flow(db, "resume")
+    flow.lease = Lease.acquire(game.control, limit)
+    runtime = Mock()
+    runtime.session.context = {"goal": "保血"}
+    runtime.step.side_effect = AdvisorError("stop")
+    flow.make_runtime = lambda match: runtime
+    with pytest.raises(AdvisorError, match="stop"):
+        flow._play(runtime)
+    assert runtime.step.call_args.kwargs["timeout"] == pytest.approx(expected, abs=0.5)
+
+
 def test_edge_capture_uses_v4_frame_and_checks_dimensions(monkeypatch):
     driver = EdgeMatch(Lease.acquire(PauseController(), 10))
     frame = SimpleNamespace(image=SimpleNamespace(size=(1920, 1080)), a820=True)

@@ -172,8 +172,21 @@ class EdgeInput:
         self.device = device
         self.viewport = viewport
         self.click_seconds = click_seconds
+        self._parked = False
         self._slow_park = None
         self.timing = timing or DragTiming(0.05, 0.10, 0.08, 0.45, 0.10, 0.10)
+
+    def _ensure_parked(self, check):
+        from .edge_input import input_guard
+
+        if self._parked and (self.device.last_x, self.device.last_y) == (12, 12):
+            with input_guard(check):
+                check()
+                if self.viewport:
+                    self.viewport()
+                    check()
+            return
+        self.park(check)
 
     def park(self, check):
         from .edge_input import input_guard
@@ -187,12 +200,15 @@ class EdgeInput:
                 raise AdvisorError("指针未能移出卡牌区域")
 
     def _move_to_corner(self):
+        self._parked = False
         self._slow_park = None
         started = monotonic()
         result = self.device.mouse_move(12, 12)
         finished = monotonic()
-        if result is True and finished - started >= 1:
-            self._slow_park = finished
+        if result is True:
+            self._parked = True
+            if finished - started >= 1:
+                self._slow_park = finished
         return result
 
     def slow_parked(self):
@@ -212,6 +228,7 @@ class EdgeInput:
         else:
             via = None
             self.park(check)
+        self._parked = False
         self._slow_park = None
         with drag_timing(self.timing, via=via), input_guard(check):
             check()
@@ -228,9 +245,10 @@ class EdgeInput:
         if not (0 <= point[0] < 1920 and 0 <= point[1] < 1080):
             raise AdvisorError("点击坐标超出游戏画面")
         dwell, press, settle = self.click_seconds
-        self.park(check)
+        self._ensure_parked(check)
         with input_guard(check):
             check()
+            self._parked = False
             if self.device.mouse_move(*point) is False:
                 raise AdvisorError("指针未能移动到点击目标")
             sleep(dwell)

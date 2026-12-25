@@ -973,6 +973,27 @@ def test_real_cdp_sequence_scans_and_moves_once(game):
     assert sum(e["type"] == "mouseReleased" for e in events) == len(presses)
 
 
+def test_edge_input_click_skips_redundant_park_when_already_parked():
+    from tasks.weekly.currency_advisor.adapter import EdgeInput
+
+    moves = []
+    viewports = []
+    device = SimpleNamespace(
+        last_x=0, last_y=0,
+        mouse_move=lambda x, y: (moves.append((x, y)), setattr(device, "last_x", x), setattr(device, "last_y", y), True)[-1],
+        mouse_down=lambda x, y: True,
+        mouse_up=lambda: True,
+    )
+    control = EdgeInput(device, viewport=lambda: viewports.append(1), click_seconds=(0, 0, 0))
+    control.click((745, 405), lambda: None)
+    control.click((888, 405), lambda: None)
+    assert moves == [(12, 12), (745, 405), (12, 12), (888, 405), (12, 12)]
+    assert len(viewports) == 4
+    device.last_x, device.last_y = 500, 500
+    control.click((1030, 405), lambda: None)
+    assert moves[-3:] == [(12, 12), (1030, 405), (12, 12)]
+
+
 def test_shop_closes_only_after_verified_purchase_and_new_plan(game):
     screen, db = game
     screen.page = ui.Page.SHOP

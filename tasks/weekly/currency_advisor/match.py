@@ -15,6 +15,7 @@ from .snapshot import Snapshot
 
 
 SETTLED_PAGES = {"HOME", "WEEKLY", "MODES", "REWARD_RECEIPT", "REWARD_LIMIT"}
+BOARD_PLAN_SECONDS = 240
 SHOP_PLAN_SECONDS = 240
 # 跨页计划还要在购买后重扫棋盘。实机约第 195 秒才返回棋盘，首扫耗时 71 秒。
 COMBINED_SHOP_PLAN_SECONDS = 360
@@ -234,7 +235,7 @@ class MatchFlow:
             if counts[key] > self.node_plans:
                 raise AdvisorError("当前节点已达决策次数上限，已停止继续操作")
             try:
-                budget = 120
+                budget = BOARD_PLAN_SECONDS if page == "BOARD" else 120
                 if page == "SHOP":
                     budget = COMBINED_SHOP_PLAN_SECONDS if isinstance(runtime.game, MultiView) else SHOP_PLAN_SECONDS
                 result = runtime.step(timeout=self._time(budget), expected_view=(page, view.stage))
