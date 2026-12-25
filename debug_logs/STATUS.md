@@ -442,5 +442,20 @@
 - 离线验证：顾问回归测试集 `638` 项全部通过（原 632 通过，新增 7 项补充 `ui` 导入后 `7 passed`）。基于 R6o 两张 1080p 原图（`23-02-55`、`23-03-41`）与临时账本离线回放真实 `EdgeBackend` + `Runtime.recover(rollback_swap=True)`：两图均稳定解析 `BOARD 2-5 (8, 8) 金币45 HP68 Lv.8 (4, 72)`，返回 `verified`、`tx123` 转为 `verified`（`reason=recover`）、`pending` 与 `interrupted_swap` 均清空、零游戏输入。
 - 下一步实机操作指引（呼应下方 `##人工提示`）：拉取包含 `de1cc0b5` 的 `main`，保留原局 2-5 棋盘（8/8、HP68、金币 45、Lv.8 4/72、双龙吟 1/2、反击 3）、原 Notebook 对话和账本（确认 `pending=[{id:123,unknown}]`、`interrupted_swap=false`），直接运行 `resume` 自动核实 `tx123` 清空交易锁并自然继续推进整局直至结算或出现新异常；回传实测提交、`tx123` 回执、后续扫描/决策表现、两锁状态及续跑日志包。
 
+## R6p tx123 清空两锁，定位 Edge 5s 慢输入根因并优化点击停靠与棋盘租约
+
+- 日志包为 `R6p_4738471d_de1cc0b5实机通过_resume确认tx123verified两锁清空_慢速Edge致2-5扫描F4租约超时_20261224_2320.zip`，实测 `4738471d`。SHA-256 为 `ff54a788e50fb1eb3ffb36f7eb6f05206a779655c21a14a9974a26146ad9a47c`。
+- `de1cc0b5` 实机验证通过：`resume` 自动只读对账 2 轮确认 `tx123`（`pick:4` 反击）`verified` 并清空 `pending` 与 `interrupted_swap`，2-5 棋盘可见 9 张（含 `丹恒·腾荒` 伴生卡）与 `8/8` 人口校验正常。
+- **5.0s/次 CDP 慢输入根因已实证**：Edge 9222 只读探测返回 `{"vis":"hidden","hidden":true,"focus":true}`。原因是 `sr_relaunch.py --standard` 跳过了 `BACKGROUND_FLAGS`（`--disable-backgrounding-occluded-windows`、`--disable-features=CalculateNativeWinOcclusion` 等），macOS 窗口被遮挡后 Chromium 暂停 `BeginMainFrame`，触发 `Input.dispatchMouseEvent(mouseMoved)` 固定的 5000ms ACK 超时。
+- 修复 `0ee2d1cb`：
+  1. `adapter.py` 为 `EdgeInput` 新增 `_parked` 状态与 `_ensure_parked()`，跳过已停靠在 `(12, 12)` 时点击前的冗余 `mouse_move`（仍保留 `viewport()` 与控制权校验），拖拽前与点击移动前重置 `_parked = False`；
+  2. `edge_input.py` 在 `mouse_move` 耗时 >= 2.0s 时输出 `WARNING` 提示疑似 Edge 窗口被遮挡（`visibilityState=hidden`）；
+  3. `match.py` 新增 `BOARD_PLAN_SECONDS = 240`（仍受整局租约剩余时间约束），缓解后期 13–14 张卡全量扫描加顾问 60s 上限超 120s 的问题。
+- 离线验证：顾问回归测试集（`tests/test_tasks/test_advisor_*.py` + `tests/test_module/test_advisor_input.py`）643 项全部通过（含新增 5 项单测）。
+- 下一步实机操作指引（呼应下方 `##人工提示`）：
+  1. 拉取包含 `0ee2d1cb` 的 `main`；
+  2. **先消除 Edge 后台遮挡节流**：保持 Edge 游戏窗口可见未被完全遮挡（或若需重启 Edge，改用不带 `--standard` 的 `sr_relaunch.py` 以保留 `BACKGROUND_FLAGS`），并确认页面 `document.visibilityState === "visible"`（非 `hidden`）；
+  3. 保留原局 2-5、原 Notebook 对话和账本（`pending=[]`、`interrupted_swap=false`、123 条；若 F4 详情仍打开，`resume` 会自动通过 `advance_page("DETAIL")` 关闭并回到 2-5 棋盘），直接运行 `resume` 继续推进整局直至结算或出现新异常；回传实测提交、扫描耗时、慢移情况、两锁状态及续跑日志包。
+
 ##人工提示
 - 阻塞问题不要重复请求人工授权，本轮联调尽可能先实现一次全流程完整对局由顾问决策、M7A操作。
