@@ -16,10 +16,9 @@
 3. 确认问题后，开发 Agent 修复相关代码并运行针对性测试。将修复提交与处理记录一起推送到 `main`，写明实机应拉取的提交。无法复现时列出需要补充的最少证据。没有新证据或状态变化时不提交。
 4. 实机 Agent 拉取修复并在原环境复测，回传新日志。只有实机证据确认后才标为已验证。双方只提交各自相关文件，遇到分叉或冲突保留现场，不强推。
 
-> 已解决的 `R4`–`R7e` 历史日志包与对应处理记录已清理，需要追溯可查看 git 历史。
+> 已解决的 `R4`–`R7f` 历史日志包与对应处理记录已清理，需要追溯可查看 git 历史。
 
 ## 日志索引
 | 日期 | 文件 | 大小 | 说明 |
 | --- | --- | --- | --- |
-| 2026-12-25 | `R7f_ed8fa393_c5e79c3f实机tx191第2轮verified清锁_推进3-4第96回合prep_plan顾问草稿缺首行advisor_send_failed保留现场_20261225_1016.zip` | ~1.03 MiB | ed8fa393（含 c5e79c3f；SHA-256 `e43a410c39d104268ad2f803603e29d65263f753580113e804e867132121c264`）：`c5e79c3f` 实机验证通过（`tx191` 第 2 轮 `verified` 清锁、`pending=[]`）；第 96 回合 `prep_plan` 因 Quill 丢首行且未清残稿报 `advisor_send_failed`；已由 `839bc139` 修复（DOM 分行回退 + 自家残稿清理）并部署至 `runtime/adapter/`，清空残留草稿、重载扩展并续接原对话后直接 `resume` 复测 |
-| 2026-12-25 | `R7g_db763dd2_839bc139实机清残稿重载扩展刷新续接成功_3-4第97回合tx192刷新商店第5列爻光OCR漏爻致收据unknown_recover16轮仍锁_20261225_1050.zip` | ~1.12 MiB | db763dd2 / 839bc139（SHA-256 `d6b941c617e7d0038eff7c4c66f90ea58b752665ad92fe50f6bd5b74ab92d2d7`）：清 1870 字残稿（未发）→ chrome.developerPrivate.reload 扩展 1.3.4（含 `839bc139` DOM 回退插入修复）→ 刷新原 Notebook 页并滚顶加载历史 → 重 arm 命中已续接分支（不新建对话、无新 setup 草稿）；`check_advisor_runtime` 通过；恢复 3-4 后 resume，turn97 `prep_plan` 17372ms 返回合法 JSON（advisor 发送恢复），选择 `rf` tx192 后商店刷新可见（金 83→81，5 张新卡）但第5列「爻光」OCR 持续只读「光」→ offers 仅4列 → `read_visible` 抛 `UnstableFrame(有商品列无法确认)` 16 轮 unknown；recover 16 轮仍 unstable，保留锁与 3-4 商店现场 |
+| 2026-12-25 | `R7g_db763dd2_839bc139实机清残稿重载扩展刷新续接成功_3-4第97回合tx192刷新商店第5列爻光OCR漏爻致收据unknown_recover16轮仍锁_20261225_1050.zip` | ~1.12 MiB | db763dd2 / 839bc139（SHA-256 `d6b941c617e7d0038eff7c4c66f90ea58b752665ad92fe50f6bd5b74ab92d2d7`）：`839bc139` 实机验证通过（清残稿、重载扩展 1.3.4、续接原对话、turn97 `prep_plan` 17372ms 返回合法 JSON）；第 5 列「爻光」整帧 OCR 漏「爻」致 `tx192`（`rf`）收据 unknown；已由 `5136ae27` 修复（报价核实后按需局部复读姓名区，离线回放两帧 `tx192` 均 `verified` 清锁），拉取后无需重载扩展，先 `recover` 清锁再 `resume` |
