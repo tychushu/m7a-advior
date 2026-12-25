@@ -1190,10 +1190,10 @@ class Frame:
     def _card_role(self, point: Point, shift: int) -> tuple[bool, bool]:
         x, y = point
         icon = self.crop((x + shift - 6, y - 57, x + shift + 7, y - 31)).astype(np.int16)
-        # 推荐的站位是实心方块：卡在推荐区或备战席时是白色；站到另一区时，推荐区的方块变成红色（实机为 255, 98, 98），
-        # 例如刻律德菈站前台时她的后台方块是红的。不推荐的站位是空心框。
+        # 推荐的站位是实心方块：常态白色；错区时变红（255, 98, 98）；巡海游侠激活/任命后呈青色（高 G/B、低 R）。
         red = (icon[..., 0] > 200) & (icon[..., 0] - icon[..., 1:].max(axis=2) > 100)
-        light = ((icon.min(axis=2) > 183) | red).sum(axis=1)
+        cyan = (icon[..., 1] > 183) & (icon[..., 2] > 183) & (icon[..., 1] - icon[..., 0] > 40)
+        light = ((icon.min(axis=2) > 183) | red | cyan).sum(axis=1)
         return bool(light[3:10].sum() >= 22), bool(light[13:22].sum() >= 22)
 
     def card_stars(self, slot: Slot, *, separate_glow=False) -> int | None:

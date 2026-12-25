@@ -561,3 +561,17 @@ def test_board_level_rereads_low_confidence_full_frame_label(monkeypatch):
     monkeypatch.setattr(high, "read_local", lambda area, *a, **kw: called.append(area))
     assert high.level == 7
     assert called == []
+
+
+def test_card_role_recognizes_cyan_ranger_squares():
+    image = Image.new("RGB", (1920, 1080), (20, 20, 30))
+    draw = ImageDraw.Draw(image)
+    # 前排青色实心方块（丹恒·饮月巡海游侠）
+    fx, fy = 1173, 405
+    draw.rectangle((fx + 41, fy - 53, fx + 47, fy - 47), fill=(40, 225, 220))
+    # 后排青色实心方块（不死途巡海游侠）
+    rx, ry = 1386, 667
+    draw.rectangle((rx + 41, ry - 41, rx + 47, ry - 35), fill=(40, 225, 220))
+    frame = Frame(image, ())
+    assert frame.card_role(Slot("front", 3, (fx, fy), True)) == (True, False)
+    assert frame.card_role(Slot("back", 6, (rx, ry), True)) == (False, True)
