@@ -11,27 +11,7 @@ M7A 读取棋盘、校验计划、执行操作并核对回执。扩展只在用�
 3. 按 [M7A 接入说明](../tools/currency_advisor/README.md) 运行。宿主通过权限为 `0600` 的 `~/Library/Application Support/GeminiForge-SR/advisor.sock` 接收请求。切换对话会中止连接，旧客户端的 `rotate_session` 不再触发新对话。重连仍需选定原对话。
 4. 请求超时或回复无效时检查 M7A 的处理结果。若存在未决交易，保留原局和账本，先用 `recover` 对账。该操作无需顾问连接，也不会重新派发游戏输入。
 
-下文的 M3、M4 接入方式与指标仅供历史版本参考。V4 不要重放旧补丁或依赖旧版的自动回退行为。
-
-### M7A 侧接入（M3）
-
-M7A 仓库内只改 `tasks/weekly/currency_wars.py`（**89 行**，远低于计划的 100 行上限），补丁见 [patches/m7a_hooks.patch](patches/m7a_hooks.patch)。所有适配、校验与回退都在本目录的 `../m7a_advisor/`：
-
-| 场景 | M7A 落点 | 回退行为 |
-|---|---|---|
-| 开局定羁绊 | `_set_strategy_for_mode()` | 保持 `config.yaml` 里配置的阵容 |
-| 商店决策 | `_shop()` → `_adv_shop_purchase()` | `strategy.shop_purchase()` |
-| 多选一 | `_choice_option()` | `_choice_option_native()`（原实现） |
-| 满席调整 | `_adv_deployment()` / `_adv_equipment_order()` | `strategy.deployment()` / `equipment_order()` |
-
-上游升级后重放补丁并重跑测试：
-
-```sh
-cd ../March7thAssistant && git apply ../GeminiForge-SR/patches/m7a_hooks.patch
-cd .. && "$P" -m unittest discover -s m7a_advisor/tests -q   # 含 90/100 行预算断言
-```
-
-注意：`opening_goal` 只能在已配置的策略（`strategy.LINEUPS`）里改选，不会凭空生成新阵容。
+旧版 V3 的 M3 补丁、`m7a_advisor` 适配层及相关设计与验收文档已归档移出本仓库。V4 不要重放旧补丁或依赖旧版的自动回退行为，接入以本节与 [M7A 接入说明](../tools/currency_advisor/README.md) 为准。
 
 ## 一键启动与验收（M4）
 
@@ -122,8 +102,6 @@ P=/Volumes/MX5002T/data/venvs/sr-venv/bin/python
 ```sh
 "$P" -m unittest discover -s tests -q
 (cd .. && "$P" -m unittest discover -q)
-# 顾问模式（M2）离线测试：不依赖 M7A 仓库、游戏或 Gemini。须在上级目录运行。
-(cd .. && "$P" -m unittest discover -s m7a_advisor/tests -q)
 # 顾问回复解析的纯 Node 测试（无浏览器、无 DOM）
 node tests/advice_test.js
 # 运行浏览器测试前先注册 dedicated，另需安装有 Playwright 的 Python 和本机 Chrome for Testing
