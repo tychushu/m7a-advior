@@ -16,10 +16,9 @@
 3. 确认问题后，开发 Agent 修复相关代码并运行针对性测试。将修复提交与处理记录一起推送到 `main`，写明实机应拉取的提交。无法复现时列出需要补充的最少证据。没有新证据或状态变化时不提交。
 4. 实机 Agent 拉取修复并在原环境复测，回传新日志。只有实机证据确认后才标为已验证。双方只提交各自相关文件，遇到分叉或冲突保留现场，不强推。
 
-> 已解决的 `R4`–`R6y` 历史日志包与对应处理记录已清理，需要追溯可查看 git 历史。
+> 已解决的 `R4`–`R6z` 历史日志包与对应处理记录已清理，需要追溯可查看 git 历史。
 
 ## 日志索引
 | 日期 | 文件 | 大小 | 说明 |
 | --- | --- | --- | --- |
-| 2026-12-25 | `R6z_2e8bd04b_3afdf20a实机验证tx170自动no_effect清锁_tx171-174通过回3-2棋盘51金_turn89prep_plan_exchange超时_20261225_0743.zip` | ~511 KiB | 2e8bd04b（含 3afdf20a；SHA-256 `0265816f1f58cef48ea43cd21dd76af5dbb4c1f730f1edd1ae92b95b434c372f`）：`tx170` 自动 `no_effect` 清锁、`tx171–174` 通过回 `3-2` 棋盘（HP94、51金、Lv.9 14/84、9/9、`pending=[]`、174 条）；`turn89 prep_plan` 60s `exchange` 超时且背包含 `随便骰子·特权` 此前识别为 `未知成品`；已由 `95f88a61` 修复（90s/120s 超时 + `s2_live_privileged_dice.png` + `未知成品` 提示与拦截），并部署至 `runtime/adapter/`，重载扩展后直接 `resume` 复测 |
-| 2026-12-25 | `R7a_a143ad04_95f88a61重载扩展已续接_turn90_90s上限生效_tx175-178通过_tx179eq随便骰子特权到R3未知保留锁_20261225_0818.zip` | ~564 KiB | a143ad04（含 95f88a61；SHA-256 `82f745114065d1794b9c4da678cc5a7b7cfe6649bee598ed1838d8f099d51599`）：Chrome 9333 通过 `chrome.developerPrivate.reload` 重载 GeminiForge-SR 扩展并刷新同一 `starrail-auto` 原对话标签页，新 bridge 宿主 08:06:50 启动；**刷新后长对话虚拟化导致旧 turn11 SETUP 不在 DOM，首次连接误插入一条 08:02 初始化草稿，但未发送并已清空；滚动到顶部加载旧历史后自动显示「星铁 · 已续接当前顾问对话」**（draft empty、问答 20/20 未增）。Edge visible、经门户恢复 -1022 连接后确认 3-2 棋盘 HP94/金币51/Lv.9 14/84/9/9、pending=[]、174 条。`resume` run `20261225-081015-8e5d`（08:10:15–08:14:31，exit1）：turn90 `prep_plan` 记录 `timeout_ms=89998`（90s 新上限生效，约 26.7s 收到回执）→ **tx175 `s:8`、tx176 `s:7`、tx177 `s:4`、tx178 `b:5` 全部 verified**（金币51→57→55）→ **tx179 `{\"eq\":[\"随便骰子·特权\",\"R3\"]}` 16 轮 `unknown`**（32774ms，page BOARD；OCR 后背包少了「随便骰子·特权」，但 R3 克拉拉仍 `gear=0,equipment=[]`，截图 R3 橙色高亮并显示 3 个带勾图标），输入锁保留；当前 `pending=[{\"id\":179,\"status\":\"unknown\"}]`、`interrupted_swap=false`、179 条、stage=3-2，未再 resume；脱敏日志×2/事件摘要、ledger status/inspect、4 张遮挡/裁剪截图；提醒开发读 DEV_AGENT_TIPS.md |
+| 2026-12-25 | `R7a_a143ad04_95f88a61重载扩展已续接_turn90_90s上限生效_tx175-178通过_tx179eq随便骰子特权到R3未知保留锁_20261225_0818.zip` | ~564 KiB | a143ad04（含 95f88a61；SHA-256 `82f745114065d1794b9c4da678cc5a7b7cfe6649bee598ed1838d8f099d51599`）：`95f88a61` 实机验证通过（`turn 90` `timeout_ms=89998`、`tx175–178` 通过、`随便骰子·特权` 正确识别）；`tx179 {"eq":["随便骰子·特权","R3"]}` 因特权（V）装备框漏读与 `gear+1` 假设停留 `unknown` 锁；已由 `6add73ca` 修复并离线回放第 2 轮 `verified` 清锁，无需重载扩展，直接 `resume` 复测 |
