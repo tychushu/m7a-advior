@@ -224,3 +224,43 @@ def test_bench_equipment_uses_card_center_without_board_perspective(zone, offset
     draw.rectangle((x - 17, 974, x + 17, 1008), outline=(160, 156, 185), width=2)
     draw.line((x - 10, 984, x + 9, 994), fill=(200, 190, 230), width=6)
     assert Frame(image, ()).card_equipment(Slot(zone, 2, (690, 912), True)) == count
+
+
+@pytest.mark.parametrize("fault", [None, "no_trait", "two_extra", "star_mismatch",
+                                   "wrong_cost", "wrong_role", "no_front_danheng"])
+def test_field_count_matches_accepts_single_dragon_bond_summon(monkeypatch, fault):
+    from tasks.weekly import currency_wars_ui as ui
+    from tasks.weekly.currency_wars_strategy import Slot
+
+    slots = (
+        tuple(Slot("front", i, (745 + i * 142, 405), True) for i in range(4))
+        + tuple(Slot("back", i, (534 + i * 142, 667), True) for i in range(5))
+    )
+    if fault == "two_extra":
+        slots += (Slot("back", 5, (1244, 667), True),)
+    labels = () if fault == "no_trait" else (ui.Label("双龙吟", (142, 250)),)
+    frame = Frame(Image.new("RGB", (1920, 1080)), labels)
+
+    def card_cost(slot):
+        if slot.zone == "front" and slot.index == 3:
+            return 4 if fault == "no_front_danheng" else 5
+        if slot.zone == "back" and slot.index == 4:
+            return 4 if fault == "wrong_cost" else 5
+        return 2
+
+    def card_role(slot):
+        if slot.zone == "front" and slot.index == 3:
+            return (True, False)
+        if slot.zone == "back" and slot.index == 4:
+            return (True, True) if fault == "wrong_role" else (False, True)
+        return (True, True)
+
+    def card_stars(slot, *, separate_glow=True):
+        if slot.zone == "front" and slot.index == 3:
+            return 2 if fault == "star_mismatch" else 1
+        return 1
+
+    monkeypatch.setattr(frame, "card_cost", card_cost)
+    monkeypatch.setattr(frame, "card_role", card_role)
+    monkeypatch.setattr(frame, "card_stars", card_stars)
+    assert frame._matches_field(8, slots) is (fault is None)

@@ -191,6 +191,32 @@ class Frame(ui.Frame):
     def card_equipment(self, slot):
         return equipment_count(self, slot)
 
+    def _has_dragon_summon(self, slots) -> bool:
+        """双龙吟激活时，前台 5 费仅前排的丹恒·饮月会在后台召唤同星级、不占人口的 5 费仅后排伴生卡。"""
+        if not self.has("双龙吟", area=ui.DRAGON_BOND_SIDEBAR):
+            return False
+        front_stars = {
+            self.card_stars(slot, separate_glow=True)
+            for slot in slots
+            if (slot.zone == "front" and slot.occupied
+                and self.card_cost(slot) == 5 and self.card_role(slot) == (True, False))
+        }
+        front_stars.discard(None)
+        if not front_stars:
+            return False
+        return any(
+            slot.zone == "back" and slot.occupied
+            and self.card_cost(slot) == 5 and self.card_role(slot) == (False, True)
+            and self.card_stars(slot, separate_glow=True) in front_stars
+            for slot in slots
+        )
+
+    def _matches_field(self, used: int, slots) -> bool:
+        if super()._matches_field(used, slots):
+            return True
+        visible = sum(slot.occupied for slot in slots if slot.zone != "bench")
+        return visible == used + 1 and self._has_dragon_summon(slots)
+
     def employee_name(self, *, local=False):
         name = super().employee_name(local=local)
         return normalize_name(name) if name else None
