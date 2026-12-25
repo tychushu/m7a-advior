@@ -38,7 +38,8 @@
     ed.focus();
     const sel = window.getSelection();
     const range = document.createRange();
-    range.selectNodeContents(ed);
+    const target = !draft() && ed.firstElementChild ? ed.firstElementChild : ed;
+    range.selectNodeContents(target);
     range.collapse(atStart);
     sel.removeAllRanges();
     sel.addRange(range);
@@ -56,6 +57,25 @@
     const request = new CustomEvent("geminiforge-insert", { detail: JSON.stringify({ text, atStart }), bubbles: true, cancelable: true });
     if (!ed.dispatchEvent(request)) return;
     document.execCommand("insertText", false, text);
+  }
+  function insertTextDom(text) {
+    const ed = editor();
+    if (!ed) throw new Error(t("noEditor"));
+    ed.focus();
+    const lines = String(text).split("\n");
+    if (typeof ed.replaceChildren === "function" && typeof document.createElement === "function") {
+      const nodes = lines.map(line => {
+        const p = document.createElement("p");
+        p.textContent = line;
+        return p;
+      });
+      ed.replaceChildren(...nodes);
+      if (typeof InputEvent === "function") {
+        ed.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
+      }
+    } else {
+      insertText(text);
+    }
   }
 
   class UploadConsentError extends Error {}
@@ -150,10 +170,16 @@
       el=>el.offsetParent!==null && UPLOAD_ERR_RE.test(el.innerText||"")
     );
   }
+  function isOwnDraft(owner, current = draft()) {
+    if (!owner || !owner.text || !current) return false;
+    if (current === owner.text) return true;
+    const cur = canonical(current), full = canonical(owner.text);
+    return Boolean(owner.startedEmpty && cur.length >= 16 && cur.length < full.length && full.includes(cur));
+  }
   async function clearOwnAdvisorDraft(owner) {
     // Never clear a human draft, setup message, or an unidentified attachment.
     const ed=editor();
-    if (!ed || !owner || (draft() && draft()!==owner.text)) return;
+    if (!ed || !owner || (draft() && !isOwnDraft(owner))) return;
     if (owner.filename) {
       const remove=buttons().find(b=>{
         const preview=b.closest("uploader-file-preview, [data-testid*='attachment'], [class*='preview'], [class*='attachment']");
@@ -162,7 +188,7 @@
       });
       remove?.click();
     }
-    if (owner.text && draft()===owner.text) {
+    if (isOwnDraft(owner)) {
       const clearReq = new CustomEvent("geminiforge-clear", { bubbles: true, cancelable: true });
       ed.dispatchEvent(clearReq);
       if (draft()) {
@@ -472,8 +498,16 @@
             return halt("草稿或附件已变化，请检查");
           const text=tag+" "+msg.prompt;
           owner.text=text.trim();
+          owner.startedEmpty=true;
           insertText(text);
           await sleep(350);
+          if (gen===advGen && current() && canonical(draft())!==canonical(text) && (!draft() || isOwnDraft(owner))) {
+            await clearOwnAdvisorDraft(owner);
+            if (gen===advGen && current() && !draft()) {
+              insertTextDom(text);
+              await sleep(350);
+            }
+          }
           const ready=()=>gen===advGen&&current() && canonical(draft())===canonical(text) &&
             (msg.image ? previews() === 1 : previews() === 0);
           let btn=null;

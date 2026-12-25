@@ -416,8 +416,16 @@ function loadAdvisorPage() {
   const box = {querySelectorAll: s => s==="button" ? page.attachments : []};
   const ed = page.editor = {
     innerText:"", closest:()=>box, focus(){},
+    replaceChildren(...nodes) {
+      this.innerText = page.onReplaceChildren
+        ? page.onReplaceChildren(nodes)
+        : nodes.map(n=>n.textContent||"").join("\n");
+    },
     dispatchEvent(e) {
-      if (e.type==="geminiforge-insert") this.innerText=JSON.parse(e.detail).text;
+      if (e.type==="geminiforge-insert") {
+        const detail = JSON.parse(e.detail).text;
+        this.innerText = page.onInsert ? page.onInsert(detail) : detail;
+      }
       if (e.type==="geminiforge-clear") this.innerText="";
       return false;
     },
@@ -434,11 +442,12 @@ function loadAdvisorPage() {
     document:{
       querySelector:s=>s==="rich-textarea .ql-editor"?ed:s==="button.send-button"?send:null,
       querySelectorAll:s=>s.startsWith("user-query,")?page.queries:s==="uploader-file-preview"?page.attachments:[],
-      createElement:()=>({dataset:{},style:{}}), documentElement:{append(node){page.notice=node;}},
+      createElement:()=>({dataset:{},style:{},textContent:""}), documentElement:{append(node){page.notice=node;}},
       createRange:()=>({selectNodeContents(){},collapse(){}}),
     },
     chrome:{runtime:{onMessage:{addListener(){}},onConnect:{addListener:f=>{connect=f;}},getURL:s=>s}},
     CustomEvent:class {constructor(type,opts){Object.assign(this,opts,{type});}},
+    InputEvent:class {constructor(type,opts){Object.assign(this,opts,{type});}},
     setTimeout:fn=>queueMicrotask(fn), clearTimeout(){}, setInterval:()=>1, clearInterval(){},
     fetch:async url=>({text:async()=>url==="advisor.txt"?"V4 {{SESSION_TIME}}":""}),
   };
@@ -515,6 +524,31 @@ async function testContent() {
       assert.strictEqual(p.editor.innerText,draft);
       assert.strictEqual(p.sent.at(-1).error,"advisor_not_ready");
     }
+    passed++;
+  }
+
+  // R7f: Quill dropping Line 1 before '\n' recovers cleanly via DOM insert fallback.
+  {
+    const p=loadAdvisorPage();
+    const prompt='V4货币战争备战 t=96。观测（全量）\n{"stage":"3-4","gold":83}';
+    const expected="[SR-ADV-r96] "+prompt;
+    p.onInsert=text=>text.split("\n").slice(1).join("\n");
+    await p.receive({kind:"advise",req_id:"r96",session_epoch:8,prompt});
+    assert.strictEqual(p.clicks,1);
+    assert.strictEqual(p.queries[0].innerText,expected);
+    assert.strictEqual(p.editor.innerText,"");
+    passed++;
+  }
+  // If DOM fallback also leaves a truncated suffix of our own draft, clear it before reporting failure.
+  {
+    const p=loadAdvisorPage();
+    const prompt='V4货币战争备战 t=96。观测（全量）\n{"stage":"3-4","gold":83}';
+    p.onInsert=text=>text.split("\n").slice(1).join("\n");
+    p.onReplaceChildren=nodes=>nodes.slice(1).map(n=>n.textContent||"").join("\n");
+    await p.receive({kind:"advise",req_id:"r96b",session_epoch:8,prompt});
+    assert.strictEqual(p.clicks,0);
+    assert.strictEqual(p.editor.innerText,"");
+    assert.strictEqual(p.sent.at(-1).error,"advisor_send_failed");
     passed++;
   }
 }
