@@ -378,3 +378,15 @@ def test_dimmed_blue_stars_recover_via_soft_blue_fallback():
         draw.polygon([(sx, sy - 6), (sx + 6, sy), (sx, sy + 6), (sx - 6, sy)], fill=(155, 190, 218))
         draw.rectangle((sx - 1, sy - 1, sx + 1, sy + 1), fill=(210, 232, 250))
     assert Frame(image, ()).card_stars(Slot("front", 3, (x, y), True), separate_glow=True) == 2
+
+
+def test_partial_strict_blue_star_recovers_full_pair_via_soft_blue():
+    image = Image.new("RGB", (1920, 1080), (45, 42, 70))
+    draw = ImageDraw.Draw(image)
+    x, y = 1173, 405
+    # 左星仅通过柔和蓝阈值；右星通过严格蓝阈值。
+    lx, rx, sy = x - 7, x + 9, y + 37
+    draw.polygon([(lx, sy - 6), (lx + 6, sy), (lx, sy + 6), (lx - 6, sy)], fill=(155, 190, 218))
+    draw.rectangle((lx - 1, sy - 1, lx + 1, sy + 1), fill=(210, 232, 250))
+    draw.polygon([(rx, sy - 6), (rx + 6, sy), (rx, sy + 6), (rx - 6, sy)], fill=(150, 223, 250))
+    assert Frame(image, ()).card_stars(Slot("front", 3, (x, y), True), separate_glow=True) == 2

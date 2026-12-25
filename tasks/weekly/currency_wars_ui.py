@@ -1204,25 +1204,31 @@ class Frame:
             return count if 1 <= count <= 3 else None
 
         # 星标一行只有一种颜色。主角镀金边及装备数字可能在附近形成异色亮点。
-        groups = []
-        for mask in (gold, blue):
+        def valid_line(mask):
             stars = sorted(components(mask))
-            if 1 <= len(stars) <= 4 and max(y for _, y in stars) - min(y for _, y in stars) <= 5:
-                if all(11 <= b[0] - a[0] <= 24 for a, b in zip(stars, stars[1:])):
-                    groups.append(stars)
+            if (1 <= len(stars) <= 4 and max(sy for _, sy in stars) - min(sy for _, sy in stars) <= 5
+                    and all(11 <= right[0] - left[0] <= 24 for left, right in zip(stars, stars[1:]))):
+                return stars
+            return None
+
+        gold_line = valid_line(gold)
+        blue_line = valid_line(blue)
+        if gold_line is None and (blue_line is None or len(blue_line) == 1):
+            # 2 星蓝标中心偏白、外缘偏暗时，原严格蓝阈值可能漏掉其中 1 枚或全部星标；
+            # 无金星冲突时以柔和蓝星核心复核，仅在原无候选或找到更多且居中的蓝星时采用。
+            soft_blue = (b > 200) & (g > 170) & (b - r > 35)
+            soft_line = valid_line(soft_blue)
+            if soft_line and (blue_line is None or (
+                    len(soft_line) > len(blue_line)
+                    and abs((soft_line[0][0] + soft_line[-1][0]) / 2 - radius) <= 13)):
+                blue_line = soft_line
+        groups = [stars for stars in (gold_line, blue_line) if stars]
         if len(groups) == 1:
             return len(groups[0])
         for stars in groups:
             if len(stars) >= 2 and abs((stars[0][0] + stars[-1][0]) / 2 - radius) <= 13:
                 if all(other is stars or len(other) == 1 for other in groups):
                     return len(stars)
-        if not groups:
-            # 蓝白星标在云游戏动效帧变暗时，高亮核心可能缩小到面积下限以下；仅在原阈值无候选时以柔和蓝星核心复核。
-            soft_blue = (b > 200) & (g > 170) & (b - r > 35)
-            stars = sorted(components(soft_blue))
-            if (1 <= len(stars) <= 4 and max(y for _, y in stars) - min(y for _, y in stars) <= 5
-                    and all(11 <= right[0] - left[0] <= 24 for left, right in zip(stars, stars[1:]))):
-                return len(stars)
         return None
 
 
