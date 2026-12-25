@@ -45,6 +45,19 @@ def read_before_input(game, check, wait):
         return game.read()
 
 
+def _xp_diagnostic(before, state):
+    """仅描述一次读数，不能证明交易未生效或授权重试。"""
+    if state is None:
+        return "xp_unstable"
+    if state.stage != before["stage"] or state.page != before["page"]:
+        return "xp_context_changed"
+    if None in (state.gold, state.level, state.exp, before["gold"], before["level"], before["exp"]):
+        return "xp_incomplete"
+    if (state.gold, state.level, state.exp) != (before["gold"], before["level"], tuple(before["exp"])):
+        return "xp_values_changed"
+    return "xp_snapshot_unchanged" if state.facts() == before else "xp_values_unchanged"
+
+
 def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=None, recovery_stage=None, panel=None):
     """两次连续一致的业务回执才落定。动画、旧帧或单次 OCR 漏读均不算成功。"""
     start = monotonic()
@@ -54,7 +67,9 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
         if recovery_stage is None:
             return
         fields = {}
-        if state is not None and op.code == "eq":
+        if op.code == "xp" and status == "unknown":
+            fields["trigger"] = _xp_diagnostic(before, state)
+        elif state is not None and op.code == "eq":
             item, slot = op.arg
             target = next((p for p in state.pieces if p.slot == slot), None)
             fields.update(slot=slot, trigger="target_empty" if slot in state.empty else
@@ -112,8 +127,9 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
                  stage=current.stage, elapsed_ms=round((monotonic() - start) * 1000))
             return outcome, current
         previous = outcome, current
+    fields = {"trigger": _xp_diagnostic(before, current)} if op.code == "xp" else {}
     emit("receipt", op=op.code, tx=tx, status="unknown", polls=wait.polls,
-         page=current.page if current else "UNKNOWN", elapsed_ms=round((monotonic() - start) * 1000))
+         page=current.page if current else "UNKNOWN", elapsed_ms=round((monotonic() - start) * 1000), **fields)
     if current is None:
         raise AdvisorError("未获取稳定回执，已保留交易锁")
     return "unknown", current

@@ -586,6 +586,32 @@ def test_image_failure_text_only_and_telemetry(journal, code):
     assert not any("private" in e or "prompt" in e for e in events)
 
 
+@pytest.mark.parametrize(("changes", "trigger"), [
+    ({}, "xp_snapshot_unchanged"),
+    ({"capacity": None}, "xp_values_unchanged"),
+    ({"gold": None}, "xp_incomplete"),
+    ({"gold": 63}, "xp_values_changed"),
+    ({"exp": (26, 52)}, "xp_values_changed"),
+    ({"stage": "2-5"}, "xp_context_changed"),
+])
+def test_xp_diagnostics_do_not_authorize_replay(journal, changes, trigger):
+    game = Game(stage="2-4", page="BOARD", shop=None, gold=67, level=7, exp=(22, 52), xp_cost=4)
+    game.fail[0] = "stale"
+    logs = []
+    with pytest.raises(AdvisorError, match="回执不明"):
+        runtime(game, Advisor([{"xp": 8}]), journal, emit=Stats(logs.append)).step()
+    receipt = next(e for e in map(json.loads, logs) if e["event"] == "receipt")
+    assert receipt["trigger"] == "xp_snapshot_unchanged" and receipt["valid_rate"] == 1
+    pending = journal.pending()
+    game.state = replace(game.state, **changes)
+    logs.clear()
+    assert runtime(game, Advisor(), journal, emit=Stats(logs.append)).recover() == "unknown"
+    rows = [e for e in map(json.loads, logs) if e["event"] in ("recover_poll", "receipt")]
+    assert len(rows) == NOW.polls + 1
+    assert all(e["trigger"] == trigger and "valid_rate" not in e for e in rows)
+    assert journal.pending() == pending and game.inputs == [{"xp": 8}]
+
+
 def test_manual_no_effect_requires_identity_and_unchanged_facts(journal):
     game = Game()
     game.fail[0] = "stale"

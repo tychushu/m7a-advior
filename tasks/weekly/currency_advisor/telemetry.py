@@ -37,8 +37,10 @@ class Stats:
             if isinstance(values.get(key), str) and re.fullmatch(pattern, values[key]):
                 fields[key] = values[key]
         counter = "action." + values["status"] if event == "action" else event
-        line = {"event": event, **fields, "count": self.counts[counter],
-                "valid_rate": self.counts["valid"] / max(1, self.counts["request"])}
+        line = {"event": event, **fields, "count": self.counts[counter]}
+        # 这是顾问请求的有效回复比例。只读对账没有请求，不能报成 0%。
+        if self.counts["request"]:
+            line["valid_rate"] = self.counts["valid"] / self.counts["request"]
         try:
             self.write(json.dumps(line, ensure_ascii=False, separators=(",", ":")))
         except Exception:
