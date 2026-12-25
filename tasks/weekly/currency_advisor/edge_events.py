@@ -67,8 +67,8 @@ def read(frame):
         else:
             counts = tuple((f"selected_card:{i}", 1) for i, card in enumerate(cards, 1)
                            if card.text in selected)
-    # 机心巧匠与奇兽花园暗化模态会压暗右上角 BOARD_HP，局部 OCR 会在真值与误读/None 间抖动。
-    hp = None if frame.page in (Page.SVAROG_MODIFICATION, Page.GARDEN) else frame.squad_health
+    # 机心巧匠、巡海游侠与奇兽花园暗化模态会压暗右上角 BOARD_HP，局部 OCR 会在真值与误读/None 间抖动。
+    hp = None if frame.page in (Page.SVAROG_MODIFICATION, Page.RANGER, Page.GARDEN) else frame.squad_health
     return Snapshot(frame.stage or f"choice/{frame.page.name}", frame.gold, hp,
                     None, None, None, None, None, None, page=frame.page.name, choices=names,
                     choice_kind=frame.page.value, allowed=allowed, choice_counts=counts)

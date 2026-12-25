@@ -2430,6 +2430,48 @@ def test_detail_open_tolerates_single_frame_precheck_flicker(game, golds, expect
         assert SELL not in screen.events and not db.pending()
 
 
+def test_ranger_move_receipt_verifies_busitu_deploy_and_rejects_mismatches():
+    from dataclasses import replace
+    from tasks.weekly.currency_advisor import edge_board
+    from tasks.weekly.currency_advisor.protocol import Op
+    from tasks.weekly.currency_advisor.snapshot import Snapshot
+
+    op = Op("mv", ("B8", "R7"))
+    before = {
+        "page": "BOARD",
+        "stage": "3-6",
+        "gold": 57,
+        "level": 10,
+        "exp": None,
+        "capacity": [9, 10],
+        "empty": ["R7", "B7"],
+        "occupied": [["bench", 1, 2, 0], ["bench", 8, 1, 0]],
+        "pieces": [{"slot": "B8", "name": "不死途", "stars": 1, "gear": 0, "roles": "R"}],
+    }
+    after = Snapshot(
+        "3-6", 57, None, 10, None, None, (("bench", 1, 2, 0),), None, None,
+        page="RANGER", empty=("B7", "B8"), choices=("万敌", "大黑塔"),
+        choice_kind="巡海游侠任命", allowed=("pick",),
+    )
+    assert edge_board.receipt(op, before, after) == "verified"
+
+    before_lv9 = {**before, "level": 9, "exp": [20, 84]}
+    after_lv9 = replace(after, level=9, exp=(20, 84))
+    assert edge_board.receipt(op, before_lv9, after_lv9) == "verified"
+
+    wrong_unit = {**before, "pieces": [{"slot": "B8", "name": "克拉拉", "stars": 1, "gear": 0, "roles": "R"}]}
+    assert edge_board.receipt(op, wrong_unit, after) == "unknown"
+    assert edge_board.ranger_move_issue(op, wrong_unit, after)[0] == "ranger_unit"
+
+    unchanged_bench = replace(after, occupied=(("bench", 1, 2, 0), ("bench", 8, 1, 0)), empty=("B7",))
+    assert edge_board.receipt(op, before, unchanged_bench) == "unknown"
+    assert edge_board.ranger_move_issue(op, before, unchanged_bench)[0] == "ranger_bench"
+
+    gold_changed = replace(after, gold=55)
+    assert edge_board.receipt(op, before, gold_changed) == "unknown"
+    assert edge_board.ranger_move_issue(op, before, gold_changed)[0] == "ranger_resources"
+
+
 def test_craft_prompt_infers_product_from_ingredients_when_preview_name_missing(game):
     from tasks.weekly.currency_advisor import adapter, edge_items
     from tasks.weekly.currency_advisor.protocol import Op

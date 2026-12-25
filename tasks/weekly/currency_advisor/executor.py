@@ -205,7 +205,11 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
                 from .edge_board import svarog_move_issue
                 if issue := svarog_move_issue(op, before, state):
                     fields.update(trigger=issue[0], slot=issue[1], page=state.page)
-            if status == "candidate" and state.page in ("DRAGON_BOND", "SVAROG_MODIFICATION"):
+            if state.page == "RANGER" and status == "unknown":
+                from .edge_board import ranger_move_issue
+                if issue := ranger_move_issue(op, before, state):
+                    fields.update(trigger=issue[0], slot=issue[1], page=state.page)
+            if status == "candidate" and state.page in ("DRAGON_BOND", "SVAROG_MODIFICATION", "RANGER"):
                 fields.update(trigger="overlay_verified", page=state.page)
         emit("recover_poll", tx=tx, op=op.code, polls=index + 1, status=status,
              elapsed_ms=round((monotonic() - start) * 1000), **fields)
@@ -387,7 +391,7 @@ def recover(game: Backend, journal: Journal, match: str, check: Check, wait=Wait
     check()
     state = game.read()
     check()
-    if state.page in ("RAIL_SHOP", "DRAGON_BOND", "SVAROG_MODIFICATION"):
+    if state.page in ("RAIL_SHOP", "DRAGON_BOND", "SVAROG_MODIFICATION", "RANGER"):
         # 不从遮挡区推算人数。只接受已连续核实的第二步原始回执，且当前可见区仍完全一致。
         if state.page == "RAIL_SHOP":
             second = _back_swap_second(journal, swap)
