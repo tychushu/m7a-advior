@@ -77,7 +77,8 @@ def _silver_equipment_boxes(strip):
     silver = np.uint8((strip.min(axis=2) >= 95) & (np.ptp(strip, axis=2) <= 65))
     contours, hierarchy = cv2.findContours(silver, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
     for i, contour in enumerate(contours):
-        if hierarchy[0, i, 3] >= 0:
+        parent = hierarchy[0, i, 3]
+        if parent >= 0 and cv2.boundingRect(contours[parent])[2] <= 60:
             continue
         x, y, w, h = cv2.boundingRect(contour)
         if not (34 <= w <= 44 and 32 <= h <= 42 and abs(w - h) <= 7 and 19 <= y + h / 2 <= 32):
@@ -85,6 +86,10 @@ def _silver_equipment_boxes(strip):
         if cv2.contourArea(contour) < w * h * 0.80:
             continue
         inner = strip[y + 4:y + h - 4, x + 4:x + w - 4]
+        if parent >= 0:
+            if (inner.max(axis=2) < 95).mean() >= 0.20 and inner.std(axis=(0, 1)).max() >= 24:
+                yield x, x + w
+            continue
         hole = hierarchy[0, i, 2]
         if (hole >= 0 and cv2.contourArea(contours[hole]) >= w * h * 0.60
                 and (inner.max(axis=2) < 95).mean() >= 0.20 and inner.std(axis=(0, 1)).max() >= 24):

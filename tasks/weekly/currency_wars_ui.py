@@ -1187,13 +1187,14 @@ class Frame:
             hits = np.count_nonzero((left_distance <= 50) & (right_distance <= 50), axis=0)
             if hits.max() >= 2 and np.count_nonzero(hits == hits.max()) == 1:
                 return int(hits.argmax()) + 1
-        # 穿戴满 3 件装备的 5 费卡底栏泛暖金光（距色板约 45~65，其余档位 >= 130）。仅在唯一且远离他档时回退。
+        # 满装暖金光或青色护盾光晕下的 5 费底栏色差约 45~78，但命中行距其余档位仍 >= 100。
         for left_distance, right_distance in bands:
-            hits = np.count_nonzero((left_distance <= 75) & (right_distance <= 75), axis=0)
+            hits = np.count_nonzero((left_distance <= 78) & (right_distance <= 78), axis=0)
             if hits.max() >= 2 and np.count_nonzero(hits == hits.max()) == 1:
                 best = int(hits.argmax())
-                if (np.delete(left_distance, best, axis=1).min() >= 100
-                        and np.delete(right_distance, best, axis=1).min() >= 100):
+                matched = (left_distance[:, best] <= 78) & (right_distance[:, best] <= 78)
+                if (np.delete(left_distance[matched], best, axis=1).min() >= 100
+                        and np.delete(right_distance[matched], best, axis=1).min() >= 100):
                     return best + 1
         return None
 

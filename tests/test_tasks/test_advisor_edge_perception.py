@@ -602,3 +602,41 @@ def test_equipment_count_recognizes_gold_flanked_middle_item_triple():
     # 中间改回暗底时不应误判为 3 件。
     draw.rectangle((mc - 16, y + 64, mc + 16, y + 98), fill=(25, 22, 42))
     assert Frame(image, ()).card_equipment(Slot("front", 3, (x, y), True)) != 3
+
+
+def test_card_cost_recovers_cyan_aura_tinted_five_cost_bar():
+    image = Image.new("RGB", (1920, 1080), (20, 20, 30))
+    draw = ImageDraw.Draw(image)
+    x, y = 1102, 667
+    # 边界过渡行（接近 1 费灰，不应阻断命中行的他档距离判断）
+    draw.rectangle((x - 40, y + 50, x - 24, y + 50), fill=(134, 127, 92))
+    draw.rectangle((x + 23, y + 50, x + 38, y + 50), fill=(134, 127, 92))
+    draw.rectangle((x - 40, y + 56, x - 24, y + 56), fill=(155, 166, 136))
+    draw.rectangle((x + 23, y + 56, x + 38, y + 56), fill=(155, 166, 136))
+    # 青色护盾光晕下的 5 费底栏
+    draw.rectangle((x - 40, y + 51, x - 24, y + 54), fill=(175, 165, 108))
+    draw.rectangle((x + 23, y + 51, x + 38, y + 54), fill=(175, 165, 108))
+    assert Frame(image, ()).card_cost(Slot("back", 4, (x, y), True)) == 5
+
+    # 灰色 1 费底栏不应误判为 5 费。
+    draw.rectangle((x - 40, y + 50, x - 24, y + 56), fill=(128, 131, 148))
+    draw.rectangle((x + 23, y + 50, x + 38, y + 56), fill=(128, 131, 148))
+    assert Frame(image, ()).card_cost(Slot("back", 4, (x, y), True)) == 1
+
+
+def test_silver_equipment_box_inside_wide_cyan_aura_contour():
+    image = Image.new("RGB", (1920, 1080), (25, 22, 42))
+    draw = ImageDraw.Draw(image)
+    x, y = 1102, 667
+    center = x + (x - 960) * 0.04
+    # 模拟 150x37 宽幅青灰护盾光晕轮廓（pw > 60）包裹单件银框基础装备。
+    draw.rectangle((round(center - 75), y + 60, round(center + 75), y + 97), fill=(145, 175, 175))
+    # 内部 38x34 暗底装备槽 + 高对比度图案
+    bx, by = round(center - 19), y + 62
+    draw.rectangle((bx, by, bx + 37, by + 33), fill=(30, 35, 45))
+    draw.ellipse((bx + 8, by + 6, bx + 29, by + 27), fill=(215, 195, 120))
+    assert Frame(image, ()).card_equipment(Slot("back", 4, (x, y), True)) == 1
+
+    # 无图案对比度的纯暗空洞不应误判为装备。
+    draw.rectangle((bx, by, bx + 37, by + 33), fill=(30, 35, 45))
+    assert Frame(image, ()).card_equipment(Slot("back", 4, (x, y), True)) == 0
