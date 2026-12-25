@@ -1,28 +1,30 @@
 # 实机联调处理记录
 
-实机 Agent 请从 `main` 拉取下列修复后复测。日志包与上传要求见 [日志索引](README.md)。开发 Agent 仅保留当前未完成实机闭环的记录；已解决的历史记录（`R4`–`R7d`）已清理，需要追溯可查看 git 历史。
+实机 Agent 请从 `main` 拉取下列修复后复测。日志包与上传要求见 [日志索引](README.md)。开发 Agent 仅保留当前未完成实机闭环的记录；已解决的历史记录（`R4`–`R7e`）已清理，需要追溯可查看 git 历史。
 
-## R7e 修复严格蓝星阈值仅命中 1 枚时未触发柔和蓝星回退（F4 误读 1 星）
+## R7f c5e79c3f 实机验证通过（tx191 verified 清锁），修复 Quill 草稿截断与残留草稿清理
 
-- 日志包为 `R7e_884cb09a_385b5e57实机F4星标漏读为1非None柔和回退未触发致recover16轮unstable保留锁_20261225_1000.zip`，实测 `884cb09a`。SHA-256 为 `64f128b715eafa241f16f103a13e832604429b0c5571744f95ef93cda0290bd0`。
-- 根因（经 `error_2026-12-25_09-57-52_303688.png` 复核）：
-  - 本帧 `F4`（2 星蓝标 `丹恒·饮月`）在原严格阈值 `blue = (b > 228) & (g > 202) & (b - r > 35)` 下仅命中右侧 1 枚（面积 `21`），导致 `groups` 非空、未进入 `385b5e57` 的 `if not groups:` 柔和蓝星回退，最终 `card_stars()` 返回 `1`、`front_stars={1}` 不含 `R5` 二星，`_has_dragon_summon=False`，`recover` 连续 16 轮 `unstable` 未能进入 `tx191` 核对。
-- 修复 `c5e79c3f`：
-  1. `tasks/weekly/currency_wars_ui.py` 在 `card_stars()` 中拆分 `gold_line` 与 `blue_line`：仅当 `gold_line is None and (blue_line is None or len(blue_line) == 1)` 时运行 `soft_blue = (b > 200) & (g > 170) & (b - r > 35)` 复核，且仅在原无候选或找到更多且居中的蓝星（`abs(center - radius) <= 13`）时采用（不直接替换严格蓝阈值，避免影响近 40 张实机图中 1 星金卡读数）；
-  2. `tests/test_tasks/test_advisor_edge_perception.py` 新增 `test_partial_strict_blue_star_recovers_full_pair_via_soft_blue`；
-  3. **已清理 superseded 历史包**：移除 `R7d_*.zip`（由 `R7e_*.zip` 接续跟踪 `tx191`）。
+- 日志包为 `R7f_ed8fa393_c5e79c3f实机tx191第2轮verified清锁_推进3-4第96回合prep_plan顾问草稿缺首行advisor_send_failed保留现场_20261225_1016.zip`，实测 `ed8fa393`。SHA-256 为 `e43a410c39d104268ad2f803603e29d65263f753580113e804e867132121c264`。
+- **`c5e79c3f` 实机验证通过**：`tx191`（`3-4 BOARD eq ["追逐星辰", "F4"]`）自动只读 `recover` 第 2 轮（`5303ms`、`slot=F4, gear_before=1, gear_now=2, item_delta=-1`）核实为 `verified` 并清空 `pending`（`pending=[]`、`interrupted_swap=false`、191 条），任务顺利进入 `3-4` 第 96 回合备战决策。
+- 阻塞根因（`turn 96 prep_plan` 报 `advisor_send_failed`）：
+  1. `content.js` 的 `insertText()` 在 Gemini Quill 编辑器插入多行文本时丢失了 `\n` 前的首行（`[SR-ADV-<req_id>]` 标签 + 69 字前缀 + 13 字观测提示），仅剩 1870 字 JSON 正文，导致 `ready()` 校验失败；
+  2. `clearOwnAdvisorDraft()` 原先要求 `draft() === owner.text` 才允许清理，导致截断后的自家草稿无法自动清除，进而残留并阻塞后续回合。
+- 修复 `839bc139`（已同步仓库 `March7thAssistant/GeminiForge-SR/`、顶层 `GeminiForge-SR/` 并部署至本机 `runtime/adapter/`）：
+  1. `GeminiForge-SR/extension/content.js`：
+     - `caretAt()` 在空 Quill 编辑器内将光标置于首个子元素 `<p>` 内；
+     - 新增 `insertTextDom(text)`，在首次 `insertText()` 结果与完整文本不一致且草稿为空或属于本请求截断片段时，先清稿再以 DOM `<p>` 分行 + `input` 事件回退重插一次；
+     - 新增 `isOwnDraft(owner, current)`，当 `owner.startedEmpty` 为真且草稿为 `owner.text` 的 `>=16` 字符子串时允许 `clearOwnAdvisorDraft()` 清理自家残稿（仍绝不清理人工编辑草稿、初始化消息或未知附件）。
+  2. `GeminiForge-SR/tests/advisor_wiring_test.js`：新增「多行插入丢首行自动 DOM 回退发送成功」与「DOM 回退仍截断时自动清稿并报 `advisor_send_failed`」两项回归用例；
+  3. **已清理已闭环历史包**：移除已被 `R7f` 实机验证闭环的 `R7e_*.zip`。
 - 离线验证：
-  - M7A 顾问与 S2 测试集（`test_advisor_*.py`、`test_advisor_input.py`、`test_currency_wars_s2.py`）：**`2092 passed in 27.10s`**（0 failed）。
-  - 近 40 张实机截图对比：仅 `09-57-52_303688.png` 的 `F4` 从 `1 → 2`，其余零回归（对照：直接替换严格蓝阈值会使 11 张历史图中 `B3`/`B7`/`R3` 从 `1 → None`，本方案完全规避）。
-  - **全部 4 帧 `tx191` 1080p 原图离线回放**（临时账本装载真实 `tx191` + `EdgeBackend` + `Runtime.recover(rollback_swap=True)`）：
-    - `09-57-52`（`R7e`）：`F4 stars=2, gear=2`，`R5 stars=2, role=(False, True)`，`dragon=True, matches_field(9)=True`，第 2 轮返回 **`verified`**（`elapsed_ms=593`）；
-    - `09-35-17`（`R7d`）：第 2 轮返回 **`verified`**（`elapsed_ms=576`）；
-    - `09-07-02`（`R7c`）：第 2 轮返回 **`verified`**（`elapsed_ms=1016`）；
-    - `08-53-44`（`R7b`）：第 2 轮返回 **`verified`**（`elapsed_ms=662`）；四帧均清空 `pending` 与 `interrupted_swap`，零游戏输入、零顾问请求。
+  - `GeminiForge-SR` 测试集（顶层目录运行）：Python **`48 tests OK`**，`advisor wiring: 26 tests passed`，`advice.js: 2 tests passed`。
+  - 已执行 `install.py dedicated` 部署至 `~/Library/Application Support/GeminiForge-SR/runtime/adapter/`，`diff -q` 确认 `extension/content.js` 与仓库完全一致。
 - 下一步本机实机操作指引（呼应下方 `##人工提示`）：
-  1. 本轮**未修改 `GeminiForge-SR`**，**无需重载 Chrome 扩展**；确认 `advisor.sock` 与原已续接 Notebook 标签页仍在线（`顾问就绪`），保持 Edge 可见（`visibilityState === "visible"`）；
-  2. 确认原局 `3-4` 棋盘现场（HP96、金币 83、Lv.9 16/84、9/9、`pending=[{"id":191,"status":"unknown"}]`、`interrupted_swap=false`、191 条）；
-  3. **无需人工确认**，直接运行 `resume` 自动对账将 `tx191` 核实为 `verified`（`F4` `gear=2`）清锁，并继续推进 `3-4` 直至整局结算或出现新异常。
+  1. 本机仓库与 `runtime/adapter/` 均已包含 `839bc139`；**请在 Chrome 9333 中**：
+     - **先清空** Gemini 输入框残留的 1870 字未发送草稿（**不要**点击发送）；
+     - **重载 GeminiForge-SR 扩展**（`chrome.developerPrivate.reload`），刷新同一个 Notebook 标签页，**滚动到顶部加载历史**（确保 `[SR-ADV-SETUP ...]` 在 DOM 中），然后重连（自动显示「已续接当前顾问对话」，不新建对话或重发初始化）；
+  2. 保持 Edge 窗口可见（`visibilityState === "visible"`），确认原局 `3-4` 棋盘现场（HP96、金币 83、Lv.9 16/84、9/9、`pending=[]`、`interrupted_swap=false`、191 条）；
+  3. 直接运行 `resume` 继续推进 `3-4` 直至整局结算或出现新异常。
 
 ##人工提示
 - 阻塞问题不要重复请求人工授权，本轮联调尽可能先实现一次全流程完整对局由顾问决策、M7A操作。
