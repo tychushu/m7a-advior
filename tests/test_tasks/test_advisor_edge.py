@@ -2392,6 +2392,44 @@ def test_sale_tolerates_first_poll_transient_equipment_but_rejects_second(
         assert checks[-1]["polls"] == expected_polls
 
 
+@pytest.mark.parametrize(("golds", "expected_ok"), [
+    ([None, 10], True),
+    ([None, None], False),
+])
+def test_detail_open_tolerates_single_frame_precheck_flicker(game, golds, expected_ok):
+    from copy import copy
+    from tasks.weekly.currency_advisor.executor import NotSent
+
+    screen, db = game
+    screen.sell_price = 1
+    samples = iter(golds)
+    runtime = run(screen, db, {"s": 1})
+
+    seen = 0
+
+    def capture():
+        nonlocal seen
+        pending = db.pending()
+        if (screen.page != ui.Page.BOARD or screen.events.count(CELLS["B1"]) != 1
+                or pending is None or pending.status != "attempted"):
+            return screen
+        seen += 1
+        if seen == 1:
+            return screen
+        frame = copy(screen)
+        frame.gold = next(samples, golds[-1])
+        return frame
+
+    runtime.game.reader.capture = capture
+    if expected_ok:
+        assert runtime.step().status == "verified"
+        assert screen.events.count(SELL) == 1
+    else:
+        with pytest.raises(NotSent):
+            runtime.step()
+        assert SELL not in screen.events and not db.pending()
+
+
 def test_craft_prompt_infers_product_from_ingredients_when_preview_name_missing(game):
     from tasks.weekly.currency_advisor import adapter, edge_items
     from tasks.weekly.currency_advisor.protocol import Op

@@ -179,12 +179,16 @@ def _sale_offer(detail, name):
 
 def _detail(io, frame, slot):
     stage = frame.stage
-    fresh = io.frame()
-    if (fresh.page != frame.page or fresh.stage != stage or fresh.gold != frame.gold
-            or fresh.capacity != frame.capacity or available(fresh).get(position(slot)) != slot
-            or not fresh.slot_portrait_matches(slot.point, frame.slot_mark(slot.point))):
-        raise ViewChanged("打开详情前目标或棋盘已变化")
+    mark = frame.slot_mark(slot.point)
     key = position(slot)
+    for _ in range(2):
+        fresh = io.frame()
+        if (fresh.page == frame.page and fresh.stage == stage and fresh.gold == frame.gold
+                and fresh.capacity == frame.capacity and available(fresh).get(key) == slot
+                and fresh.slot_portrait_matches(slot.point, mark)):
+            break
+    else:
+        raise ViewChanged("打开详情前目标或棋盘已变化")
     io.emit("navigation", op="detail_open", slot=key, stage=stage, page=fresh.page.name, status="click")
     io.inspect(slot.point)
     return io.wait(lambda f: f.stage in (None, stage) and detail_page(f) in (ui.Page.DETAIL, ui.Page.PARTNER_DETAIL),
