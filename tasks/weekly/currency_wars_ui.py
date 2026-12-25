@@ -1176,15 +1176,25 @@ class Frame:
         # 五档费用沿用灰、绿、蓝、紫、金底边。避开中心星标，左右两侧共同确认同一行。
         x, y = slot.point
         # 上抬、高亮时底边会升高，优先扫描常态底边再找上抬处。
+        bands = []
         for top, bottom in ((y + 50, y + 58), (y + 38, y + 50)):
             left = np.median(self.crop((x - 40, top, x - 24, bottom)), axis=1).astype(np.int16)
             right = np.median(self.crop((x + 23, top, x + 38, bottom)), axis=1).astype(np.int16)
             left_distance = np.abs(left[:, None] - CARD_COST_PALETTE).sum(axis=2)
             right_distance = np.abs(right[:, None] - CARD_COST_PALETTE).sum(axis=2)
+            bands.append((left_distance, right_distance))
             # 截图中的轻微增亮会让蓝、金费用条超出原先的色差；仍要求左右两端共同命中唯一档位。
             hits = np.count_nonzero((left_distance <= 50) & (right_distance <= 50), axis=0)
             if hits.max() >= 2 and np.count_nonzero(hits == hits.max()) == 1:
                 return int(hits.argmax()) + 1
+        # 穿戴满 3 件装备的 5 费卡底栏泛暖金光（距色板约 45~65，其余档位 >= 130）。仅在唯一且远离他档时回退。
+        for left_distance, right_distance in bands:
+            hits = np.count_nonzero((left_distance <= 75) & (right_distance <= 75), axis=0)
+            if hits.max() >= 2 and np.count_nonzero(hits == hits.max()) == 1:
+                best = int(hits.argmax())
+                if (np.delete(left_distance, best, axis=1).min() >= 100
+                        and np.delete(right_distance, best, axis=1).min() >= 100):
+                    return best + 1
         return None
 
     def _card_role(self, point: Point, shift: int) -> tuple[bool, bool]:

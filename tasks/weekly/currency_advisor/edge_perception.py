@@ -222,7 +222,16 @@ def equipment_count(frame, slot):
     aligned = [n for n in range(1, 4)
                if all(any(abs(cx - (center + (i - (n - 1) / 2) * 41.5)) <= 6 for cx in boxes)
                       for i in range(n))]
-    return max(aligned, default=0)
+    count = max(aligned, default=0)
+    if count < 3:
+        flank_l = [g for g in groups if 29 <= g[1] - g[0] + 1 <= 46 and abs((g[0] + g[1]) / 2 - (center - 41.5)) <= 6]
+        flank_r = [g for g in groups if 29 <= g[1] - g[0] + 1 <= 46 and abs((g[0] + g[1]) / 2 - (center + 41.5)) <= 6]
+        if len(flank_l) == 1 and len(flank_r) == 1:
+            c = int(round(center))
+            mid = strip[10:46, max(0, c - 16):c + 16]
+            if mid.size and mid.std(axis=(0, 1)).max() >= 30 and mid.mean() >= 80:
+                return 3
+    return count
 
 
 class Frame(ui.Frame):

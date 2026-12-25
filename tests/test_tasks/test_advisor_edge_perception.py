@@ -575,3 +575,30 @@ def test_card_role_recognizes_cyan_ranger_squares():
     frame = Frame(image, ())
     assert frame.card_role(Slot("front", 3, (fx, fy), True)) == (True, False)
     assert frame.card_role(Slot("back", 6, (rx, ry), True)) == (False, True)
+
+
+def test_card_cost_recovers_warm_gold_five_cost_bar():
+    image = Image.new("RGB", (1920, 1080), (20, 20, 30))
+    draw = ImageDraw.Draw(image)
+    x, y = 1173, 405
+    draw.rectangle((x - 40, y + 50, x - 24, y + 58), fill=(245, 152, 77))
+    draw.rectangle((x + 23, y + 50, x + 38, y + 58), fill=(235, 140, 81))
+    assert Frame(image, ()).card_cost(Slot("front", 3, (x, y), True)) == 5
+
+
+def test_equipment_count_recognizes_gold_flanked_middle_item_triple():
+    image = Image.new("RGB", (1920, 1080), (25, 22, 42))
+    draw = ImageDraw.Draw(image)
+    x, y = 1173, 405
+    center = x + (x - 960) * 0.04
+    for cx in (round(center - 41.5), round(center + 41.5)):
+        draw.rectangle((cx - 18, y + 66, cx + 18, y + 98), fill=(210, 155, 70))
+    # 中间非金成品槽（高亮蓝灰图案）
+    mc = round(center)
+    draw.rectangle((mc - 16, y + 64, mc + 16, y + 98), fill=(125, 145, 195))
+    draw.ellipse((mc - 10, y + 70, mc + 10, y + 90), fill=(235, 240, 255))
+    assert Frame(image, ()).card_equipment(Slot("front", 3, (x, y), True)) == 3
+
+    # 中间改回暗底时不应误判为 3 件。
+    draw.rectangle((mc - 16, y + 64, mc + 16, y + 98), fill=(25, 22, 42))
+    assert Frame(image, ()).card_equipment(Slot("front", 3, (x, y), True)) != 3
