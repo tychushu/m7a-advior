@@ -84,5 +84,17 @@
     - `06-57-58` 与 `06-59-22`（卡 1 努努斯高亮）：均 `outlined=[True, False, False]`；交替喂给临时账本（含真实 `tx170` 带 `。` 记录）+ 真实 `EdgeBackend` + `Runtime.recover(rollback_swap=True)`，第 2 轮返回 `status=partial`、`tx170` 转为 `partial`（`reason=recover`）、`pending=None`、`interrupted_swap=None`，零输入、零顾问请求；随后 `backend.read()` 返回 `choice_counts=(('selected_card:1', 1),)`、`hp=None`，重授权 `pick:1` 调用 `edge_events.send()` 仅点击一次「确认选择」`(1492, 600)`。
 - 下一步本机实机操作指引（呼应下方 `##人工提示`）：本机工作区及 `origin/main` 均已同步至最新提交（含 `f708bd82`），保持 Edge 窗口可见（`visibilityState === "visible"`）与原 Notebook 对话，保留原局 `3-2`【奇兽花园】卡 1 已高亮现场（`pending=[{id:170,status:unknown}]`、`interrupted_swap=false`、170 条），**无需**手动点击确认或人工对账，直接运行 `resume` 自动对账将 `tx170` 结案为 `partial` 清锁，随后顾问授权 `pick:1` 将仅点击「确认选择」回到 `3-2` 棋盘并继续推进整局直至结算或新异常。
 
+## R6y 重连丢弃奇兽花园已选高亮，支持 recover 自动 no_effect 收口
+
+- 日志包为 `R6y_b70c1dbe_-1022重连丢弃奇兽花园卡1高亮_确认选择禁用_resume自动recover_tx170_16次unknown保留锁_20261225_0718.zip`，实测 `b70c1dbe`。SHA-256 为 `578511be0b26b9cbba6fbbf929e25d97a91eba80722edff956e748178637a1a6`。
+- 根因：云游戏 `-1022` 重连后丢弃了 `tx170` 未提交的卡 1 高亮框，回到未选择任何卡片、确认按钮禁用的初始 `3-2 GARDEN` 界面（与 `R6u` 重连丢弃 `tx164` 确认浮层同理）。`f708bd82` 仅覆盖了「保留 `selected_card:1` 高亮」时的 `partial` 恢复，缺少「`recover` 期间回到未选中初始态」的自动 `no_effect` 收口。
+- 修复 `3afdf20a`：
+  1. `tasks/weekly/currency_advisor/executor.py` 新增 `_garden_unselected_unchanged(before, state)`（核对同节点 `GARDEN`、`gold` 相等、归一化后 `choices` 完全一致、且交易前后均无预选 `choice_counts`），仅在只读 `recover`（`recovery_stage is not None`）下接入 `_auto_no_effect_unchanged`：连续 3 轮稳定观测一致时自动将 `tx170` 结案为 `no_effect`（`trigger="garden_unselected_unchanged"`）并清空 `pending`（不影响 live `send()` 的两步确认等待，且金币变化或出现选中卡时仍保持 `unknown` 留锁）；
+  2. `tests/test_tasks/test_advisor_special_choices.py` 新增 `test_garden_recover_closes_no_effect_when_reconnect_drops_selection`。
+- 离线验证：
+  - 顾问回归测试集（`tests/test_tasks/test_advisor_*.py` + `tests/test_module/test_advisor_input.py`）：`712` 项全部通过（6.37s，0 failed）。
+  - R6y 1080p 原图离线回放（`error_2026-12-25_07-17-00_015910.png`，临时目录账本含真实 `tx170` + 真实 `EdgeBackend` + `Runtime.recover(rollback_swap=True)`）：`outlined=[False, False, False]`，第 3 轮返回 `status=no_effect`（`trigger=garden_unselected_unchanged`、`reason=recover`），`pending` 与 `interrupted_swap` 均清空，零输入、零顾问请求；随后 `backend.read()` 返回 `page=GARDEN stage=3-2 gold=45 hp=None counts=() allowed=('pick',)`。
+- 下一步本机实机操作指引（呼应下方 `##人工提示`）：本机工作区及 `origin/main` 均已同步至最新提交（含 `3afdf20a`），保持 Edge 窗口可见（`visibilityState === "visible"`）与原 Notebook 对话，保留原局 `3-2`【奇兽花园】未选中现场（`pending=[{id:170,status:unknown}]`、`interrupted_swap=false`、170 条），**无需**手动点选或人工确认，直接运行 `resume` 自动对账将 `tx170` 结案为 `no_effect` 清锁，随后交由顾问重新选择并完成确认回到 `3-2` 棋盘继续推进整局直至结算或新异常。
+
 ##人工提示
 - 阻塞问题不要重复请求人工授权，本轮联调尽可能先实现一次全流程完整对局由顾问决策、M7A操作。
