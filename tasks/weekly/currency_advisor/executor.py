@@ -1,5 +1,6 @@
 """执行与对账共享同一回执判据。只有派发入口可以发出输入。"""
 
+from collections import Counter
 from dataclasses import dataclass, replace
 from time import monotonic, sleep
 
@@ -70,6 +71,55 @@ def _xp_unchanged(before: dict, state: Snapshot | None) -> bool:
     return True
 
 
+def _item_unchanged(op: Op, before: dict, state: Snapshot | None) -> bool:
+    """eq/craft 在同节点 BOARD 下核心资源、背包物品与目标角色均完全一致时为真。"""
+    if state is None or op.code not in ("eq", "craft"):
+        return False
+    if before.get("page") != "BOARD" or state.page != "BOARD":
+        return False
+    if not before.get("stage") or state.stage != before["stage"]:
+        return False
+    if None in (state.gold, state.level, state.exp, before.get("gold"), before.get("level"), before.get("exp")):
+        return False
+    if (state.gold != before["gold"] or state.level != before["level"]
+            or list(state.exp) != list(before["exp"])):
+        return False
+    if state.capacity is not None and before.get("capacity") is not None:
+        if list(state.capacity) != list(before["capacity"]):
+            return False
+    old_stock = Counter(x for x in before["inventory"] if x not in dict(before.get("tools", ())))
+    new_stock = Counter(x for x in state.inventory if x not in dict(state.tools))
+    if old_stock != new_stock:
+        return False
+    if state.bag_space is not None and before.get("bag_space") is not None and state.bag_space != before["bag_space"]:
+        return False
+    slot = op.arg[-1]
+    prior = next((p for p in before["pieces"] if p["slot"] == slot), None)
+    current = next((p for p in state.pieces if p.slot == slot), None)
+    if (prior is None or current is None or current.name != prior["name"]
+            or current.stars != prior["stars"] or prior["gear"] is None or current.gear != prior["gear"]):
+        return False
+    if prior.get("portrait") and current.portrait and current.portrait != prior["portrait"]:
+        return False
+    return True
+
+
+def _auto_no_effect_unchanged(op: Op, before: dict, state: Snapshot | None) -> bool:
+    if op.code == "xp":
+        return _xp_unchanged(before, state)
+    if op.code in ("eq", "craft"):
+        return _item_unchanged(op, before, state)
+    return False
+
+
+def _auto_no_effect_trigger(op: Op, before: dict, state: Snapshot | None) -> str:
+    if op.code == "xp":
+        return _xp_diagnostic(before, state)
+    if op.code in ("eq", "craft"):
+        return f"{op.code}_snapshot_unchanged" if state is not None and state.facts() == before else f"{op.code}_values_unchanged"
+    return ""
+
+
 def _xp_diagnostic(before, state):
     """仅描述一次读数，不能证明交易未生效或授权重试。"""
     if state is None:
@@ -87,7 +137,7 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
     """两次连续一致的业务回执才落定。动画、旧帧或单次 OCR 漏读均不算成功。"""
     start = monotonic()
     previous = current = None
-    unchanged_xp = 0
+    unchanged_auto = 0
 
     def progress(status, state=None):
         if recovery_stage is None:
@@ -98,12 +148,21 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
         elif state is not None and op.code == "eq":
             item, slot = op.arg
             target = next((p for p in state.pieces if p.slot == slot), None)
-            fields.update(slot=slot, trigger="target_empty" if slot in state.empty else
+            fields.update(slot=slot, trigger=(_auto_no_effect_trigger(op, before, state) if status == "no_effect" else
+                          "target_empty" if slot in state.empty else
                           "target_unconfirmed" if target is None else
-                          "gear_unreadable" if target.gear is None else "target_identified",
+                          "gear_unreadable" if target.gear is None else "target_identified"),
                           gear_before=next((p["gear"] for p in before["pieces"] if p["slot"] == slot), None),
                           gear_now=target.gear if target else None,
                           item_delta=state.inventory.count(item) - before["inventory"].count(item))
+        elif state is not None and op.code == "craft":
+            slot = op.arg[-1]
+            target = next((p for p in state.pieces if p.slot == slot), None)
+            fields.update(slot=slot,
+                          gear_before=next((p["gear"] for p in before["pieces"] if p["slot"] == slot), None),
+                          gear_now=target.gear if target else None)
+            if status == "no_effect" and _item_unchanged(op, before, state):
+                fields["trigger"] = _auto_no_effect_trigger(op, before, state)
         elif state is not None and op.code == "mv":
             _, slot = op.arg
             identified = any(p.slot == slot for p in state.pieces)
@@ -133,7 +192,7 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
         except UnstableFrame:
             progress("unstable")
             previous = None
-            unchanged_xp = 0
+            unchanged_auto = 0
             continue
         check()
         observed = before | {"_selection": evidence} if isinstance(evidence, Selection) else before
@@ -146,18 +205,18 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
             outcome = "unknown"
         if outcome == "partial" and op.code not in ("craft", "pick"):
             outcome = "unknown"
-        if op.code == "xp" and outcome == "unknown" and _xp_unchanged(before, current):
-            unchanged_xp += 1
+        if op.code in ("xp", "eq", "craft") and outcome == "unknown" and _auto_no_effect_unchanged(op, before, current):
+            unchanged_auto += 1
             min_polls = XP_NO_EFFECT_RECOVER_POLLS if recovery_stage is not None else XP_NO_EFFECT_LIVE_POLLS
             min_seconds = 0.0 if recovery_stage is not None or wait.interval == 0 else XP_NO_EFFECT_LIVE_SECONDS
-            if unchanged_xp >= min_polls and monotonic() - start >= min_seconds:
-                trigger = _xp_diagnostic(before, current)
+            if unchanged_auto >= min_polls and monotonic() - start >= min_seconds:
+                trigger = _auto_no_effect_trigger(op, before, current)
                 progress("no_effect", current)
                 emit("receipt", op=op.code, tx=tx, status="no_effect", polls=index + 1, page=current.page,
                      stage=current.stage, elapsed_ms=round((monotonic() - start) * 1000), trigger=trigger)
                 return "no_effect", current
         else:
-            unchanged_xp = 0
+            unchanged_auto = 0
         progress("candidate" if outcome != "unknown" else "unknown", current)
         if outcome in ("verified", "no_effect", "partial") and previous == (outcome, current):
             # 现场转场由本轮派发前后连续观察确认。重启后不能把另一个可辨认节点算作本次回执。
@@ -424,8 +483,8 @@ class Executor:
             raise
         refused = op.code == "mv" and status == "no_effect" and state.move_refused
         reason = "illegal_move" if refused else ""
-        if op.code == "xp" and status == "no_effect":
-            reason = _xp_diagnostic(facts, state)
+        if op.code in ("xp", "eq", "craft") and status == "no_effect" and _auto_no_effect_unchanged(op, facts, state):
+            reason = _auto_no_effect_trigger(op, facts, state)
         if status == "verified" and isinstance(evidence, Selection):
             reason = "selection_confirmed"
         mark(status, state, reason)

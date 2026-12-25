@@ -2449,3 +2449,100 @@ def test_craft_recover_closes_no_effect_on_matching_inventory_craft_overlay(game
     status = rt.recover(rollback_swap=True)
     assert status == expected
     assert (db.pending() is None) == (expected == "no_effect")
+
+
+@pytest.mark.parametrize("op_code", ["craft", "eq"])
+@pytest.mark.parametrize(("mutation", "expected"), [
+    ("drop_unrelated", "no_effect"),
+    ("bag_missing", "unknown"),
+    ("target_gear_changed", "unknown"),
+    ("target_gear_none", "unknown"),
+    ("target_missing", "unknown"),
+    ("gold_changed", "unknown"),
+    ("stage_changed", "unknown"),
+])
+def test_craft_and_eq_recover_auto_close_no_effect_on_unchanged_board(game, op_code, mutation, expected):
+    import json
+    from dataclasses import replace
+    from tasks.weekly.currency_advisor import UnstableFrame
+    from tasks.weekly.currency_advisor.adapter import EdgeBackend
+    from tasks.weekly.currency_advisor.controller import Runtime
+    from tasks.weekly.currency_advisor.executor import Wait
+    from tasks.weekly.currency_advisor.snapshot import Piece, Snapshot
+    from tasks.weekly.currency_advisor.telemetry import Stats
+
+    _, db = game
+    f4 = Piece("F4", "丹恒·饮月", 1, 1, "F", cost=5, portrait="aa" * 32)
+    other = Piece("B1", "甲", 1, 0, "R", cost=1, portrait="bb" * 32)
+    before_snap = Snapshot("3-1", 35, 92, 9, (12, 84), (9, 9), (("front", 4, 1, 1),), None, None,
+                           pieces=(f4, other),
+                           inventory=("折叠小刀", "蓝钻", "冶金炉"),
+                           tools=(("冶金炉", 3),),
+                           recipes=(("折叠小刀", "蓝钻", "连击星徽"),),
+                           bag_space=10, page="BOARD")
+    action = {"craft": ["折叠小刀", "蓝钻", "F4"]} if op_code == "craft" else {"eq": ["折叠小刀", "F4"]}
+    tx = db.plan("match", "3-1", 78, action, before_snap.facts())
+    db.transition(tx, "attempted")
+    db.transition(tx, "unknown", after=None, reason="dispatch")
+
+    if mutation == "drop_unrelated":
+        after_snap = replace(before_snap, pieces=(f4,))
+    elif mutation == "bag_missing":
+        after_snap = replace(before_snap, inventory=("蓝钻", "冶金炉"))
+    elif mutation == "target_gear_changed":
+        after_snap = replace(before_snap, pieces=(replace(f4, gear=2), other))
+    elif mutation == "target_gear_none":
+        after_snap = replace(before_snap, pieces=(replace(f4, gear=None), other))
+    elif mutation == "target_missing":
+        after_snap = replace(before_snap, pieces=(other,))
+    elif mutation == "gold_changed":
+        after_snap = replace(before_snap, gold=34)
+    else:
+        after_snap = replace(before_snap, stage="3-2")
+
+    calls = [0]
+    logs = []
+
+    def observe():
+        calls[0] += 1
+        if expected == "no_effect" and calls[0] == 2:
+            raise UnstableFrame("偶发闪动")
+        return after_snap
+
+    backend = EdgeBackend(SimpleNamespace(), lambda: after_snap)
+    backend.reader = observe
+    backend.observe = observe
+    rt = Runtime(backend, SimpleNamespace(), PauseController(), db, "match",
+                 wait=Wait(0, 0, 6), emit=Stats(logs.append))
+    status = rt.recover(rollback_swap=True)
+    assert status == expected
+    assert (db.pending() is None) == (expected == "no_effect")
+    if expected == "no_effect":
+        rec = next(e for e in map(json.loads, logs) if e["event"] == "receipt")
+        assert rec["status"] == "no_effect" and rec["polls"] == 5
+        assert rec["trigger"] == f"{op_code}_values_unchanged"
+
+
+def test_eq_live_dropped_drag_auto_closes_no_effect_without_replay(game):
+    from tasks.weekly.currency_advisor.adapter import EdgeBackend
+    from tasks.weekly.currency_advisor.controller import Runtime
+    from tasks.weekly.currency_advisor.executor import Wait
+    from tasks.weekly.currency_advisor.provider import LocalAdvisor
+
+    screen, db = game
+    screen.items = ["折叠小刀"]
+    drags = []
+    orig_drag = screen.drag
+
+    def drop_drag(start, end, check):
+        drags.append((start, end))
+
+    screen.drag = drop_drag
+    rt = Runtime(EdgeBackend(screen, lambda: screen),
+                 LocalAdvisor(lambda q: {"t": q.turn, "ms": 0, "rg": 0, "ops": [{"eq": ["折叠小刀", "F1"]}]}),
+                 PauseController(), db, "match", wait=Wait(0, 0, 6))
+    result = rt.step()
+    screen.drag = orig_drag
+    assert result.status == "no_effect"
+    assert db.pending() is None
+    assert len(drags) == 1
