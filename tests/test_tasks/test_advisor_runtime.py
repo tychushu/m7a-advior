@@ -431,7 +431,7 @@ def test_swap_rollback_accepts_recovery_missing_stationary_back_unit(journal, fa
     incoming = Piece("B2", "赛飞儿", 1, None, "R", cost=3, portrait="ab" * 32)
     outgoing = Piece("R3", "爻光", 1, 1, "R", cost=3, portrait="cd" * 32)
     stationary = Piece("R4", "千冶·刃", 1, 0, "FR", cost=4, portrait="ef" * 32)
-    game = Game(page="BOARD", shop=None, capacity=(2, 2), pieces=(outgoing, stationary, incoming), empty=("B3",),
+    game = Game(stage="2-4", page="BOARD", shop=None, capacity=(2, 2), pieces=(outgoing, stationary, incoming), empty=("B3",),
                 occupied=(("back", 3, 1, 1), ("back", 4, 1, 0), ("bench", 2, 1, None)))
     original = game.state.facts()
     journal.begin_swap(dict(match="match", stage="2-4", turn=55, before=original,
@@ -454,6 +454,15 @@ def test_swap_rollback_accepts_recovery_missing_stationary_back_unit(journal, fa
         game.state = replace(game.state, pieces=(replace(stationary, portrait="11" * 32), incoming, moved))
     elif fault == "not_board":
         game.state = replace(game.state, page="RAIL_SHOP")
+    if fault is None:
+        dispatch = game.dispatch
+
+        def move_back(op, before, check):
+            dispatch(op, before, check)
+            game.state = replace(game.state, capacity=(2, 2),
+                                 occupied=(("back", 3, 1, 1), ("back", 4, 1, 0), ("bench", 2, 1, None)))
+
+        game.dispatch = move_back
     run = runtime(game, Advisor([]), journal)
     if fault:
         assert run.recover(rollback_swap=True) == "unknown"

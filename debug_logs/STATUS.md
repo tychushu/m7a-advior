@@ -418,7 +418,7 @@
 - 修复 `a11d7bca`：
   1. `edge_board.py` 新增 `Roster._restored_back`，对重启后保留原备席肖像摘要的后台卡执行 `_back_as_bench` 透视还原，核对 `cost/stars/gear/roles` 与唯一性（距离 <= 32，异名卡防混淆）；
   2. `executor.py` 更新 `_matches_swap_receipt`，允许旧 `recover` 回执漏记与 `before` 完全一致且仍在原位的后台卡或 `incoming` 备席卡（仍要求 `spare` 已确认、其余字段完全一致）。
-- 离线验证：三张 R6l/R6m 1080p 原图（`21-05-40`、`21-06-59`、`21-25-01`）均完整识别 `13/13` 张棋子（含 `R4 千冶·刃`）；基于 `21-25-01` 原图与临时账本模拟 `Runtime.recover(rollback_swap=True)` 派发唯一一次 `{"mv": ["B3", "R3"]}`，返回 `rolled_back` 并清空 `pending` 与 `interrupted_swap`。全量 `tests/test_tasks/` 回归正在运行中，完成后补充最终通过数。
+- 离线验证：三张 R6l/R6m 1080p 原图（`21-05-40`、`21-06-59`、`21-25-01`）均完整识别 `13/13` 张棋子（含 `R4 千冶·刃`）；基于 `21-25-01` 原图与临时账本模拟 `Runtime.recover(rollback_swap=True)` 派发唯一一次 `{"mv": ["B3", "R3"]}`，返回 `rolled_back` 并清空 `pending` 与 `interrupted_swap`。全量回归（`tests/test_tasks/` + `tests/test_module/test_advisor_input.py`）5580 项通过（43 skipped）。
 - 下一步实机操作指引（呼应下方 `##人工提示`）：拉取包含 `a11d7bca` 的 `main`，保留原局 2-4、原 Notebook 对话和账本（确认 `pending=[]`、`interrupted_swap=true`、7/8、Lv.8 2/72、金币 35、B3 爻光带和平手枪），运行 `resume` 触发 `restore_swap()` 自动将 `B3→R3` 回滚并清空 `interrupted_swap`，随后自然继续推进整局直至结算或出现新异常；回传实测提交、回滚回执、两锁状态及续跑日志包。
 
 ##人工提示
