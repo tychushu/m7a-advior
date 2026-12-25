@@ -16,10 +16,9 @@
 3. 确认问题后，开发 Agent 修复相关代码并运行针对性测试。将修复提交与处理记录一起推送到 `main`，写明实机应拉取的提交。无法复现时列出需要补充的最少证据。没有新证据或状态变化时不提交。
 4. 实机 Agent 拉取修复并在原环境复测，回传新日志。只有实机证据确认后才标为已验证。双方只提交各自相关文件，遇到分叉或冲突保留现场，不强推。
 
-> 已解决的 `R4`–`R7a` 历史日志包与对应处理记录已清理，需要追溯可查看 git 历史。
+> 已解决的 `R4`–`R7b` 历史日志包与对应处理记录已清理，需要追溯可查看 git 历史。
 
 ## 日志索引
 | 日期 | 文件 | 大小 | 说明 |
 | --- | --- | --- | --- |
-| 2026-12-25 | `R7b_7af8973f_6add73ca实机tx179第2轮verified清锁_tx180-190通过3-2战斗进3-4_tx191eq追逐星辰F4未知保留锁_20261225_0855.zip` | ~572 KiB | 7af8973f（含 6add73ca；SHA-256 `2b80855580320535afffd8b2a4f300c9286044ee0d85117f1ab9cd577d6e7227`）：`6add73ca` 实机验证通过（`tx179` 第 2 轮 `verified` 清锁，`tx180–190` 全通过推进至 `3-4`）；`tx191 {"eq":["追逐星辰","F4"]}` 因浅金亮底成品框漏读停留 `unknown` 锁（同时 `R3` 多段金边导致特权装误读为 `1`）；已由 `b2e82427` 修复并离线回放 `F4=2, R3=3, B2=1`、`tx191` 第 2 轮 `verified` 清锁，无需重载扩展，直接 `resume` 复测 |
-| 2026-12-25 | `R7c_e284bf7c_b2e82427实机tx191recover16轮unstable_F4仍读gear1_R5卡位人数不一致保留锁_20261225_0912.zip` | ~1.0 MiB | e284bf7c（含 b2e82427；SHA-256 `9fedb23e866e557a6ca4531498ffba982f7d7ed488c509c01cbec9270fb82627`）：`tx191` recover 16 轮全部 `unstable`，最终 receipt `unknown`/`page=UNKNOWN` 保留锁；离线解析失败帧 `read_visible` 抛 `卡位与上场人数不一致`（可见 10 vs 容量9，`_has_dragon_summon=False`，R5 读作 `role=(True,False), stars=None`）；F4 `equipment_count` 仍读 1（`_silver_equipment_boxes` 返回 2 框导致 `_mixed_equipment_pair` 失败）；R3 gear=3 正常 |
+| 2026-12-25 | `R7c_e284bf7c_b2e82427实机tx191recover16轮unstable_F4仍读gear1_R5卡位人数不一致保留锁_20261225_0912.zip` | ~1.0 MiB | e284bf7c（含 b2e82427；SHA-256 `9fedb23e866e557a6ca4531498ffba982f7d7ed488c509c01cbec9270fb82627`）：`tx191` recover 16 轮 `unstable`（`R5` 悬停上抬 `12px` 致 `role/stars` 失配、`F4` 左金框自匹配 `silver` 致 `gear=1`；`R3=3` 正常）；已由 `c4a0017c` 修复并离线回放 `09-07-02`/`08-53-44`/切换序列均自动 `verified` 清锁，无需重载扩展，直接 `resume` 复测 |
