@@ -385,6 +385,48 @@ class Roster:
                    if u.portrait and (int(token, 16) ^ int(u.portrait, 16)).bit_count() <= 24]
         return unit if matches == [unit] else None
 
+    def _restored_back(self, frame, slot, stars):
+        """重启后保留了原备席肖像摘要的后台卡，用透视还原后核对原位和唯一性。"""
+        if self.overflow or frame.page not in (ui.Page.BOARD, ui.Page.RAIL_SHOP) or slot.zone != "back":
+            return None
+        key = position(slot)
+        unit, mark = self.entries[key]
+        if (mark is not None or not unit.portrait or unit.stars != stars or unit.gear is None
+                or not unit.roles or "R" not in unit.roles or unit.cost is None
+                or frame.card_equipment(slot) != unit.gear or frame.card_cost(slot) != unit.cost
+                or not hasattr(frame, "card_role") or not hasattr(frame, "crop")):
+            return None
+        front, back = frame.card_role(slot)
+        if ("F" if front else "") + ("R" if back else "") != unit.roles:
+            return None
+        x, y = slot.point
+        area = frame.crop((x - 46, y - 56, x + 46, y + 40))
+        aligned = _back_as_bench(area, x)
+        tokens = [token for dy in (-4, 0, -8, -12, 4, 8) for dx in (0, -1, 1, -2, 2)
+                  if (token := signature(aligned[25 + dy:86 + dy, 16 + dx:76 + dx]))]
+        if not tokens:
+            return None
+        best = min((int(t, 16) ^ int(unit.portrait, 16)).bit_count() for t in tokens)
+        if best > 32:
+            return None
+        threshold = max(48, best + 24)
+        slots = None
+        for other, _ in self.entries.values():
+            if other.slot == key or not other.portrait:
+                continue
+            dist = min((int(t, 16) ^ int(other.portrait, 16)).bit_count() for t in tokens)
+            if dist <= threshold:
+                if other.name != unit.name:
+                    return None
+                if slots is None:
+                    slots = available(frame)
+                other_slot = slots.get(other.slot)
+                if (other_slot is None or not other_slot.occupied
+                        or frame.card_stars(other_slot, separate_glow=True) != other.stars
+                        or frame.card_equipment(other_slot) != other.gear):
+                    return None
+        return unit
+
     def identify(self, frame, slot):
         if not slot.occupied or self.stage != frame.stage:
             return None
@@ -405,7 +447,9 @@ class Roster:
                        for u in matches):
                     return self._restored_bench(frame, slot, stars)
         if not matches and key in self.entries:
-            return self._restored_bench(frame, slot, stars)
+            if slot.zone == "bench":
+                return self._restored_bench(frame, slot, stars)
+            return self._restored_back(frame, slot, stars)
         if len({u.name for u in matches}) > 1:
             return None
         gear = frame.card_equipment(slot)

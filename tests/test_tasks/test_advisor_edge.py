@@ -2129,3 +2129,48 @@ def test_equipped_back_to_bench_needs_same_copy_and_unique_move(monkeypatch, fau
         assert result == replace(source, slot="B3")
     else:
         assert result is None
+
+
+@pytest.mark.parametrize("fault", ["none", "far_distance", "other_close", "copy_moved", "copy_gear",
+                                   "cost", "stars", "gear", "role", "overflow", "wrong_page"])
+def test_restored_back_retaining_bench_portrait_requires_same_slot_and_facts(monkeypatch, fault):
+    from dataclasses import asdict, replace
+    from tasks.weekly.currency_advisor import edge_board as eb
+    from tasks.weekly.currency_advisor.snapshot import Piece
+    from tasks.weekly.currency_wars_strategy import Slot
+
+    rng = np.random.default_rng(108)
+    face = rng.integers(0, 256, (61, 60, 3), dtype=np.uint8)
+    area = np.zeros((96, 92, 3), dtype=np.uint8)
+    area[25:86, 16:76] = face
+    sig = eb.signature(face)
+    far_sig = format(int(sig, 16) ^ ((1 << 33) - 1), "064x")
+    close_sig = format(int(sig, 16) ^ ((1 << 28) - 1), "064x")
+    target = Piece("R4", "千冶·刃", 1, 0, "FR", cost=4, portrait=far_sig if fault == "far_distance" else sig)
+    pieces = [asdict(target)]
+    slots = {"R4": Slot("back", 3, (1031, 667), True)}
+    if fault == "other_close":
+        pieces.append(asdict(Piece("B6", "那刻夏", 1, 0, "F", cost=1, portrait=close_sig)))
+    elif fault in ("copy_moved", "copy_gear"):
+        pieces.append(asdict(Piece("B7", "千冶·刃", 1, 0, "FR", cost=4, portrait=close_sig)))
+        if fault == "copy_gear":
+            slots["B7"] = Slot("bench", 6, (1190, 912), True)
+    roster = eb.Roster()
+    roster.restore(dict(stage="2-4", page="BENCH_FULL" if fault == "overflow" else "BOARD", pieces=pieces))
+    monkeypatch.setattr(eb, "_back_as_bench", lambda a, x: a)
+    monkeypatch.setattr(eb, "_matches", lambda f, s, u, m: False)
+    monkeypatch.setattr(eb, "available", lambda _: slots)
+    frame = SimpleNamespace(
+        page=ui.Page.SHOP if fault == "wrong_page" else ui.Page.BOARD,
+        stage="2-4",
+        crop=lambda box: area,
+        card_stars=lambda s, **kw: 2 if fault == "stars" and s.zone == "back" else 1,
+        card_equipment=lambda s: 1 if (fault == "gear" and s.zone == "back") or (fault == "copy_gear" and s.zone == "bench") else 0,
+        card_cost=lambda s: 3 if fault == "cost" else 4,
+        card_role=lambda s: (True, fault != "role"),
+    )
+    result = roster.identify(frame, slots["R4"])
+    if fault == "none":
+        assert result == target
+    else:
+        assert result is None
