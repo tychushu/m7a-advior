@@ -263,11 +263,11 @@ class Runtime:
         self.session.receipts = [(r.turn, r.action, r.status, r.reason) for r in records[-8:]]
         if not prepared:
             self.session.health(lease)
-        # 长对话中的备战计划与事件选项可能超过 45 秒。使用宿主已有的 60 秒上限，不重发请求。
+        # 长对话中的备战计划与事件选项可能超过 60 秒。在宿主 120 秒上限内使用 90 秒，不重发请求。
         socket_long = (not self.session.single_step and isinstance(self.session.advisor, SocketAdvisor)
                        and scene_for(state, scene) in ("prep_plan", "choice_pick"))
         turn, plan = self.session.decide(state, lease, scene=scene, reason=reason, validate=preflight,
-                                         timeout=60 if socket_long else 45)
+                                         timeout=90 if socket_long else 45)
         lease.check()
         latest = read_before_input(self.game, lease.check, self.wait)
         if latest != physical:

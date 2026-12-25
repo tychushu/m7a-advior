@@ -217,7 +217,7 @@ class Session:
     def decide(self, snapshot: Snapshot, lease: Lease, *, scene=None, reason="", validate=None,
                timeout=45.0) -> tuple[int, Advice]:
         lease.check()
-        deadline = min(lease.deadline, monotonic() + min(60, timeout))
+        deadline = min(lease.deadline, monotonic() + min(120, timeout))
         lease = replace(lease, deadline=deadline)
         scene = scene_for(snapshot, scene)
         local = isinstance(self.advisor, LocalAdvisor)

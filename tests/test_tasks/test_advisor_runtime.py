@@ -106,8 +106,8 @@ def runtime(game, advisor, db, wait=NOW, **kw):
 
 
 @pytest.mark.parametrize(("scene", "remaining", "delay", "budget", "accepted"), [
-    (None, 165, 52, 60, True),   # 商店及棋盘合并为 prep_plan，原 45 秒会取消
-    (None, 165, 60, 60, False),
+    (None, 165, 72, 90, True),   # 商店及棋盘合并为 prep_plan，原 60 秒会取消
+    (None, 165, 90, 90, False),
     (None, 49, 50, 49, False),
     ("shop_decision", 165, 46, 45, False),
 ])
@@ -145,7 +145,7 @@ def test_socket_decision_deadline(journal, monkeypatch, scene, remaining, delay,
     assert [e["timeout_ms"] for e in map(json.loads, events) if e["event"] == "request"] == [budget * 1000]
 
 
-def test_socket_choice_pick_uses_60s_deadline(journal, monkeypatch):
+def test_socket_choice_pick_uses_90s_deadline(journal, monkeypatch):
     clock = [0]
     monkeypatch.setattr("tasks.weekly.currency_advisor.session.monotonic", lambda: clock[0])
     game = Game(page="GARDEN", shop=None, choices=("甲", "乙"), choice_kind="奇兽花园", allowed=("pick",))
@@ -155,8 +155,8 @@ def test_socket_choice_pick_uses_60s_deadline(journal, monkeypatch):
         if message["kind"] == "advisor_health":
             return {"ok": True, "pending": False, "ready": True}
         messages.append(message)
-        assert deadline == 60
-        clock[0] += 52
+        assert deadline == 90
+        clock[0] += 72
         return {"ok": True, "decision": dict(t=message["turn"], ms=0, rg=0, ops=[{"pick": 1}])}
 
     game.dispatch = lambda op, before, check: setattr(game, "state", replace(before, page="BOARD", choices=()))
@@ -165,8 +165,8 @@ def test_socket_choice_pick_uses_60s_deadline(journal, monkeypatch):
     monkeypatch.setattr(advisor, "exchange", exchange)
     run = runtime(game, advisor, journal, emit=Stats(events.append))
     assert run.step(timeout=165).status == "verified"
-    assert messages[0]["scene"] == "choice_pick" and messages[0]["timeout_sec"] == 60
-    assert [e["timeout_ms"] for e in map(json.loads, events) if e["event"] == "request"] == [60000]
+    assert messages[0]["scene"] == "choice_pick" and messages[0]["timeout_sec"] == 90
+    assert [e["timeout_ms"] for e in map(json.loads, events) if e["event"] == "request"] == [90000]
 
 
 def test_socket_prep_correction_shares_deadline(journal, monkeypatch):
@@ -181,7 +181,7 @@ def test_socket_prep_correction_shares_deadline(journal, monkeypatch):
     advisor = SocketAdvisor("")
     monkeypatch.setattr(advisor, "exchange", fake.exchange)
     assert runtime(Game(), advisor, journal).step().status == "verified"
-    assert [m["timeout_sec"] for m in fake.requests] == [60, 12]
+    assert [m["timeout_sec"] for m in fake.requests] == [90, 42]
 
 
 def test_readonly_snapshot_requires_neither_browser_nor_journal():
@@ -670,6 +670,34 @@ def test_optional_material_hint_respects_extension_utf16_limit():
     message = prompt()
     assert "gear=0" not in message and len(message.encode("utf-16-le")) <= 8000
     assert json.loads(message.splitlines()[-1])["memo"] == facts["memo"]
+
+
+def test_unknown_item_hint_respects_extension_utf16_limit():
+    from tasks.weekly.currency_advisor.protocol import request
+
+    state = board(page="BOARD", shop=None, inventory=("未知成品", "蓝钻"),
+                  pieces=(Piece("R3", "风堇", 1, 0),), allowed=("eq", "craft", "fight"))
+    facts = state.public_facts()
+    facts["memo"] = "💡"
+
+    def prompt():
+        return request(state, turn=89, epoch=1, timeout=90, state=facts)["prompt"]
+
+    short = prompt()
+    assert "未知成品不可用于 eq/craft/use。" in short
+    facts["memo"] += "甲" * (4000 - len(short))
+    message = prompt()
+    assert "未知成品不可用于 eq/craft/use。" not in message and len(message.encode("utf-16-le")) <= 8000
+    assert json.loads(message.splitlines()[-1])["memo"] == facts["memo"]
+
+
+def test_planner_rejects_unknown_item_with_explicit_reason():
+    state = board(inventory=("未知成品", "蓝钻"), pieces=(Piece("R3", "风堇", 1, 0),),
+                  allowed=("eq", "craft", "fight"))
+    for ops in ([{"eq": ["未知成品", "R3"]}], [{"craft": ["未知成品", "蓝钻", "R3"]}]):
+        plan = parse_decision(dict(t=89, ms=0, rg=0, ops=ops), state, 89)
+        with pytest.raises(InvalidPlan, match="未知成品"):
+            validate(plan, state, History())
 
 
 def test_basic_equipment_uses_projected_gear_and_allows_finished_items():

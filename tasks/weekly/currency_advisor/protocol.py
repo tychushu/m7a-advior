@@ -47,7 +47,7 @@ def request(snapshot: Snapshot, *, turn: int, epoch: int, timeout: float, scene:
             state: dict | None = None, correction: str = "",
             image_b64: str | None = None) -> dict:
     scene = scene_for(snapshot, scene)
-    if not 0 < timeout <= 60:
+    if not 0 < timeout <= 120:
         raise AdvisorError("场景或超时参数无效")
     if correction:
         prompt = f"V4 t={turn}。仅修正上一条回复的错误后重发完整决策：{correction}"
@@ -88,6 +88,11 @@ def request(snapshot: Snapshot, *, turn: int, epoch: int, timeout: float, scene:
                 # 扩展用 JS String.length 计数，非 BMP 字符占两个 UTF-16 单元。
                 if len((prefix + hint + observation + data).encode("utf-16-le")) <= 2 * 4000:
                     prefix += hint
+        if ("未知成品" in (fields.get("inventory") or ())
+                and any(code in snapshot.allowed for code in ("eq", "craft", "use"))):
+            unknown_hint = "未知成品不可用于 eq/craft/use。"
+            if len((prefix + unknown_hint + observation + data).encode("utf-16-le")) <= 2 * 4000:
+                prefix += unknown_hint
         prompt = prefix + observation + data
     if len(prompt) > 4000:
         raise AdvisorError("盘面超出提示长度限制")

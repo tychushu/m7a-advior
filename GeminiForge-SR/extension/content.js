@@ -334,7 +334,7 @@
     function clampDeadline(v) {
       const n=Number(v);
       if (!Number.isFinite(n)) return 50000;
-      return Math.min(60000, Math.max(5000, Math.trunc(n)));
+      return Math.min(120000, Math.max(5000, Math.trunc(n)));
     }
     function clearAdviseWait() {
       clearTimeout(settleTimer);settleTimer=null;

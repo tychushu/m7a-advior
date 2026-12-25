@@ -297,6 +297,7 @@ def _equipment_icon_patterns():
              ("小小巨人星徽", "s2_live_giant_emblem.png"),
              ("小小巨人星徽", "s2_live_giant_emblem_crafted.png"),
              (ROASTED_SWEET_POTATO, "s2_live_roasted_sweet_potato.png"),
+             ("随便骰子·特权", "s2_live_privileged_dice.png"),
              (BLUE_DIAMOND, "s2_live_blue_diamond.png"))
     extra = template("screen/currency_wars/s2_extra_equipment.png")
     arts = [(name, template(f"screen/currency_wars/{path}")) for name, path in icons]

@@ -67,3 +67,14 @@ def test_blank_background_is_not_unknown_equipment():
 
     frame.crop = crop
     assert edge_items.inventory(frame) == (((1844, 325), None),)
+
+
+def test_privileged_dice_template_does_not_collide_with_regular_dice():
+    from tasks.weekly import currency_wars_ui as ui
+
+    live_dice = ui.template("screen/currency_wars/s2_live_privileged_dice.png")
+    assert ui.equipment_name(live_dice, a820=True) == "随便骰子·特权"
+    atlas = ui.template("screen/currency_wars/s2_equipment.png")
+    index = ui.ITEMS.index("随便骰子")
+    regular_dice = atlas[:40, index * 40:(index + 1) * 40]
+    assert ui.equipment_name(regular_dice, a820=True) == "随便骰子"

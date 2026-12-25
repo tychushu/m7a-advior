@@ -163,10 +163,10 @@ class AdvisorHost(unittest.TestCase):
 
     def test_timeout_is_capped_by_the_hard_ceiling(self):
         self.assertEqual(g.ADVISOR_TIMEOUT, 45.0)
-        self.assertEqual(g.ADVISOR_TIMEOUT_MAX, 60.0)
+        self.assertEqual(g.ADVISOR_TIMEOUT_MAX, 120.0)
         # An over-large budget clamps down; junk/negative/NaN values fall back
         # to the default instead of being passed through to the wait loop.
-        self.assertEqual(g.advisor_budget(99999), 60.0)
+        self.assertEqual(g.advisor_budget(99999), 120.0)
         self.assertEqual(g.advisor_budget(0), 1.0)
         self.assertEqual(g.advisor_budget(-5), 1.0)
         self.assertEqual(g.advisor_budget(None), 45.0)

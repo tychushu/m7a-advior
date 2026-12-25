@@ -193,13 +193,13 @@ test("P0-3: a reply restores the long advisor idle window", () => {
   bg.timers.length = 0;
   native.host({ kind: "advise", req_id: "t1", scene: "shop_decision", prompt: "p", image: null });
   const duringRequest = bg.timers.map((t) => t.ms);
-  assert.ok(duringRequest.includes(90000), "per-request timer should be 90s, got " + duringRequest);
+  assert.ok(duringRequest.includes(150000), "per-request timer should be 150s, got " + duringRequest);
   bg.timers.length = 0;
   port.page({ kind: "advise_result", req_id: "t1", decision: { decision: "shop_decision", buy_slots: [1] } });
   const afterReply = bg.timers.map((t) => t.ms);
   assert.ok(afterReply.includes(3600000),
-    "after a reply the session must wait 3600s, not stay on the 90s request timer; got " + afterReply);
-  assert.ok(!afterReply.includes(90000), "the 90s timer must be replaced, not added to");
+    "after a reply the session must wait 3600s, not stay on the 150s request timer; got " + afterReply);
+  assert.ok(!afterReply.includes(150000), "the 150s timer must be replaced, not added to");
 });
 
 test("P0-3: session is still active after a completed decision", () => {

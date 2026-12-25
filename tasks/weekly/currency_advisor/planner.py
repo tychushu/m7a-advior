@@ -176,13 +176,15 @@ def validate(plan: Advice, state: Snapshot, history: History) -> list[dict]:
             target = units.get(pos)
             if not target or not target.name or target.gear is None:
                 raise InvalidPlan(code, "未确认装备目标")
+            if "未知成品" in items:
+                raise InvalidPlan(code, "未知成品不可用于 eq/craft/use")
             if code == "craft":
                 product = recipes.get(tuple(sorted(items)))
                 if not product:
                     raise InvalidPlan(code, "配方不合法")
                 if (product, pos) in history.unfinished and slots[product]:
                     raise InvalidPlan(code, "成品已在背包，请直接穿戴")
-            if Counter(items) - slots or "未知成品" in items:
+            if Counter(items) - slots:
                 raise InvalidPlan(code, "背包材料不足")
             if code == "use":
                 if items[0].endswith("拆装扳手"):
