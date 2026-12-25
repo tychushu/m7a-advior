@@ -3,6 +3,7 @@
 from dataclasses import asdict
 from time import time
 
+from .perception import normalize_name
 from .snapshot import Piece
 
 
@@ -46,7 +47,7 @@ class ScanCache:
                 return None
             if matches != [key]:
                 return None
-        return Piece(**{**prior, "equipment": (), "portrait": token})
+        return Piece(**{**prior, "name": normalize_name(prior["name"]), "equipment": (), "portrait": token})
 
     def update(self, stage, page, entries, reused):
         units = {k: asdict(unit) for k, (unit, _) in entries.items()

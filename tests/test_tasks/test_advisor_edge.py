@@ -2270,3 +2270,84 @@ def test_maybe_discard_console_throttles_and_swallows_errors(monkeypatch):
     clock[0] += 2
     adapter._maybe_discard_console(cloud_game)
     assert len(calls) == 2
+
+
+def test_sale_normalizes_truncated_trailblazer_and_cache(game):
+    from copy import copy
+    from time import time
+    from tasks.weekly.currency_advisor.scan_cache import ScanCache
+
+    screen, db = game
+    screen.sell_price = 3
+    names = iter(["键山", "键山", "键山雏", "键山雏"])
+    prices = iter([None, 3, 3])
+    checks = []
+    runtime = run(screen, db, {"s": 1})
+    runtime.game.emit = lambda event, **data: checks.append(data) if data.get("op") == "sale_check" else None
+
+    def capture():
+        if screen.page != ui.Page.DETAIL or screen.selected != "B1":
+            return screen
+        frame = copy(screen)
+        name = next(names, "键山雏")
+        frame.employee_name = lambda **kw: name
+        frame.equipped_names = lambda: ()
+        if screen.events.count(CELLS["B1"]) == 2:
+            frame.sell_price = next(prices, 3)
+        return frame
+
+    runtime.game.reader.capture = capture
+    assert runtime.step().status == "verified"
+    assert screen.events.count(SELL) == 1
+    assert checks[-1]["status"] == "verified" and not db.pending()
+    assert db.history("match", screen.stage)[0].before["pieces"][1]["name"] == "开拓者"
+
+    cache = ScanCache()
+    cache.bind({
+        "stage": "3-1", "page": "BOARD", "time": time(),
+        "units": {"B5": dict(slot="B5", name="键山", stars=1, gear=0, roles="FR", sale=3,
+                             equipment=[], cost=3, portrait="ab" * 32)},
+    }, None)
+    slot = ui.Slot("bench", 4, (940, 912), True)
+    frame = SimpleNamespace(stage="3-1", page=ui.Page.BOARD, card_cost=lambda s: 3,
+                            card_equipment=lambda s: 0, card_role=lambda s: (True, True))
+    cached = cache.lookup(frame, slot, "B5", "ab" * 32, 1)
+    assert cached is not None and cached.name == "开拓者"
+
+
+@pytest.mark.parametrize(("names", "expected_ok", "expected_trigger"), [
+    ([None, "乙", "乙"], True, "verified"),
+    ([None, None, "乙"], False, "identity"),
+    ([None, "丙", "丙"], False, "identity"),
+])
+def test_sale_tolerates_first_poll_unreadable_name_but_rejects_second(game, names, expected_ok, expected_trigger):
+    from copy import copy
+    from tasks.weekly.currency_advisor.executor import NotSent
+
+    screen, db = game
+    screen.sell_price = 1
+    samples = iter(names)
+    checks = []
+    runtime = run(screen, db, {"s": 1})
+    runtime.game.emit = lambda event, **data: checks.append(data) if data.get("op") == "sale_check" else None
+
+    def capture():
+        if screen.page != ui.Page.DETAIL or screen.events.count(CELLS["B1"]) != 2:
+            return screen
+        frame = copy(screen)
+        name = next(samples, names[-1])
+        frame.employee_name = lambda **kw: name
+        return frame
+
+    runtime.game.reader.capture = capture
+    if expected_ok:
+        assert runtime.step().status == "verified"
+        assert screen.events.count(SELL) == 1
+        assert checks[0]["status"] == "reread" and checks[0]["trigger"] == "identity_unreadable"
+        assert checks[-1]["status"] == expected_trigger
+    else:
+        with pytest.raises(NotSent):
+            runtime.step()
+        assert SELL not in screen.events
+        assert checks[-1]["status"] == "rejected" and checks[-1]["trigger"] == expected_trigger
+    assert not db.pending()

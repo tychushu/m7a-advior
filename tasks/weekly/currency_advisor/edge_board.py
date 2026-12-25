@@ -648,6 +648,7 @@ def send(op, before, frame, io):
 
 def _confirm_sale(io, frame, slot, unit, stage):
     key = unit.slot
+    expected_name = normalize_name(unit.name)
     detail = _detail(io, frame, slot)
     previous = None
     previous_empty_slots = False
@@ -658,10 +659,16 @@ def _confirm_sale(io, frame, slot, unit, stage):
         if detail.stage not in (None, stage) or detail_page(detail) != ui.Page.DETAIL:
             reason = "panel_changed"
             break
-        if normalize_name(detail.employee_name(local=True) or "") != unit.name:
+        observed_name = normalize_name(detail.employee_name(local=True) or "")
+        if not observed_name and polls == 1:
+            previous = None
+            io.emit("navigation", op="sale_check", status="reread", trigger="identity_unreadable",
+                    stage=stage, slot=key, polls=polls)
+            continue
+        if observed_name != expected_name:
             reason = "identity"
             break
-        button, price, reason = _sale_offer(detail, unit.name)
+        button, price, reason = _sale_offer(detail, expected_name)
         if not button:
             break
         if price is None:

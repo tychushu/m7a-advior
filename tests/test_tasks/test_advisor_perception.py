@@ -38,6 +38,7 @@ def test_hp(narrow, wide, expected):
 
 def test_names_keep_identity_suffix():
     assert normalize_name("键山雏") == "开拓者"
+    assert normalize_name("键山") == "开拓者"
     assert normalize_name("重铸器") == "冶金炉"
     assert normalize_name("开拓者·特权") == "开拓者·特权"
     aliases = {"错误名": "正确名"}

@@ -56,7 +56,7 @@ def normalize_name(name: str, aliases: Mapping[str, str] | None = None) -> str:
         return unicodedata.normalize("NFKC", value).strip().translate(
             str.maketrans({"•": "·", "・": "·", "‧": "·"}))
     normalized = clean(name)
-    canonical = {"键山雏": "开拓者", "重铸器": "冶金炉"}
+    canonical = {"键山雏": "开拓者", "键山": "开拓者", "重铸器": "冶金炉"}
     if normalized in canonical:
         return canonical[normalized]
     if aliases:
