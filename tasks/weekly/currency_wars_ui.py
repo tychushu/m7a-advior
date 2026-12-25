@@ -1216,6 +1216,13 @@ class Frame:
             if len(stars) >= 2 and abs((stars[0][0] + stars[-1][0]) / 2 - radius) <= 13:
                 if all(other is stars or len(other) == 1 for other in groups):
                     return len(stars)
+        if not groups:
+            # 蓝白星标在云游戏动效帧变暗时，高亮核心可能缩小到面积下限以下；仅在原阈值无候选时以柔和蓝星核心复核。
+            soft_blue = (b > 200) & (g > 170) & (b - r > 35)
+            stars = sorted(components(soft_blue))
+            if (1 <= len(stars) <= 4 and max(y for _, y in stars) - min(y for _, y in stars) <= 5
+                    and all(11 <= right[0] - left[0] <= 24 for left, right in zip(stars, stars[1:]))):
+                return len(stars)
         return None
 
 

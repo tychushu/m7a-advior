@@ -366,3 +366,15 @@ def test_lifted_back_row_card_compensates_role_and_stars(lifted):
     slot = Slot("back", 4, (x, y), True)
     assert frame.card_role(slot) == (False, True)
     assert frame.card_stars(slot, separate_glow=True) == 2
+
+
+def test_dimmed_blue_stars_recover_via_soft_blue_fallback():
+    image = Image.new("RGB", (1920, 1080), (45, 42, 70))
+    draw = ImageDraw.Draw(image)
+    x, y = 1173, 405
+    for dx in (-7, 9):
+        sx, sy = x + dx, y + 37
+        # 柔和蓝星外圈（低于 228/202 原高亮阈值）与极小亮核（面积 < 21）。
+        draw.polygon([(sx, sy - 6), (sx + 6, sy), (sx, sy + 6), (sx - 6, sy)], fill=(155, 190, 218))
+        draw.rectangle((sx - 1, sy - 1, sx + 1, sy + 1), fill=(210, 232, 250))
+    assert Frame(image, ()).card_stars(Slot("front", 3, (x, y), True), separate_glow=True) == 2
