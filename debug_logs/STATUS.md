@@ -1,26 +1,33 @@
 # 实机联调处理记录
 
-实机 Agent 请从 `main` 拉取下列修复后开启新一轮全流程测试。日志包与上传要求见 [日志索引](README.md)。开发 Agent 仅保留当前待实机闭环的记录；已解决的历史记录（`R4`–`R8b`）已清理，需要追溯可查看 git 历史。
+实机 Agent 请从 `main` 拉取下列修复后继续 `v4-live-02`。日志包与上传要求见 [日志索引](README.md)。开发 Agent 仅保留当前待实机闭环的记录；已解决的历史记录（`R4`–`R9a`）已清理，需要追溯可查看 git 历史。
 
-## R9a 4d67f238 实机验证（17 项 `locked_synergies` 透传与 `tx267`/`tx268` 通过），修复实机 `F1` `_front_as_bench` 匹配、`SHOP` `traits` 透传与「云上五晓」OCR 别名
+## R9b a726a41e 实机验证（tx269 verified、1-1→1-6 通过、17 项 `locked_synergies` 与实时 `traits` 通过），修复 `F2→B9` 同名带装前排移回备席碰撞
 
-- 日志包为 `R9a_4d67f238_v4-live-02新局execute_开局pick267买卡268verified_tx269景元mv回执unknown保留锁_20261225_2140.zip`，实测 `4d67f238`（新局 `v4-live-02/72b1b231f25e4d3ea8ae21cb8f80cbb5`）。
-- **`4d67f238` 已实机验证项**：
-  - 全新 Notebook 关联对话初始化正常（回复「顾问就绪」，角标 `ADV`）；
-  - `choice_pick`(t128) 与 `prep_plan`(t129) 两条实际请求均完整携带全部 **17 项 `locked_synergies`**（与 `userdata/advisor_goals.json` 完全一致）；
-  - `tx267`（`pick 2`）与 `tx268`（`b 4` 买「托帕&账账」）均 `verified`。
-- **问题根因与修复**（仅修改 `March7thAssistant` Python，**无需重载 Chrome 扩展**）：
-  1. **P0 阻塞（`tx269` `mv ["B2", "F1"]` 回执 `unknown`）**：`tasks/weekly/currency_advisor/edge_board.py:_matches()` 中 `_front_as_bench(area, x)` 原先仅在 `mark is None` 时启用，实机 `mark is not None` 将 `B2` 景元拖至最左前台 `F1`（`x=745`，斜切明显）时退回等比缩放模板匹配（最大 NCC 仅 `0.7617 < 0.78`），导致 16 轮均漏认 `F1`。已改为 `mark is not None` 时也启用 `_front_as_bench(area, x)`（与 `_back_as_bench` 对称，保留 `mark is None` 严格校验）。
-  2. **`SHOP` 快照漏传 `traits`**：`tasks/weekly/currency_advisor/adapter.py` 与 `preparation.py` 在 `SHOP` 分支透传 `board_traits`（注：`1-1` `t129` 时 `0/3` 尚未上人，左侧栏本来为空；后续上人后即可实时透传）。
-  3. **羁绊 OCR 混淆「云上五晓」→「云上五骁」**：`tasks/weekly/currency_advisor/edge_perception.py` 新增 `TRAIT_OCR_ALIASES = {"云上五晓": "云上五骁"}`，在 `trait_terms()` 中归一化。
-  4. 回归单测：`tests/test_tasks/test_advisor_edge.py`、`tests/test_tasks/test_advisor_edge_perception.py` 新增对应单测。
+- 日志包为 `R9b_a726a41e_v4-live-02recover核销tx269verified_resume推进1-1至1-6_tx291换人首步F2mvB9实际生效回执unknown保留锁_20261225_2208.zip`，实测 `a726a41e`（`v4-live-02/72b1b231f25e4d3ea8ae21cb8f80cbb5`）。
+- **`a726a41e` 已实机验证项**（已清理已闭环的 `R9a_*.zip`）：
+  - `recover` 2 轮（5.6s）核销 `tx269` 为 `verified` 并清锁；
+  - `resume` 连续推进 `1-1 → 1-2 → 1-3 → 1-4 → 1-5 → 1-6`（`tx270`–`tx290` 共 21 笔动作全部 `verified`，`t130`–`t139` 共 10 次顾问请求全部合法，`valid_rate: 1.0`）；
+  - 17 项 `locked_synergies` 与左侧栏实时 `traits` 均已通过实际请求验证。
+- **阻塞根因（`1-6` `tx291` `mv ["F2", "B9"]`，换人 `swap ["B4", "F2"]` 第一步）**：
+  - 实机已将 `F2`（`托帕&账账 1★ gear=1 eq=('折叠小刀',)`）成功拖至 `B9`；
+  - 实机 `mark != None` 时，`B9` 同时命中 3 张同名 `托帕&账账`（`F2 1★ gear=1`、`B4 3★ gear=0`、`B5 1★ gear=0`）；
+  - 原 `Roster.identify()` 落入 `_equipped_copy()`，因三处限制拒认 `B9`：① `occupied - entries` 包含未开启备席宝箱/特殊卡（`B1`/`B6`/`B7` 的 `stars=None`）；② 硬编码 `source.startswith("R")` 排除了前排 `F2`；③ 硬编码 `len(copies) != 1` 排除了场上存在 2 张及以上其他同名卡的情况。
+- **修复内容**（仅修改 `March7thAssistant` Python，**无需重载 Chrome 扩展**）：
+  1. `tasks/weekly/currency_advisor/edge_board.py`：
+     - 新增 `Roster._unique_moved_match()`：同名多卡命中肖像时，若唯一候选项星级与装备件数精确匹配、费用与站位一致、原位已空且其余同名卡仍在原位未变，直接确认该移动来源；
+     - 硬化 `Roster._moved_copy()`：过滤备席未开启宝箱/无星标占位（`stars is None`），并放行 `F* → B*` 前排撤回。
+  2. `tests/test_tasks/test_advisor_edge.py`：新增 2 项回归单测覆盖 `tx291` 同名带装前排移回备席及含未开启宝箱的前排 `gear=0` 同名卡移动。
 - **离线验证**：
-  - 全量 pytest：`2135 passed in 25.82s`。
-  - 原图离线回放（`error_2026-12-25_21-33-29_085554.png` + 真实 `tx269` 临时 SQLite 副本）：`board_traits == ('云上五骁', '召唤')`，`F1` 唯一识别为 `景元 1★ cost=1 roles=FR gear=0`，`Runtime.recover(rollback_swap=True)` 返回 **`verified`** 且 `pending=None`。
-- **执行 Agent 下一步操作指引**：
+  - 全量 pytest：`2137 passed in 25.76s`。
+  - 原图离线回放（`error_2026-12-25_22-06-14_392837.png` + 真实 `tx291` 临时 SQLite 副本）：
+    - 实机模式（`mark != None`）：`B9` 唯一识别为 `托帕&账账 1★ gear=1 eq=('折叠小刀',)`；
+    - 对账模式（`mark = None`）：`tx291` 核实为 `verified`（`pending=None`），且 `restore_swap()` 前置盘面比对与 `_matches_swap_receipt()` 全部为 `True`。
+- **执行 Agent 下一步操作指引（重要）**：
   1. 拉取最新 `main`（**无需重载 Chrome 扩展**）；
-  2. 保持 Edge 停在原 `1-1 BOARD` 画面（`F1` 景元、`B2` 空位、金币 `4`、HP `80`）；
-  3. 先运行 `recover` 核销 `tx269`（确认 `verified` 且 `pending=[]`），再运行 `resume` 继续 `v4-live-02` 全流程测试（沿用 `M7A_ADVISOR_GOALS`）。
+  2. 保持 Edge 停在原 `1-6 BOARD` 画面（`F2` 空位、`B9` `托帕&账账 1★ gear=1`、`4/5`）；
+  3. 先运行 `recover`：**会核销 `tx291` 为 `verified`（`pending=[]`），但因 `interrupted_swap=true`（只读 `recover` 不主动拖动回滚）按预期返回 `"unknown"` / exit 1**。请确认 `ledger status` 显示 `pending=[]` 且 `interrupted_swap=true`；
+  4. 随后直接运行 `resume`（沿用 `M7A_ADVISOR_GOALS`）：会自动执行 `restore_swap()`（`mv ["B9", "F2"]` 回滚），清除 `interrupted_swap`，并继续推进 `v4-live-02` 至 `3-7` 结算。
 
 ## v4-live-01 整局通关闭环（3-7 胜利），准备新一轮全流程测试
 

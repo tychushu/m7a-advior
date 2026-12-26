@@ -324,6 +324,34 @@ class Roster:
         io.emit("scan", page=initial_page.name, stage=self.stage, scanned=scanned, reused=len(reused),
                 elapsed_ms=round((monotonic() - started) * 1000))
 
+    def _unique_moved_match(self, frame, slot, matches, stars, gear):
+        """同名多张卡均命中肖像时，若唯一候选项星级与装备件数一致、原位已空且其余同名卡仍在原位未变，则确认该移动来源。"""
+        exact = [u for u in matches if u.stars == stars and u.gear == gear]
+        if len(exact) != 1:
+            return None
+        candidate = exact[0]
+        if candidate.slot.startswith("B") == (slot.zone == "bench"):
+            return None
+        slots = available(frame)
+        if candidate.slot not in slots or slots[candidate.slot].occupied:
+            return None
+        if candidate.cost is not None and hasattr(frame, "card_cost") and frame.card_cost(slot) != candidate.cost:
+            return None
+        if candidate.roles and hasattr(frame, "card_role"):
+            front, back = frame.card_role(slot)
+            if ("F" if front else "") + ("R" if back else "") != candidate.roles:
+                return None
+        for other in matches:
+            if other.slot == candidate.slot:
+                continue
+            original = slots.get(other.slot)
+            if (original is None or not original.occupied
+                    or frame.card_stars(original, separate_glow=True) != other.stars
+                    or frame.card_equipment(original) != other.gear
+                    or not _matches(frame, original, *self.entries[other.slot])):
+                return None
+        return candidate
+
     def _moved_copy(self, frame, slot, matches, stars, gear):
         """部署或撤回同名卡时，只接受唯一的跨区移动，其他候选须在备席原位。"""
         target = position(slot)
@@ -333,12 +361,15 @@ class Roster:
         slots = available(frame)
         occupied = {k for k, s in slots.items() if s.occupied}
         vacated = self.entries.keys() - occupied
-        if occupied - self.entries.keys() != {target} or len(vacated) != 1:
+        extra = {k for k in occupied - self.entries.keys()
+                 if k == target or slots[k].zone != "bench"
+                 or frame.card_stars(slots[k], separate_glow=True) is not None}
+        if extra != {target} or len(vacated) != 1:
             return None
         source = vacated.pop()
         if source not in slots or not any(u.slot == source for u in matches):
             return None
-        if not source.startswith("R" if slot.zone == "bench" else "B"):
+        if not source.startswith(("F", "R") if slot.zone == "bench" else "B"):
             return None
         for unit in matches:
             if unit.slot == source:
@@ -482,7 +513,12 @@ class Roster:
         if len({u.name for u in matches}) > 1:
             return None
         gear = frame.card_equipment(slot)
-        if (gear == 1 and frame.page == ui.Page.BOARD and slot.zone == "bench"
+        unit = (self._unique_moved_match(frame, slot, matches, stars, gear)
+                if len(matches) > 1 and frame.page == ui.Page.BOARD and key not in self.entries and not self.overflow
+                else None)
+        if unit is not None:
+            pass
+        elif (gear == 1 and frame.page == ui.Page.BOARD and slot.zone == "bench"
                 and key not in self.entries and not self.overflow
                 and (len(matches) != 1 or matches[0].slot.startswith("B") and matches[0].gear == 0)):
             unit = self._equipped_copy(frame, slot, stars, matches)

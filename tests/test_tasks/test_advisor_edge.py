@@ -2828,3 +2828,88 @@ def test_matches_uses_front_as_bench_with_live_mark_on_tilted_front_slot():
     )
     assert eb._matches(frame, slot, unit, mark) is True
     assert eb._matches(frame, slot, other, other_mark) is False
+
+
+def test_identify_resolves_unique_equipped_front_copy_among_same_name_bench_copies(monkeypatch):
+    from tasks.weekly.currency_advisor import edge_board as eb
+    from tasks.weekly.currency_advisor.snapshot import Piece
+
+    f2 = Piece("F2", "托帕&账账", 1, 1, "FR", equipment=("折叠小刀",), cost=1, portrait="aa" * 32)
+    b4 = Piece("B4", "托帕&账账", 3, 0, "FR", equipment=("折叠小刀",), cost=1, portrait="bb" * 32)
+    b5 = Piece("B5", "托帕&账账", 1, 0, "FR", cost=1, portrait="cc" * 32)
+    roster = eb.Roster()
+    roster.stage = "1-6"
+    roster.overflow = False
+    roster.entries = {"F2": (f2, object()), "B4": (b4, object()), "B5": (b5, object())}
+
+    s_f2 = ui.Slot("front", 1, (935, ui.FRONT_Y), False)
+    s_b1 = ui.Slot("bench", 0, (440, 912), True)  # 未开启武装箱 (stars=None)
+    s_b4 = ui.Slot("bench", 3, (815, 912), True)
+    s_b5 = ui.Slot("bench", 4, (940, 912), True)
+    s_b6 = ui.Slot("bench", 5, (1065, 912), True)  # 未开启武装箱 (stars=None)
+    s_b9 = ui.Slot("bench", 8, (1440, 912), True)
+
+    monkeypatch.setattr(eb, "_matches", lambda frame, slot, unit, mark: True)
+
+    def make_frame(f2_occ=False, b5_occ=True):
+        slots = [
+            ui.Slot("front", 1, s_f2.point, f2_occ),
+            s_b1, s_b4,
+            ui.Slot("bench", 4, s_b5.point, b5_occ),
+            s_b6, s_b9,
+        ]
+        stars_map = {s_b4.point: 3, s_b5.point: 1, s_b9.point: 1}
+        gear_map = {s_b4.point: 0, s_b5.point: 0, s_b9.point: 1}
+        return SimpleNamespace(
+            stage="1-6",
+            page=ui.Page.BOARD,
+            shop_open=False,
+            preparation_banner=False,
+            slots=lambda: slots,
+            field_count_matches=lambda s: True,
+            locked_bench_slots=(),
+            card_stars=lambda s, **kw: stars_map.get(s.point),
+            card_cost=lambda s: 1,
+            card_role=lambda s: (True, True),
+            card_equipment=lambda s: gear_map.get(s.point, 0),
+        )
+
+    got = roster.identify(make_frame(), s_b9)
+    assert got is not None and got.slot == "B9" and got.name == "托帕&账账"
+    assert got.stars == 1 and got.gear == 1 and got.equipment == ("折叠小刀",)
+    # 原位 F2 仍被占用或其余同名卡 B5 消失时必须拒认。
+    assert roster.identify(make_frame(f2_occ=True), s_b9) is None
+    assert roster.identify(make_frame(b5_occ=False), s_b9) is None
+
+
+def test_moved_copy_handles_front_to_bench_with_unopened_bench_boxes(monkeypatch):
+    from tasks.weekly.currency_advisor import edge_board as eb
+    from tasks.weekly.currency_advisor.snapshot import Piece
+
+    f3 = Piece("F3", "花火", 1, 0, "F", cost=2, portrait="aa" * 32)
+    b2 = Piece("B2", "花火", 1, 0, "F", cost=2, portrait="bb" * 32)
+    roster = eb.Roster()
+    roster.stage = "1-6"
+    roster.overflow = False
+    roster.entries = {"F3": (f3, object()), "B2": (b2, object())}
+
+    s_f3 = ui.Slot("front", 2, (1125, ui.FRONT_Y), False)
+    s_b1 = ui.Slot("bench", 0, (440, 912), True)  # 未开启武装箱 (stars=None)
+    s_b2 = ui.Slot("bench", 1, (565, 912), True)
+    s_b9 = ui.Slot("bench", 8, (1440, 912), True)
+    monkeypatch.setattr(eb, "_matches", lambda frame, slot, unit, mark: True)
+    frame = SimpleNamespace(
+        stage="1-6",
+        page=ui.Page.BOARD,
+        shop_open=False,
+        preparation_banner=False,
+        slots=lambda: [s_f3, s_b1, s_b2, s_b9],
+        field_count_matches=lambda s: True,
+        locked_bench_slots=(),
+        card_stars=lambda s, **kw: None if s.point == s_b1.point else 1,
+        card_cost=lambda s: 2,
+        card_role=lambda s: (True, False),
+        card_equipment=lambda s: 0,
+    )
+    got = roster.identify(frame, s_b9)
+    assert got is not None and got.slot == "B9" and got.name == "花火" and got.gear == 0
