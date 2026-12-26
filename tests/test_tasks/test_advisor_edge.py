@@ -3215,3 +3215,78 @@ def test_halo_target_matches_larger_target_portrait_in_live_and_restored_modes()
     bad_u2 = Piece("F2", "银狼LV.999", 1, 0, "F", cost=3, portrait="00" * 32)
     roster_restored.entries = {"F1": (u1, None), "F2": (bad_u2, None)}
     assert roster_restored.halo_target(frame) == ""
+
+
+def test_recover_marks_empty_halo_target_no_effect_after_hero_pick_reconnect(tmp_path):
+    from tasks.weekly.currency_advisor import edge_choices
+    from tasks.weekly.currency_advisor.executor import Wait, _observe, recover
+    from tasks.weekly.currency_advisor.ledger import Ledger
+    from tasks.weekly.currency_advisor.protocol import Op
+    from tasks.weekly.currency_advisor.snapshot import Snapshot
+
+    def make_empty_halo(gold=40):
+        return SimpleNamespace(
+            page=ui.Page.HALO,
+            stage="1-9",
+            halo_gold=gold,
+            squad_health=80,
+            halo_target_present=lambda: False,
+            has=lambda text, area=None: text == "尚未选择主角角色和光环",
+            find=lambda text, area=None: (
+                ui.Label("返回备战界面", (1772, 66)) if text == "返回备战界面"
+                else ui.Label("确认", (968, 954)) if text == "确认"
+                else None
+            ),
+            halo_title_label=lambda i: ui.Label(("全阶共鸣", "与死神赛跑")[i], ui.HALO_OPTION_POINTS[i]),
+            enabled_button=lambda label: None,
+            halo_skip=lambda: None,
+        )
+
+    snap = edge_choices.read_choice(make_empty_halo(40))
+    assert snap.page == "HALO" and snap.allowed == () and snap.choices == ()
+    assert snap.choice_counts == (("halo_target_empty", 1),) and snap.gold == 40
+
+    before = {
+        "page": "BOARD",
+        "stage": "1-9",
+        "choice_kind": "主角人选",
+        "choices": ["F1 托帕&账账", "F2 银狼LV.999"],
+        "gold": 40,
+        "pieces": [{"slot": "F2", "name": "银狼LV.999", "stars": 1, "gear": 0, "roles": "F"}],
+    }
+
+    class FakeBackend:
+        def __init__(self, state):
+            self.state = state
+
+        def read(self):
+            return self.state
+
+        def verify(self, op_, obs_before, obs_after):
+            return edge_choices.receipt(op_, obs_before, obs_after)
+
+    # 恢复模式下同节点同金币且明确为空目标位，连续 3 帧后核销为 no_effect。
+    with Ledger(tmp_path / "ok", "main") as db:
+        tx = db.plan("m", "1-9", 153, {"pick": 2}, before)
+        db.transition(tx, "attempted")
+        db.transition(tx, "unknown", after=None, reason="dispatch")
+        assert recover(FakeBackend(snap), db, "m", check=lambda: None, wait=Wait(0, 0, 5)) == "no_effect"
+        assert db.pending() is None
+
+    # 金币不一致或缺少 halo_target_empty 标记时必须保留锁。
+    for bad_snap in (
+        edge_choices.read_choice(make_empty_halo(38)),
+        Snapshot("1-9", 40, 80, None, None, None, None, None, None,
+                 choices=(), rerolls=(), page="HALO", allowed=(),
+                 choice_kind="主角光环", choice_counts=()),
+    ):
+        with Ledger(tmp_path / f"bad_{id(bad_snap)}", "main") as db:
+            tx = db.plan("m", "1-9", 153, {"pick": 2}, before)
+            db.transition(tx, "attempted")
+            db.transition(tx, "unknown", after=None, reason="dispatch")
+            assert recover(FakeBackend(bad_snap), db, "m", check=lambda: None, wait=Wait(0, 0, 5)) == "unknown"
+            assert db.pending() is not None
+
+    # 实机派发观察（recovery_stage=None）不自动将空目标位判为 no_effect。
+    status, _ = _observe(FakeBackend(snap), Op("pick", 2), before, lambda: None, Wait(0, 0, 4), recovery_stage=None)
+    assert status == "unknown"

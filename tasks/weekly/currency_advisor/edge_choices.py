@@ -124,6 +124,15 @@ def _refresh(frame):
     return result
 
 
+def _empty_halo_target(frame):
+    """重连丢弃未确认拖拽后，HALO 目标位为空且底部明确提示「尚未选择主角角色和光环」。"""
+    return (frame.page == ui.Page.HALO and not frame.halo_target_present()
+            and frame.has("尚未选择主角角色和光环", area=(740, 864, 1170, 918))
+            and bool(frame.find("返回备战界面", area=ui.TEA_RETURN))
+            and all(frame.halo_title_label(i) for i in range(2))
+            and not frame.enabled_button(frame.find("确认", area=ui.HALO_CONFIRM)))
+
+
 def read_choice(frame):
     if frame.page in edge_events.PAGES:
         return edge_events.read(frame)
@@ -134,6 +143,11 @@ def read_choice(frame):
     if frame.page in (ui.Page.CHOICE, ui.Page.HALO):
         options = _options(frame)
         if not options and not can_skip(frame):
+            if _empty_halo_target(frame):
+                return Snapshot(frame.stage or "choice/HALO/主角光环", frame.halo_gold,
+                                frame.squad_health, None, None, None, None, None, None,
+                                choices=(), rerolls=(), page="HALO", allowed=(),
+                                choice_kind="主角光环", choice_counts=(("halo_target_empty", 1),))
             raise UnstableFrame("未能确认当前节点的全部选项")
         refresh = _refresh(frame)
         kind = "主角光环" if frame.page == ui.Page.HALO else frame.choice

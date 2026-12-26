@@ -121,13 +121,30 @@ def _garden_unselected_unchanged(before: dict, state: Snapshot | None) -> bool:
     return bool(before_choices) and before_choices == after_choices
 
 
+def _halo_hero_unselected_unchanged(before: dict, state: Snapshot | None) -> bool:
+    """主角人选重连丢弃未确认拖拽后，HALO 回到同节点、同金币且目标位为空（「尚未选择主角角色和光环」）时为真。"""
+    if state is None:
+        return False
+    if before.get("page") != "BOARD" or before.get("choice_kind") != "主角人选":
+        return False
+    if state.page != "HALO" or state.choice_kind != "主角光环":
+        return False
+    if not before.get("stage") or state.stage != before["stage"]:
+        return False
+    if state.gold is None or before.get("gold") is None or state.gold != before["gold"]:
+        return False
+    if state.halo_target or state.choices or "pick" in state.allowed:
+        return False
+    return dict(state.choice_counts).get("halo_target_empty") == 1
+
+
 def _auto_no_effect_unchanged(op: Op, before: dict, state: Snapshot | None) -> bool:
     if op.code == "xp":
         return _xp_unchanged(before, state)
     if op.code in ("eq", "craft"):
         return _item_unchanged(op, before, state)
     if op.code == "pick":
-        return _garden_unselected_unchanged(before, state)
+        return _garden_unselected_unchanged(before, state) or _halo_hero_unselected_unchanged(before, state)
     return False
 
 
@@ -137,7 +154,8 @@ def _auto_no_effect_trigger(op: Op, before: dict, state: Snapshot | None) -> str
     if op.code in ("eq", "craft"):
         return f"{op.code}_snapshot_unchanged" if state is not None and state.facts() == before else f"{op.code}_values_unchanged"
     if op.code == "pick":
-        return "garden_unselected_unchanged"
+        return ("halo_hero_unselected_unchanged" if _halo_hero_unselected_unchanged(before, state)
+                else "garden_unselected_unchanged")
     return ""
 
 
