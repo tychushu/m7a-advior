@@ -2215,14 +2215,23 @@ class Frame:
         return bool(button_ready and highlight.any(axis=0).mean() > 0.68)
 
     def halo_portrait_scores(self, points: tuple[Point, ...], portrait: np.ndarray) -> tuple[float, ...]:
-        # 从备战页的原始裁片直接缩放，保留肖像细节。
-        template = cv2.resize(portrait.astype(np.float32), (42, 46), interpolation=cv2.INTER_AREA)
+        # 从备战页的原始裁片直接缩放，保留肖像细节。中央目标格比底部前排格略大（约 50×49）。
+        src = portrait.astype(np.float32)
+        template = cv2.resize(src, (42, 46), interpolation=cv2.INTER_AREA)
         if template.std(axis=(0, 1)).max() < 12:
             return (0.0,) * len(points)
+        target_template = None
         scores = []
         for x, y in points:
             card = self.crop((x - 34, y - 35, x + 34, y + 35)).astype(np.float32)
-            scores.append(float(cv2.matchTemplate(card, template, cv2.TM_CCOEFF_NORMED).max()))
+            score = float(cv2.matchTemplate(card, template, cv2.TM_CCOEFF_NORMED).max())
+            if (x, y) == HALO_TARGET:
+                if target_template is None:
+                    target_template = cv2.resize(src, (50, 49), interpolation=cv2.INTER_AREA)
+                wide = self.crop((x - 40, y - 40, x + 40, y + 40)).astype(np.float32)
+                if wide.shape[0] >= 49 and wide.shape[1] >= 50:
+                    score = max(score, float(cv2.matchTemplate(wide, target_template, cv2.TM_CCOEFF_NORMED).max()))
+            scores.append(score)
         return tuple(scores)
 
     def halo_skip(self) -> Label | None:

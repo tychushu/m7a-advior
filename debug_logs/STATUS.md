@@ -2,33 +2,29 @@
 
 实机 Agent 请从 `main` 拉取下列修复后继续 `v4-live-02`。日志包与上传要求见 [日志索引](README.md)。开发 Agent 仅保留当前待实机闭环的记录；已解决的历史记录（`R4`–`R9a`）已清理，需要追溯可查看 git 历史。
 
-## R9e 9030e63f 实机验证（tx300 HACK verified、tx301 pick 炫酷墨镜 verified、tx302/tx303 verified），修复暖香槟金框带层数角标成品装备计数（反重力皮靴）与换人第二步同名卡入异名原位识别
+## R9g af1663b5 实机验证（tx304 craft verified、推进 1-6→1-9），修复 HALO 主角目标格比例缩放与重启后双证据核验
 
-- 日志包为 `R9e_9030e63f_v4-live-02recover核销tx300HACKverified_resume顾问pick炫酷墨镜tx301verified_tx302tx303verified_craft反重力皮靴tx304回执unknown保留锁_20261225_2350.zip`，实测 `9030e63f`（`v4-live-02/72b1b231f25e4d3ea8ae21cb8f80cbb5`）。
-- **`9030e63f` 已实机验证项**（已清理已闭环的 `R9d_*.zip`）：
-  - `recover` 2 轮（4.73s）直接核销 `tx300`（`Page.HACK`）为 `verified` 并关闭 `interrupted_swap`（exit 0）；
-  - 顾问 `choice_pick`（`t144`）返回 `tx301 pick 2`（`炫酷墨镜LV.1`），未选红条门控未误阻断，确认后返回 `BOARD`；
-  - `tx302`（`F1→B3`）与 `tx303`（`B4→F1`，经 `recover` 核销）均 `verified`。
-- **修复的两类问题**：
-  1. **当前阻塞（`1-6` `tx304` `craft ["轮滑鞋", "轮滑鞋", "F1"]` → `反重力皮靴`）**：
-     - 实机库存已满足 `new == old - Counter(parts)`，唯一失败原因是 `card_equipment(F1)` 返回 `0`：`反重力皮靴` 顶部为暖香槟金边（`ptp ~ 78–86 > 65`），且左下角「0」层数角标暗描边将边框轮廓切成 C 形（`contourArea ~ 0.35 * w * h`，`convexHull` 面积 `>= 0.80 * w * h`）。
-     - `tasks/weekly/currency_advisor/edge_perception.py`：在 `_silver_equipment_boxes()` 中保留原灰银框路径，新增暖香槟边框（`min>=95, ptp<=90`）`convexHull` 面积 + 四边闭合（`>=0.85`）+ 内部高对比度兜底。全量扫描 12-25 的 62 张截图共 507 个占格：仅修复 `tx304` 前后 `F1`（`0→1`）与 1 处 `B2`（`None→1`），零误报。
-  2. **换人第二步实机漏认（`tx303` `mv ["B4", "F1"]`）**：
-     - `tasks/weekly/currency_advisor/edge_board.py`：`Roster.identify()` 放行 `_unique_moved_match()` 在 `key in self.entries` 但原占格为**异名角色**时也参与匹配（例如第一步将 `景元` 移出 `F1`、第二步将同名备席 `B4 托帕&账账 3★` 移入 `F1`）。
-  3. **回归单测**（仅修改 `March7thAssistant` Python，**无需重载 Chrome 扩展**）：
-     - `tests/test_tasks/test_advisor_edge_perception.py`：新增 `test_equipment_count_recognizes_warm_champagne_border_with_stack_badge`；
-     - `tests/test_tasks/test_advisor_edge.py`：新增 `test_identify_resolves_unique_moved_duplicate_into_slot_vacated_by_other_unit`。
+- 日志包为 `R9g_af1663b5_v4-live-02recover核实tx304craftverified_resume推进1-6至1-9_HALO主角光环tx317回执unknown保留锁_20261226_0040.zip`，实测 `af1663b5`（`v4-live-02/72b1b231f25e4d3ea8ae21cb8f80cbb5`）。
+- **`af1663b5` 已实机验证项**（已清理已闭环的 `R9e_*.zip`）：
+  - `recover` 2 轮（11.17s）直接核销 `tx304`（`craft 反重力皮靴`）为 `verified`（`gear 0→1`，`pending=[]`，`interrupted_swap=false`）；
+  - `resume` 连续推进 `1-6 → 1-7 → 1-8 → 1-9`（`tx305–tx316` 全部 `verified`，`t147–t153` 顾问请求全部合法，左侧栏实时 `traits` 持续透传）。
+- **阻塞根因（`1-9` `tx317` `pick 2` 选中 `F2 银狼LV.999` 为 `主角人选`，进入 `HALO` 后 `halo_target` 为空）**：
+  1. **实机模式（`mark != None`）**：`Frame.halo_portrait_scores()` 仅按 `HALO_FRONT` 的 `(42, 46)` 缩放模板，而中央 `HALO_TARGET` 实际为 `(50, 49)`，导致 `F2` 仅得 `0.557 < 0.72`；
+  2. **对账模式（`mark = None`）**：`Roster.halo_target()` 直接对 `halo_target_face` 取摘要与 3D 倾斜的前台摘要比对（海明距离 `115 > 24`）。
+- **修复内容**（仅修改 `March7thAssistant` Python，**无需重载 Chrome 扩展**）：
+  1. `tasks/weekly/currency_wars_ui.py`：`Frame.halo_portrait_scores()` 在 `point == HALO_TARGET` 时补充 `(50, 49)` 目标格尺寸匹配（`F2` 由 `0.557` 提升至 `0.864`，其余 `<= 0.391`）。
+  2. `tasks/weekly/currency_advisor/edge_board.py`：新增 `_halo_target_restored(frame, front_units)` 交叉核验两项独立证据：① 同帧 `HALO_FRONT → HALO_TARGET` 模板匹配（`>= 0.72`，领先第二名 `>= 0.20`；实机 `0.813` vs `0.291`）；② 透视校正后的 `HALO_TARGET` 摘要与账本 `unit.portrait` 比对（`<= 36` bit，领先第二名 `>= 32` bit；实机 `25` bit vs `113` bit），双证据一致才返回目标格。在 `Roster.halo_target()` 仅当无活帧标记且原直比未命中时回退至该函数。
+  3. `tests/test_tasks/test_advisor_edge.py`：新增 `test_halo_target_matches_larger_target_portrait_in_live_and_restored_modes`（覆盖实机模式、恢复模式及摘要损坏拒认）。
 - **离线验证**：
-  - 全量 pytest：`2143 passed in 44.25s`（`0 failed`）。
-  - 实机原图 + 真实 SQLite 临时副本离线回放（未改真实账本）：
-    - `F1 card_equipment`：`23-45-22`（合成前）为 `0`，`23-48-00` 与 `23-49-02`（合成后）均为 `1`；
-    - `recover()` 直接返回 **`"verified"`**，`pending=None`、`tx304.status="verified"`、`interrupted_swap=None`；
-    - `tx303` 实机模式（`mark != None`，保留 `tx302.before` 中 `F1=景元`）：`identify(F1)` 唯一返回 `托帕&账账 3★ gear=0`。
+  - 全量 pytest：`2144 passed in 46.00s`（`0 failed`）。
+  - 实机原图（`1-8 BOARD` `00-27-01` + `1-9 HALO` `00-34-38` / `00-35-45`）+ 真实 SQLite 临时副本离线回放（未改真实账本）：
+    - 实机模式（`mark != None`）：两张 `HALO` 原图 `F2 >= 0.85`、其余 `< 0.50`，`halo_target == "F2"`；
+    - 对账模式（`recover`）：直接返回 **`"verified"`**，`pending=None`、`tx317.status="verified"`、`tx317.after["halo_target"]=="F2"`、`choices==["全阶共鸣", "与死神赛跑"]`、`interrupted_swap=None`。
 - **执行 Agent 下一步操作指引（重要）**：
   1. 拉取最新 `main`（**无需重载 Chrome 扩展**）；
-  2. 确认 Edge 停在原 `1-6 BOARD` 存档（若空闲超时断开，仅经「继续进度」重连回 `1-6`，勿开新局或手动操作装备）；
-  3. 先运行 `recover`：**预期直接核销 `tx304` 为 `verified`（exit 0，`pending=[]`，`interrupted_swap=false`）**；
-  4. 随后直接运行 `resume`（沿用 `M7A_ADVISOR_GOALS`），继续推进 `v4-live-02` 至 `3-7` 结算。
+  2. 确认 Edge 停在原 `1-9` 存档（若空闲超时断开，仅经「继续进度」重连回 `1-9`，**切勿开新局或手动选择/确认光环**）；
+  3. 先运行 `recover`：**预期直接核销 `tx317` 为 `verified`（exit 0，`pending=[]`，`interrupted_swap=false`，`halo_target="F2"`）**；
+  4. 随后直接运行 `resume`（沿用 `M7A_ADVISOR_GOALS`）：由顾问为 `F2 银狼LV.999` 选择主角光环并继续推进 `v4-live-02` 至 `3-7` 结算。
 
 ## v4-live-01 整局通关闭环（3-7 胜利），准备新一轮全流程测试
 

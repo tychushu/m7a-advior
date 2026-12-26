@@ -217,6 +217,57 @@ def _detail(io, frame, slot):
     return opened
 
 
+def _halo_target_restored(frame, front_units):
+    """重启后无活帧肖像时，交叉核对同帧 HALO_FRONT→HALO_TARGET 模板匹配与透视校正后的账本肖像摘要。"""
+    if not front_units or not hasattr(frame, "crop"):
+        return ""
+    tx, ty = ui.HALO_TARGET
+    target_area = frame.crop((tx - 40, ty - 43, tx + 40, ty + 27)).astype(np.float32)
+    area = frame.crop((tx - 46, ty - 56, tx + 46, ty + 40))
+    if target_area.shape[0] < 37 or target_area.shape[1] < 41 or area.shape[:2] != (96, 92):
+        return ""
+    scored = []
+    for unit in front_units:
+        index = int(unit.slot[1:]) - 1
+        if not (0 <= index < len(ui.HALO_FRONT) and index < len(ui.FRONT_X)):
+            continue
+        fx, fy = ui.HALO_FRONT[index]
+        front_face = frame.crop((fx - 18, fy - 22, fx + 18, fy + 11)).astype(np.float32)
+        if front_face.shape[:2] != (33, 36) or front_face.std(axis=(0, 1)).max() < 12:
+            continue
+        tpl = cv2.resize(front_face, (41, 37), interpolation=cv2.INTER_LINEAR)
+        score = float(cv2.matchTemplate(target_area, tpl, cv2.TM_CCOEFF_NORMED).max())
+        scored.append((score, unit, index))
+    if not scored:
+        return ""
+    scored.sort(key=lambda item: item[0], reverse=True)
+    best_score, best_unit, _ = scored[0]
+    second_score = scored[1][0] if len(scored) > 1 else 0.0
+    if best_score < ui.HALO_PORTRAIT_MIN_SCORE or best_score - second_score < 0.20:
+        return ""
+    dists = []
+    for _, unit, index in scored:
+        if not unit.portrait:
+            return ""
+        tilt = (ui.FRONT_X[index] - 960) / 3000
+        best_dist = 256
+        for dy in (-2, -1, 0, 1, 2):
+            for dx in (-2, -1, 0, 1, 2):
+                cx, cy = 45.5 + dx, 47.5 + dy
+                transform = np.float32([[1.17, tilt, 30 - 1.17 * cx - tilt * cy],
+                                        [0, 1.25, 24 - 1.25 * cy]])
+                token = signature(cv2.warpAffine(area, transform, (60, 61)))
+                if token:
+                    best_dist = min(best_dist, (int(token, 16) ^ int(unit.portrait, 16)).bit_count())
+        dists.append((best_dist, unit.slot))
+    dists.sort(key=lambda item: item[0])
+    best_dist, dist_slot = dists[0]
+    second_dist = dists[1][0] if len(dists) > 1 else 256
+    if dist_slot != best_unit.slot or best_dist > 36 or second_dist - best_dist < 32:
+        return ""
+    return best_unit.slot
+
+
 class Roster:
     """详情只提供姓名与资格，后续每帧独立确认卡位、星级、装备和肖像。"""
 
@@ -544,18 +595,26 @@ class Roster:
         if frame.halo_target_face is None:
             return ""
         candidates = []
+        restored_front = []
+        has_live = False
         for unit, mark in self.entries.values():
             if not unit.slot.startswith("F"):
                 continue
             if mark is not None:
+                has_live = True
                 score, = frame.halo_portrait_scores((ui.HALO_TARGET,), mark)
                 if score >= ui.HALO_PORTRAIT_MIN_SCORE:
                     candidates.append(unit.slot)
             else:
+                restored_front.append(unit)
                 token = signature(frame.halo_target_face)
                 if token and (int(token, 16) ^ int(unit.portrait, 16)).bit_count() <= 24:
                     candidates.append(unit.slot)
-        return candidates[0] if len(candidates) == 1 else ""
+        if len(candidates) == 1:
+            return candidates[0]
+        if not candidates and not has_live and restored_front:
+            return _halo_target_restored(frame, restored_front)
+        return ""
 
     def collapsed_view(self, frame, state, target):
         """花园收起后只核对上场位置和全盘占用，不开放棋盘动作。"""

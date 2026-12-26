@@ -3163,3 +3163,55 @@ def test_identify_resolves_unique_moved_duplicate_into_slot_vacated_by_other_uni
     assert got.stars == 3 and got.gear == 0
     assert roster.identify(make_frame(b4_occ=True), s_f1) is None
     assert roster.identify(make_frame(b1_occ=False), s_f1) is None
+
+
+def test_halo_target_matches_larger_target_portrait_in_live_and_restored_modes():
+    import cv2
+    from PIL import Image
+    from tasks.weekly.currency_advisor import edge_board as eb
+    from tasks.weekly.currency_advisor.edge_perception import Frame as EdgeFrame
+    from tasks.weekly.currency_advisor.snapshot import Piece
+
+    rng = np.random.default_rng(317)
+    mark_f1 = cv2.resize(rng.integers(0, 256, (10, 10, 3), dtype=np.uint8), (60, 61),
+                         interpolation=cv2.INTER_LINEAR)
+    mark_f2 = cv2.resize(rng.integers(0, 256, (10, 10, 3), dtype=np.uint8), (60, 61),
+                         interpolation=cv2.INTER_LINEAR)
+
+    canvas = np.full((1080, 1920, 3), 24, dtype=np.uint8)
+    # 模拟 1080p HALO_FRONT (约 42x46) 与略大的中央 HALO_TARGET (约 50x49)。
+    front_f1 = cv2.resize(mark_f1, (42, 46), interpolation=cv2.INTER_AREA)
+    front_f2 = cv2.resize(mark_f2, (42, 46), interpolation=cv2.INTER_AREA)
+    for (fx, fy), patch in ((ui.HALO_FRONT[0], front_f1), (ui.HALO_FRONT[1], front_f2)):
+        canvas[fy - 23:fy + 23, fx - 21:fx + 21] = patch
+    tx, ty = ui.HALO_TARGET
+    target_f2 = cv2.resize(mark_f2, (50, 49), interpolation=cv2.INTER_AREA)
+    canvas[ty - 25:ty + 24, tx - 25:tx + 25] = target_f2
+
+    frame = EdgeFrame(Image.fromarray(canvas), ())
+    assert frame.halo_portrait_scores((ui.HALO_TARGET,), mark_f2)[0] >= ui.HALO_PORTRAIT_MIN_SCORE
+    assert frame.halo_portrait_scores((ui.HALO_TARGET,), mark_f1)[0] < ui.HALO_PORTRAIT_MIN_SCORE
+
+    # 用 HALO_TARGET 逆投影生成与账本一致的前台摘要，模拟真实 1080p 缩放+倾斜关系。
+    area = frame.crop((tx - 46, ty - 56, tx + 46, ty + 40))
+    tilt_f2 = (ui.FRONT_X[1] - 960) / 3000
+    transform = np.float32([[1.17, tilt_f2, 30 - 1.17 * 45.5 - tilt_f2 * 47.5],
+                            [0, 1.25, 24 - 1.25 * 47.5]])
+    sig_f2 = eb.signature(cv2.warpAffine(area, transform, (60, 61)))
+    sig_f1 = eb.signature(mark_f1)
+    assert sig_f1 and sig_f2
+
+    u1 = Piece("F1", "托帕&账账", 3, 1, "FR", cost=1, portrait=sig_f1)
+    u2 = Piece("F2", "银狼LV.999", 1, 0, "F", cost=3, portrait=sig_f2)
+
+    roster_live = eb.Roster()
+    roster_live.entries = {"F1": (u1, mark_f1), "F2": (u2, mark_f2)}
+    assert roster_live.halo_target(frame) == "F2"
+
+    roster_restored = eb.Roster()
+    roster_restored.entries = {"F1": (u1, None), "F2": (u2, None)}
+    assert roster_restored.halo_target(frame) == "F2"
+
+    bad_u2 = Piece("F2", "银狼LV.999", 1, 0, "F", cost=3, portrait="00" * 32)
+    roster_restored.entries = {"F1": (u1, None), "F2": (bad_u2, None)}
+    assert roster_restored.halo_target(frame) == ""
