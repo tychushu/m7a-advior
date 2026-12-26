@@ -668,3 +668,30 @@ def test_board_traits_reads_left_panel_official_s2_traits(monkeypatch):
     assert frame.board_traits == ("双龙吟", "群攻", "开拓银轨")
     monkeypatch.setitem(frame.__dict__, "page", Page.SHOP)
     assert frame.board_traits == ("双龙吟", "群攻", "开拓银轨")
+
+
+def test_board_traits_normalizes_ocr_alias_and_shop_read_visible_keeps_traits(monkeypatch):
+    from tasks.weekly.currency_advisor import adapter
+
+    image = Image.new("RGB", (1920, 1080), (35, 30, 74))
+    frame = Frame(image, (
+        Label("云上五晓", (142, 250)),
+        Label("召唤", (131, 334)),
+    ))
+    monkeypatch.setitem(frame.__dict__, "page", Page.BOARD)
+    assert frame.board_traits == ("云上五骁", "召唤")
+
+    shop_frame = Frame(image, (
+        Label("收起", (1618, 969)),
+        Label("免费刷新还剩1次", (1618, 490)),
+        Label("云上五晓", (142, 250)),
+        Label("召唤", (131, 334)),
+    ))
+    monkeypatch.setitem(shop_frame.__dict__, "page", Page.SHOP)
+    monkeypatch.setattr(shop_frame, "shop_slot_empty", lambda idx: True)
+    monkeypatch.setitem(shop_frame.__dict__, "stage", "1-1")
+    monkeypatch.setitem(shop_frame.__dict__, "gold", 4)
+    monkeypatch.setitem(shop_frame.__dict__, "squad_health", 80)
+    monkeypatch.setitem(shop_frame.__dict__, "level", 3)
+    state = adapter.read_visible(shop_frame)
+    assert state.page == "SHOP" and state.traits == ("云上五骁", "召唤")

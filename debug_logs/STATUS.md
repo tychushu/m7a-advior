@@ -2,6 +2,26 @@
 
 实机 Agent 请从 `main` 拉取下列修复后开启新一轮全流程测试。日志包与上传要求见 [日志索引](README.md)。开发 Agent 仅保留当前待实机闭环的记录；已解决的历史记录（`R4`–`R8b`）已清理，需要追溯可查看 git 历史。
 
+## R9a 4d67f238 实机验证（17 项 `locked_synergies` 透传与 `tx267`/`tx268` 通过），修复实机 `F1` `_front_as_bench` 匹配、`SHOP` `traits` 透传与「云上五晓」OCR 别名
+
+- 日志包为 `R9a_4d67f238_v4-live-02新局execute_开局pick267买卡268verified_tx269景元mv回执unknown保留锁_20261225_2140.zip`，实测 `4d67f238`（新局 `v4-live-02/72b1b231f25e4d3ea8ae21cb8f80cbb5`）。
+- **`4d67f238` 已实机验证项**：
+  - 全新 Notebook 关联对话初始化正常（回复「顾问就绪」，角标 `ADV`）；
+  - `choice_pick`(t128) 与 `prep_plan`(t129) 两条实际请求均完整携带全部 **17 项 `locked_synergies`**（与 `userdata/advisor_goals.json` 完全一致）；
+  - `tx267`（`pick 2`）与 `tx268`（`b 4` 买「托帕&账账」）均 `verified`。
+- **问题根因与修复**（仅修改 `March7thAssistant` Python，**无需重载 Chrome 扩展**）：
+  1. **P0 阻塞（`tx269` `mv ["B2", "F1"]` 回执 `unknown`）**：`tasks/weekly/currency_advisor/edge_board.py:_matches()` 中 `_front_as_bench(area, x)` 原先仅在 `mark is None` 时启用，实机 `mark is not None` 将 `B2` 景元拖至最左前台 `F1`（`x=745`，斜切明显）时退回等比缩放模板匹配（最大 NCC 仅 `0.7617 < 0.78`），导致 16 轮均漏认 `F1`。已改为 `mark is not None` 时也启用 `_front_as_bench(area, x)`（与 `_back_as_bench` 对称，保留 `mark is None` 严格校验）。
+  2. **`SHOP` 快照漏传 `traits`**：`tasks/weekly/currency_advisor/adapter.py` 与 `preparation.py` 在 `SHOP` 分支透传 `board_traits`（注：`1-1` `t129` 时 `0/3` 尚未上人，左侧栏本来为空；后续上人后即可实时透传）。
+  3. **羁绊 OCR 混淆「云上五晓」→「云上五骁」**：`tasks/weekly/currency_advisor/edge_perception.py` 新增 `TRAIT_OCR_ALIASES = {"云上五晓": "云上五骁"}`，在 `trait_terms()` 中归一化。
+  4. 回归单测：`tests/test_tasks/test_advisor_edge.py`、`tests/test_tasks/test_advisor_edge_perception.py` 新增对应单测。
+- **离线验证**：
+  - 全量 pytest：`2135 passed in 25.82s`。
+  - 原图离线回放（`error_2026-12-25_21-33-29_085554.png` + 真实 `tx269` 临时 SQLite 副本）：`board_traits == ('云上五骁', '召唤')`，`F1` 唯一识别为 `景元 1★ cost=1 roles=FR gear=0`，`Runtime.recover(rollback_swap=True)` 返回 **`verified`** 且 `pending=None`。
+- **执行 Agent 下一步操作指引**：
+  1. 拉取最新 `main`（**无需重载 Chrome 扩展**）；
+  2. 保持 Edge 停在原 `1-1 BOARD` 画面（`F1` 景元、`B2` 空位、金币 `4`、HP `80`）；
+  3. 先运行 `recover` 核销 `tx269`（确认 `verified` 且 `pending=[]`），再运行 `resume` 继续 `v4-live-02` 全流程测试（沿用 `M7A_ADVISOR_GOALS`）。
+
 ## v4-live-01 整局通关闭环（3-7 胜利），准备新一轮全流程测试
 
 - **上一局结果**：`v4-live-01`（`v4-live-01/3fd9eae39b034a8ca7e247c69df32d55`）已在 `3-7` 击败最终首领并确认整局胜利（`outcome=true`）。

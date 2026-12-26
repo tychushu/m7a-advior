@@ -90,10 +90,13 @@ def _matches(frame, slot, unit, mark):
     aligned = None
     if slot.zone == "back":
         aligned = _back_as_bench(area, x)
-    elif (slot.zone == "front" and mark is None and frame.page in (ui.Page.BOARD, ui.Page.PREP_COLLAPSED)
-          and "F" in unit.roles and unit.cost is not None and frame.card_cost(slot) == unit.cost
-          and unit.gear == frame.card_equipment(slot) == 0
-          and frame.card_stars(slot, separate_glow=True) == unit.stars):
+    elif slot.zone == "front" and (
+        mark is not None
+        or (frame.page in (ui.Page.BOARD, ui.Page.PREP_COLLAPSED)
+            and "F" in unit.roles and unit.cost is not None and frame.card_cost(slot) == unit.cost
+            and unit.gear == frame.card_equipment(slot) == 0
+            and frame.card_stars(slot, separate_glow=True) == unit.stars)
+    ):
         aligned = _front_as_bench(area, x)
     elif (slot.zone == "bench" and unit.slot.startswith("R")
           and frame.page in (ui.Page.BOARD, ui.Page.RAIL_SHOP)):

@@ -180,6 +180,7 @@ class PreparationViews:
             allowed.append("rf")
         return replace(board, page="SHOP", allowed=tuple(allowed), shop=shop.shop, uncollected_columns=shop.uncollected_columns,
                        enemy_affixes=board.enemy_affixes or shop.enemy_affixes,
+                       traits=board.traits or shop.traits,
                        shop_version=shop.shop_version, sold_out=shop.sold_out,
                        refresh_cost=shop.refresh_cost, free_refreshes=shop.free_refreshes)
 

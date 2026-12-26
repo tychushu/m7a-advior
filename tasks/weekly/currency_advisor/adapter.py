@@ -150,6 +150,7 @@ def _visible(frame, roster=None):
             actions.append("rf")
         version = "|".join(f"{c.column}/{c.name}/{c.stars}/{c.cost}" for c in state.shop)
         return replace(state, empty=empty, pieces=pieces, sold_out=sold, allowed=tuple(actions),
+                       traits=getattr(frame, "board_traits", ()),
                        shop_version=version or "empty", free_refreshes=free)
     exp = state.exp or repair_experience(frame.read_local(ui.BOARD_EXP, recognition_only=True) or "")
     actions = ("xp",) if state.level and state.level < 10 and exp and frame.experience_cost else ()

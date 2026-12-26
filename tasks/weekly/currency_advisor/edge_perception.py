@@ -65,13 +65,16 @@ OFFICIAL_S2_TRAITS = frozenset({
 })
 
 
+TRAIT_OCR_ALIASES = {"云上五晓": "云上五骁"}
+
+
 def trait_terms(frame, area, known=()):
     """只读取明确标注的羁绊名或已知词条，保留原始顺序。"""
     labels = sorted(frame.texts(area), key=lambda label: (label.point[1], label.point[0]))
     known = set(known)
     result = []
     for label in labels:
-        text = label.text
+        text = TRAIT_OCR_ALIASES.get(label.text, label.text)
         match = re.fullmatch(r"羁绊[：:]\s*([\u3400-\u9fff·]{2,12})", text)
         name = match[1] if match else text if text in known else None
         if name and name not in result:

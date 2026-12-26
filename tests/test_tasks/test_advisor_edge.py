@@ -2798,3 +2798,33 @@ def test_detail_open_raises_view_changed_when_bench_box_opens_choice():
 
     with pytest.raises(ViewChanged, match="选项页"):
         eb._detail(FakeIO(), board, slot)
+
+
+def test_matches_uses_front_as_bench_with_live_mark_on_tilted_front_slot():
+    import cv2
+    from tasks.weekly.currency_advisor import edge_board as eb
+    from tasks.weekly.currency_advisor.snapshot import Piece
+
+    rng = np.random.default_rng(13)
+    mark = cv2.resize(rng.integers(0, 256, (16, 16, 3), dtype=np.uint8), (60, 61),
+                      interpolation=cv2.INTER_LINEAR)
+    other_mark = cv2.resize(rng.integers(0, 256, (16, 16, 3), dtype=np.uint8), (60, 61),
+                            interpolation=cv2.INTER_LINEAR)
+    # 模拟备席头像按最左前台格 F1 (x=745) 的透视矩阵前向投影。
+    canvas = np.zeros((96, 92, 3), dtype=np.uint8)
+    canvas[25:86, 16:76] = mark
+    x = 745
+    tilt = (x - 960) / 3000
+    transform = np.float32([[1.07, tilt, 46.25 - 46 * 1.07 - 52 * tilt], [0, 0.98, 54.5 - 56 * 0.98]])
+    front_area = cv2.warpAffine(canvas, transform, (92, 96))
+
+    slot = ui.Slot("front", 0, (x, ui.FRONT_Y), True)
+    unit = Piece("B2", "景元", 1, 0, "FR", cost=1, portrait="aa" * 32)
+    other = Piece("B3", "黑天鹅", 1, 0, "R", cost=1, portrait="bb" * 32)
+    frame = SimpleNamespace(
+        page=ui.Page.BOARD,
+        slot_portrait_matches=lambda point, prev: False,
+        crop=lambda box: front_area,
+    )
+    assert eb._matches(frame, slot, unit, mark) is True
+    assert eb._matches(frame, slot, other, other_mark) is False
