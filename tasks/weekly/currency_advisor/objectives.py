@@ -29,7 +29,7 @@ def load(path=""):
         if any(type(goals[k]) is not bool for k in ("prefer_new_cards", "prefer_new_investments")):
             raise ValueError
         groups = goals["locked_synergies"]
-        if not isinstance(groups, list) or len(groups) > 16:
+        if not isinstance(groups, list) or len(groups) > 24:
             raise ValueError
         seen = set()
         for group in groups:

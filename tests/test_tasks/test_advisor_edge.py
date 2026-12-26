@@ -2764,3 +2764,37 @@ def test_matches_bench_as_front_recovers_front_to_bench_move_from_signature():
     )
     assert eb._matches(frame, slot, unit, None) is True
     assert eb._matches(frame, slot, wrong, None) is False
+
+
+def test_detail_open_raises_view_changed_when_bench_box_opens_choice():
+    from tasks.weekly.currency_advisor import ViewChanged, edge_board as eb
+
+    slot = ui.Slot("bench", 7, (1315, 912), True)
+    board = SimpleNamespace(
+        page=ui.Page.BOARD, stage="3-7", gold=53, capacity=(10, 10),
+        shop_open=False, preparation_banner=False,
+        slots=lambda: [slot],
+        field_count_matches=lambda slots: True,
+        locked_bench_slots=(),
+        slot_mark=lambda point: np.zeros((61, 60, 3), dtype=np.uint8),
+        slot_portrait_matches=lambda point, mark: True,
+    )
+    choice = SimpleNamespace(page=ui.Page.CHOICE, stage="3-7")
+    events = []
+
+    class FakeIO:
+        def frame(self):
+            return board
+
+        def emit(self, event, **data):
+            events.append((event, data))
+
+        def inspect(self, point):
+            events.append(("inspect", point))
+
+        def wait(self, predicate, *, message, op, slot):
+            assert predicate(choice) is True
+            return choice
+
+    with pytest.raises(ViewChanged, match="选项页"):
+        eb._detail(FakeIO(), board, slot)

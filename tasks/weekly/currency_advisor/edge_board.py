@@ -203,8 +203,14 @@ def _detail(io, frame, slot):
         raise ViewChanged("打开详情前目标或棋盘已变化")
     io.emit("navigation", op="detail_open", slot=key, stage=stage, page=fresh.page.name, status="click")
     io.inspect(slot.point)
-    return io.wait(lambda f: f.stage in (None, stage) and detail_page(f) in (ui.Page.DETAIL, ui.Page.PARTNER_DETAIL),
-                   message=f"未确认打开角色详情（{key}）", op="detail_open", slot=key)
+    opened = io.wait(
+        lambda f: (f.stage in (None, stage) and detail_page(f) in (ui.Page.DETAIL, ui.Page.PARTNER_DETAIL))
+        or f.page == ui.Page.CHOICE,
+        message=f"未确认打开角色详情（{key}）", op="detail_open", slot=key,
+    )
+    if detail_page(opened) not in (ui.Page.DETAIL, ui.Page.PARTNER_DETAIL):
+        raise ViewChanged(f"打开角色详情（{key}）时切入选项页")
+    return opened
 
 
 class Roster:

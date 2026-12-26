@@ -56,6 +56,15 @@ def shop_quote(labels, local_price, *, stars, local_name=None):
     return name, price
 
 
+BOARD_TRAIT_PANEL = (60, 200, 240, 820)
+OFFICIAL_S2_TRAITS = frozenset({
+    "仙舟舰队", "奇兽花园", "幻月游戏", "星间旅人", "开拓银轨", "千星商会", "云上五骁", "星核猎手",
+    "小小巨人", "梦境交织", "少女乐队", "黄金大饭店", "追击", "持续伤害", "群攻", "连击", "击破",
+    "召唤", "欢愉", "反击", "能量", "治疗", "守护", "双龙吟", "盗火行者", "巡海游侠", "黑市主理人",
+    "机心巧匠", "幻乐之主", "连携追击", "四维狂潮", "星狩誓言", "救世主", "从师",
+})
+
+
 def trait_terms(frame, area, known=()):
     """只读取明确标注的羁绊名或已知词条，保留原始顺序。"""
     labels = sorted(frame.texts(area), key=lambda label: (label.point[1], label.point[0]))
@@ -384,10 +393,14 @@ class Frame(ui.Frame):
 
     @cached_property
     def board_traits(self):
-        """仅返回棋盘上明确标注的羁绊，未识别时为空。"""
+        """返回棋盘上明确标注的羁绊及左侧羁绊栏已识别的官方 S2 羁绊名。"""
         if self.page not in (ui.Page.BOARD, ui.Page.SHOP, ui.Page.BENCH_FULL):
             return ()
-        return self.trait_terms(ui.WHOLE)
+        seen = list(self.trait_terms(ui.WHOLE))
+        for name in self.trait_terms(BOARD_TRAIT_PANEL, OFFICIAL_S2_TRAITS):
+            if name not in seen:
+                seen.append(name)
+        return tuple(seen)
 
     def catalog_marked(self, areas):
         """仅在给定卡片区域匹配图鉴角标。"""

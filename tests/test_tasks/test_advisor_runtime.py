@@ -1186,6 +1186,25 @@ def test_invalid_opening_goals_are_rejected(bad, tmp_path):
         objectives.load(file)
 
 
+def test_objectives_accepts_up_to_24_groups_and_rejects_25(tmp_path):
+    from tasks.weekly.currency_advisor import objectives
+
+    groups_17 = [[f"羁绊{i}"] for i in range(17)]
+    file = tmp_path / "goals17.json"
+    file.write_text(json.dumps({"locked_synergies": groups_17}, ensure_ascii=False))
+    loaded = objectives.load(file)
+    assert loaded["locked_synergies"] == groups_17
+
+    groups_24 = [[f"羁绊{i}"] for i in range(24)]
+    file.write_text(json.dumps({"locked_synergies": groups_24}, ensure_ascii=False))
+    assert len(objectives.load(file)["locked_synergies"]) == 24
+
+    groups_25 = [[f"羁绊{i}"] for i in range(25)]
+    file.write_text(json.dumps({"locked_synergies": groups_25}, ensure_ascii=False))
+    with pytest.raises(AdvisorError):
+        objectives.load(file)
+
+
 def test_objectives_frozen_per_match_and_low_hp_hides_collection(journal, monkeypatch, tmp_path):
     from tasks.weekly.currency_advisor.entry import _session_settings
     from tasks.weekly.currency_advisor.session import Lease

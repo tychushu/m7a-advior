@@ -652,3 +652,19 @@ def test_card_role_ignores_bright_outlined_hollow_square():
     # 下方亮框空心块（后台不推荐）：顶底亮边 191，左右 1px 亮边 190，内部深暗 (8, 9, 11)
     draw.rectangle((left, y - 43, left + 8, y - 35), fill=(8, 9, 11), outline=(191, 191, 191))
     assert Frame(image, ()).card_role(Slot("bench", 0, (x, y), True)) == (True, False)
+
+
+def test_board_traits_reads_left_panel_official_s2_traits(monkeypatch):
+    image = Image.new("RGB", (1920, 1080), (35, 30, 74))
+    frame = Frame(image, (
+        Label("双龙吟", (142, 250)),
+        Label("1/2", (131, 284)),
+        Label("群攻", (131, 586)),
+        Label("开拓银轨", (154, 670)),
+        Label("获得额外连击", (150, 720)),
+        Label("黄金大饭店", (900, 300)),  # 左侧羁绊栏外，不应混入
+    ))
+    monkeypatch.setitem(frame.__dict__, "page", Page.BOARD)
+    assert frame.board_traits == ("双龙吟", "群攻", "开拓银轨")
+    monkeypatch.setitem(frame.__dict__, "page", Page.SHOP)
+    assert frame.board_traits == ("双龙吟", "群攻", "开拓银轨")
