@@ -69,6 +69,33 @@ def test_blank_background_is_not_unknown_equipment():
     assert edge_items.inventory(frame) == (((1844, 325), None),)
 
 
+def test_s2_extra_atlas_matches_both_full_and_inventory_zoom():
+    import cv2
+    from tasks.weekly import currency_wars_ui as ui
+
+    atlas = ui.template("screen/currency_wars/s2_extra_equipment.png")
+    for index, name in enumerate(ui.EXTRA_EQUIPMENT):
+        art = atlas[:, index * 64:(index + 1) * 64]
+        for size in (48, 67):
+            scaled = cv2.resize(art, (size, size), interpolation=cv2.INTER_AREA)
+            offset = (size - 48) // 2
+            mark = scaled[offset:offset + 48, offset:offset + 48]
+            assert ui.equipment_name(mark, a820=True) == name
+
+
+def test_r9v_double_knife_requires_identified_product_for_partial():
+    knife, product = "折叠小刀", "碎星斩舰刀"
+    other = ("光能电池", "掩体生成枪", "未知成品", "未知成品", "未知成品")
+    before = dict(stage="3-4", page="BOARD", inventory=[knife, knife, *other],
+                  recipes=[[knife, knife, product]], tools=[],
+                  pieces=[dict(slot="F2", name="银狼LV.999", stars=2, gear=2)])
+    op = Op("craft", (knife, knife, "F2"))
+    for observed in ("未知成品", "战场进化手册", product):
+        after = NS(stage="3-4", page="BOARD", inventory=(*other, observed), tools=(),
+                   pieces=(NS(**before["pieces"][0]),))
+        assert edge_items.receipt(op, before, after) == ("partial" if observed == product else "unknown")
+
+
 def test_privileged_dice_template_does_not_collide_with_regular_dice():
     from tasks.weekly import currency_wars_ui as ui
 

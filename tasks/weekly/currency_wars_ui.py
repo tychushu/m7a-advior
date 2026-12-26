@@ -305,16 +305,16 @@ def _equipment_icon_patterns():
              ("随便骰子·特权", "s2_live_privileged_dice.png"),
              (BLUE_DIAMOND, "s2_live_blue_diamond.png"))
     extra = template("screen/currency_wars/s2_extra_equipment.png")
-    arts = [(name, template(f"screen/currency_wars/{path}")) for name, path in icons]
-    arts += [(name, extra[:, index * 64:(index + 1) * 64]) for index, name in enumerate(EXTRA_EQUIPMENT)]
+    arts = [(name, template(f"screen/currency_wars/{path}"), False) for name, path in icons]
+    arts += [(name, extra[:, index * 64:(index + 1) * 64], True) for index, name in enumerate(EXTRA_EQUIPMENT)]
     patterns = {}
-    for name, art in arts:
+    for name, art, from_atlas in arts:
         images = tuple(cv2.resize(art, (size, size), interpolation=cv2.INTER_AREA) for size in (32, 36, 40))
         if name in ("反螺旋舞步", "蓄能帆", "生命之环"):
             # 以内侧图案定位，给装备格内的少量偏移留出余量。
             images += (images[-1][5:-5, 5:-5], images[-1][8:-8, 8:-8])
-        if name.endswith("星徽") or name in ("冷笑话引擎", "动能激发剑", "很硬的甲", "痛觉阻断芯片", "永动机", "杀红眼"):
-            # 使用背包中放大后的内部图案，避开角标和裁切边缘。
+        if from_atlas or name.endswith("星徽") or name in ("冷笑话引擎", "痛觉阻断芯片", "永动机"):
+            # 扩展图集的同规格图标共用背包放大比例。保留原图匹配，内部裁切避开角标。
             inventory_art = cv2.resize(art, (56, 56), interpolation=cv2.INTER_AREA)
             images += (inventory_art[10:-10, 10:-10], inventory_art[14:-14, 14:-14])
         patterns[name] = (*patterns.get(name, ()), *images)
