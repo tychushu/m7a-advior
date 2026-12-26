@@ -11,13 +11,18 @@ from .affixes import parse_affixes
 from .perception import normalize_name
 
 
+def _is_shop_special_item(name: str) -> bool:
+    return bool(name and (
+        name in ui.WEAPON_BOXES
+        or name.startswith(("阿哈·", "开拓·", "幻月·"))
+        or any(name.endswith(box) for box in ui.WEAPON_BOXES)
+    ))
+
+
 def shop_quote(labels, local_price, *, stars, local_name=None):
     """核对同列姓名与报价。独立报价与整行冲突时保留未知。"""
     labels = sorted(labels, key=lambda label: label.point[0])
     price = int(local_price) if re.fullmatch(r"[1-9]\d?", local_price or "") else None
-    legal = {1: range(1, 6), 2: range(3, 16, 3), 3: range(9, 46, 9)}.get(stars, ())
-    if price is not None and price not in legal:
-        return None
     # 整行 OCR 可能在姓名后多出独立的“+”。仅有合法局部报价时移除，仍核对姓名中的报价。
     if price is not None and len(labels) == 2 and labels[-1].text == "+":
         labels = labels[:-1]
@@ -30,7 +35,7 @@ def shop_quote(labels, local_price, *, stars, local_name=None):
     elif match := re.search(r"(?<=[\u3400-\u9fff])[A-Za-z?？]?(\d{1,2})$", text):
         observed = int(match[1])
         text = text[:match.start()]
-    if stars != 1 and price is None or observed is not None and observed not in legal:
+    if stars != 1 and price is None:
         return None
     if observed is not None:
         if price is not None and price != observed:
@@ -53,6 +58,12 @@ def shop_quote(labels, local_price, *, stars, local_name=None):
         if fragment and fragment not in reread:
             return None
         name = reread
+    if stars == 1 and _is_shop_special_item(name):
+        legal = range(1, 21)
+    else:
+        legal = {1: range(1, 6), 2: range(3, 16, 3), 3: range(9, 46, 9)}.get(stars, ())
+    if price not in legal:
+        return None
     return name, price
 
 

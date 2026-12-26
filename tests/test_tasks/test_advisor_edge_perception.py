@@ -217,6 +217,14 @@ def test_shop_offers_resolves_downscaled_price_misread_only_on_three_crop_consen
     assert misplaced_frame.offers == ()
 
 
+def test_shop_quote_accepts_aha_special_crate_price_six_and_keeps_regular_cap():
+    assert shop_quote(labels("阿哈·简易武装箱"), "6", stars=1) == ("阿哈·简易武装箱", 6)
+    assert shop_quote(labels("阿哈·进阶武装箱", "12"), "12", stars=1) == ("阿哈·进阶武装箱", 12)
+    assert shop_quote(labels("阿哈·简易武装箱", "25"), "25", stars=1) is None
+    assert shop_quote(labels("阿哈·简易武装箱", "6"), "8", stars=1) is None
+    assert shop_quote(labels("飞霄"), "6", stars=1) is None
+
+
 def test_r3_shop_catalog_preserves_visual_column():
     image = Image.new("RGB", (1920, 1080), (35, 30, 74))
     marker = Image.open("assets/images/screen/currency_wars/new.png")

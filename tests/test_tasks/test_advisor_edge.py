@@ -3561,3 +3561,31 @@ def test_hack_confirm_supports_replace_label_after_selection():
 
     assert edge_events._confirm(make_frame(True)) is None
     assert edge_events._confirm(make_frame(False)) == btn
+
+
+def test_shop_buy_special_crate_verifies_item_choice_overlay():
+    from dataclasses import replace
+    from tasks.weekly.currency_advisor.backend import economic_receipt
+    from tasks.weekly.currency_advisor.protocol import Op
+    from tasks.weekly.currency_advisor.snapshot import Snapshot
+
+    before = {
+        "page": "SHOP",
+        "stage": "2-7",
+        "gold": 41,
+        "level": 8,
+        "exp": [17, 72],
+        "shop": [
+            {"column": 1, "name": "万敌", "cost": 2, "stars": 1},
+            {"column": 5, "name": "阿哈·简易武装箱", "cost": 6, "stars": 1},
+        ],
+    }
+    after = Snapshot(
+        "2-7", 35, 54, 8, (17, 72), None, None, None, None,
+        page="CHOICE", choices=("轮滑鞋", "光能电池", "和平手枪"),
+        choice_kind="阿哈·简易武装箱", allowed=("pick",),
+    )
+    assert economic_receipt(Op("b", 5), before, after) == "verified"
+    assert economic_receipt(Op("b", 1), before, after) == "unknown"
+    assert economic_receipt(Op("b", 5), before, replace(after, gold=36)) == "unknown"
+    assert economic_receipt(Op("b", 5), before, replace(after, choices=())) == "unknown"

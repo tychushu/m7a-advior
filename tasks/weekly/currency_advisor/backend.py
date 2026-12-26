@@ -59,6 +59,20 @@ def economic_receipt(op: Op, before: dict, after: Snapshot) -> Outcome:
                     and (expected_name is None or bought["name"] == expected_name)):
                 return "verified"
             return "unknown"
+        if after.page == "CHOICE":
+            from ..currency_wars_ui import ITEM_CHOICES
+            from .edge_perception import _is_shop_special_item
+            bought = next((c for c in before["shop"] if c["column"] == op.arg), None)
+            spent = before["gold"] - after.gold
+            level_ok = after.level is None or before.get("level") is None or after.level == before["level"]
+            exp_ok = (after.exp is None or before.get("exp") is None
+                      or list(after.exp) == list(before["exp"]))
+            if (bought and _is_shop_special_item(bought["name"])
+                    and after.choice_kind in ITEM_CHOICES
+                    and spent == bought["cost"] and level_ok and exp_ok
+                    and after.choices and "pick" in after.allowed):
+                return "verified"
+            return "unknown"
     if op.code == "xp" and before["page"] == "BENCH_FULL" and after.page == "BOARD":
         after = replace(after, page="BENCH_FULL")
     if (after.stage != before["stage"] or after.page != before["page"]

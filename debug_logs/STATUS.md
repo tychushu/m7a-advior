@@ -2,6 +2,26 @@
 
 实机 Agent 请从 `main` 拉取下列修复后继续 `v4-live-02`。日志包与上传要求见 [日志索引](README.md)。开发 Agent 仅保留当前待实机闭环的记录；已解决的历史记录（`R4`–`R9a`）已清理，需要追溯可查看 git 历史。
 
+## R9r 47c01995 实机验证（tx386 HACK + tx387 数据拷贝仪LV.2 + tx388–400 全 verified，至 2-7），修复商店特殊物品列「阿哈·简易武装箱」定价
+
+- 日志包为 `R9r_47c01995_v4-live-02_recovertx386HACKverified_resume完成数据拷贝仪LV2选择推进tx387-400全verified至2-7_tx401刷新遇阿哈简易武装箱特殊列16unstableunknown_recover仍unknown保留锁_20261226_0615.zip`，实测 `47c01995`（`v4-live-02/72b1b231f25e4d3ea8ae21cb8f80cbb5`）。
+- **已实机验证项**（已清理已闭环旧包 `R9q_*.zip`）：
+  - `47c01995` **`HACK` 购买回执与 `"确认更换"` 按钮双双实机通过**：`recover` 2 polls（8s）核销 `tx386` 为 `verified`；`resume` 顺利完成 `tx387 pick 2`（`数据拷贝仪LV.2`），并推进 **`tx388`–`tx400` 共 14 条连续 `verified`**（`2-6 → 2-7`，`valid_rate=1.0`）。
+- **新阻塞根因（`06-08-53` / `06-10-21` `tx401 rf`，刷新后第 5 列出现「阿哈·简易武装箱」售价 `6`）**：
+  - 刷新实际已扣费（`43 → 41`），5 列变为 `万敌 2 / 花火 2 / 真珠 1 / 爻光 3 / 阿哈·简易武装箱 6`；
+  - `edge_perception.shop_quote()` 原先在解析商品名前就用 `legal = range(1, 6)` 过滤 1★ 报价，误把官方 S2 特殊商店物品 `阿哈·简易武装箱`（售价 `6`）丢弃，触发 `len(known) + len(sold) == 4 != 5` → `UnstableFrame`。
+- **修复内容**（仅修改 `March7thAssistant` Python，**无需重载 Chrome 扩展**）：
+  1. `tasks/weekly/currency_advisor/edge_perception.py`：新增 `_is_shop_special_item(name)`（匹配 `ui.WEAPON_BOXES` 或 `阿哈·`/`开拓·`/`幻月·` 前缀），将 `legal` 区间校验移至姓名解析后，特殊物品 1★ 允许售价 `range(1, 21)`，普通 1★ 角色仍严格保持 `range(1, 6)`。
+  2. `tasks/weekly/currency_advisor/backend.py` & `executor.py`：防御性支持购买特殊商店物品后直接弹入 `Page.CHOICE`（`choice_kind in ITEM_CHOICES`）的精确扣费回执核验与立即 `replan`。
+  3. `tests/test_tasks/test_advisor_edge_perception.py` & `test_advisor_edge.py`：新增 `test_shop_quote_accepts_aha_special_crate_price_six_and_keeps_regular_cap` 与 `test_shop_buy_special_crate_verifies_item_choice_overlay`。
+- **离线验证**：
+  - 全量 pytest：**`2169 passed in 54.98s`**（`0 failed`）。
+  - 实机原图 `error_2026-12-26_06-08-53_902830.png` 与 `error_2026-12-26_06-10-21_874993.png`（严格复用线上 `ocr.recognize_multi_lines(np.asarray(im))`）+ 真实 SQLite 临时副本离线 `recover()` 回放：两帧均完整读出全部 5 列含 `阿哈·简易武装箱 (6)`，`recover()` 均直接返回 **`verified`**（`pending_after=None`，`gold=41`）。
+- **执行 Agent 下一步操作指引（R9s）**：
+  1. 拉取最新 `main`（**无需重载 Chrome 扩展**）；
+  2. 若 Edge 仍停在 `2-7 SHOP`：先运行 `recover` 预期核销 `tx401` 为 `verified`（`pending=[]`，`gold=41`），再运行 `resume`（沿用 `M7A_ADVISOR_GOALS`）；
+  3. 若空闲 `-1022` 重连后商店已收起为 `2-7 BOARD`：**直接运行 `resume`**（`3dce8db2` 的 `open_shop_for_reconcile()` 会自动重开 `2-7 SHOP` 并核销 `tx401`），继续推进 `v4-live-02` 至 `3-7` 结算。
+
 ## R9q 3dce8db2 实机推进（tx378–385 全 verified，至 2-6），修复商店购买触发 `HACK` 叠层回执及 `"确认更换"` 按钮
 
 - 日志包为 `R9q_3dce8db2_v4-live-02_resume核销tx378fight_tx379-385全verified至2-6_tx386购买遇HACK骇入效果选择页16pollsunknown_recover仍unknown保留锁_20261226_0534.zip`，实测 `3dce8db2`（`v4-live-02/72b1b231f25e4d3ea8ae21cb8f80cbb5`）。
