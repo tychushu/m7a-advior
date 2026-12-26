@@ -202,6 +202,33 @@ def test_board_shop_preflight_and_post_tap_supply_choice(monkeypatch, case):
         assert driver._tap.call_count == 1
 
 
+@pytest.mark.parametrize("case", ["before", "after", "selected", "marked", "wrong_stage", "incomplete", "plan"])
+def test_r9u_investment_interrupt(monkeypatch, case):
+    from tasks.weekly.currency_advisor import preparation
+
+    monkeypatch.setattr(preparation, "sleep", lambda _: None)
+    board = frame(Page.BOARD, preparation_banner=False, gold=32, shop_open=False,
+                  find=lambda *a, **kw: Label("商店", (1624, 982)))
+    board.stage = "3-2"
+    choice = SimpleNamespace(
+        page=Page.CHOICE, stage="3-3" if case == "wrong_stage" else None, choice="请选择投资策略",
+        investment_confirm=lambda **kw: case == "selected",
+        investment_card_point=lambda i: (400 + i * 500, 400),
+        find=lambda *a, **kw: case == "marked",
+        investment_titles=lambda: ("临时工合约", "治疗星徽套组", None if case == "incomplete" else "采购专员·彩"),
+    )
+    frames = [] if case == "before" else [board]
+    tap = Mock()
+    capture = Mock(side_effect=lambda: frames.pop() if frames else choice)
+    if case in ("before", "after"):
+        assert preparation.switch_panel(capture, tap, board, shop=True, allow_encounter=True) is choice
+        assert capture.call_count == 2 + int(case == "after")
+    else:
+        with pytest.raises(AdvisorError):
+            preparation.switch_panel(capture, tap, board, shop=True, allow_encounter=case != "plan")
+    assert tap.call_count == int(case != "before")
+
+
 def test_supply_intro_banner_sets_preparation_banner_only_below_header():
     from tasks.weekly.currency_advisor.edge_perception import Frame
     from PIL import Image

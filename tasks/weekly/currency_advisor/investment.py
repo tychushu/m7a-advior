@@ -48,11 +48,15 @@ def _outline(before, frame):
     return columns
 
 
+def has_preselection(frame):
+    return bool(frame.investment_confirm(enabled_only=True) or _marked(frame))
+
+
 def submit(index, before, frame, io, options, changed):
     groups = frame.investment_groups
     target = set(groups[index - 1])
     initial = options(frame)
-    if frame.investment_confirm(enabled_only=True) or _marked(frame):
+    if has_preselection(frame):
         raise NotSent("投资已有预选，未覆盖或提交，请核对当前目标")
     io.click(initial[index - 1][1])
     previous = None

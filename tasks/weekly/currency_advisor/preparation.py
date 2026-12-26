@@ -54,7 +54,39 @@ def switch_panel(capture, tap, current, *, shop, validate=None, emit=silent, all
         selection = f.supply_selection() if hasattr(f, "supply_selection") else None
         return bool(selection and selection[0] == 0 and selection[1] >= 1)
 
+    def investment_interrupt():
+        nonlocal polls, frame
+        if not (allow_encounter and shop and frame.page == ui.Page.CHOICE
+                and frame.choice in ui.INVESTMENT_CHOICES):
+            return False
+        from .investment import has_preselection
+
+        # 投资卡片展开后可遮住节点号。只交还主循环，不补点、不代选。
+        title = frame.choice
+        previous = None
+        for attempt in range(7):
+            if attempt:
+                sleep(0.20)
+                polls += 1
+                frame = capture()
+            if frame.page != ui.Page.CHOICE or frame.choice != title or frame.stage not in (None, stage):
+                break
+            if has_preselection(frame):
+                break
+            titles = frame.investment_titles()
+            if len(titles) == len(ui.INVESTMENT_CENTERS) and all(titles):
+                if previous == titles:
+                    trace("investment")
+                    return True
+                previous = titles
+            else:
+                previous = None
+        trace("unconfirmed")
+        raise AdvisorError("开店期间投资选项未稳定、已有预选或节点变化，停止补点")
+
     frame = capture()
+    if investment_interrupt():
+        return frame
     if allow_encounter and shop and frame.page == ui.Page.CHOICE and frame.choice == "遭遇节点":
         # 进节点时棋盘可能只闪现一帧。遭遇动画先显示标题，卡片出现时节点号已被遮挡。
         # 尚未点击商店，只等本页加载。已派发输入或执行计划中切页不能走此分支。
@@ -96,10 +128,14 @@ def switch_panel(capture, tap, current, *, shop, validate=None, emit=silent, all
         if attempt == 2:
             polls += 1
             frame = capture()
+            if investment_interrupt():
+                return frame
             if stable(frame, target):
                 sleep(0.12)
                 polls += 1
                 frame = capture()
+                if investment_interrupt():
+                    return frame
                 if stable(frame, target):
                     trace("verified")
                     return frame
@@ -115,6 +151,8 @@ def switch_panel(capture, tap, current, *, shop, validate=None, emit=silent, all
             sleep(0.20)
             polls += 1
             frame = capture()
+            if investment_interrupt():
+                return frame
             if stable(frame, target):
                 hits += 1
                 if hits == 2:

@@ -31,6 +31,19 @@ def test_shop_quote_uses_visible_prices(texts, price, stars, expected):
     assert shop_quote(labels(*texts), price, stars=stars) == expected
 
 
+def test_r9u_numeric_name_coin_noise_requires_local_name_and_price(monkeypatch):
+    name = "银狼LV.999"
+    noisy = labels(name, "Y")
+    for price, local in ((None, name), ("3", None), ("3", "银狼LV.99"), ("7", name)):
+        assert shop_quote(noisy, price, stars=1, local_name=local) is None
+    assert shop_quote(labels(name, "4"), "3", stars=1, local_name=name) is None
+    image = Image.new("RGB", (1920, 1080), (35, 30, 74))
+    frame = Frame(image, (*noisy, Label(name, (717, 306)), Label("3", (858, 306))))
+    crops = {(575, 282, 612, 333): "3", (379, 288, 537, 324): name}
+    monkeypatch.setattr(frame, "read_local", lambda area, **kw: crops.get(area))
+    assert [(o.column, o.name, o.cost) for o in frame.offers] == [(0, name, 3), (1, name, 3)]
+
+
 def test_shop_preserves_visual_column_and_two_star_quote(monkeypatch):
     image = Image.new("RGB", (1920, 1080), (35, 30, 74))
     marker = Image.open("assets/images/screen/currency_wars/s2_shop_two_star.png")

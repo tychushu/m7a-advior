@@ -26,6 +26,13 @@ def shop_quote(labels, local_price, *, stars, local_name=None):
     # 整行 OCR 可能在姓名后多出独立的“+”。仅有合法局部报价时移除，仍核对姓名中的报价。
     if price is not None and len(labels) == 2 and labels[-1].text == "+":
         labels = labels[:-1]
+    # R9u：数字结尾的姓名后，金币图标偶尔独立成 Y。只有本列姓名和
+    # 价格分别复读成功才移除，不能把 LV.999 的数字当作报价。
+    if (price is not None and len(labels) == 2 and labels[-1].text == "Y"
+            and labels[0].text[-1:].isdigit()):
+        if not local_name or normalize_name(labels[0].text) != normalize_name(local_name):
+            return None
+        labels = labels[:-1]
     text = "".join(label.text for label in labels)
     # 独立数字框优先，整框合并时只识别汉字后紧邻的报价。
     observed = None

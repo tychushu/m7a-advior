@@ -1,6 +1,6 @@
 """M7A Edge 适配。抓帧不依赖输入，写能力通过 edge_backend 显式创建。"""
 
-from dataclasses import replace
+from dataclasses import fields, replace
 import re
 from time import monotonic, sleep
 
@@ -126,7 +126,10 @@ def _visible(frame, roster=None):
         sold = tuple(i + 1 for i in range(5) if frame.shop_slot_empty(i))
         known = {c.column for c in state.shop}
         if known.intersection(sold) or len(known) + len(sold) != 5:
-            raise UnstableFrame("有商品列无法确认，已停止操作")
+            missing = set(range(1, 6)) - known - set(sold)
+            columns = sorted(missing | known.intersection(sold))
+            raise UnstableFrame("有商品列无法确认，已停止操作",
+                                diagnosis="shop_columns_" + "_".join(map(str, columns)))
         counts = {int(m[1]) for label in frame.texts(ui.SHOP_REFRESH)
                   if (m := re.fullmatch(r"免费刷新[（(]?(\d{1,2})次?[)）]?", label.text))}
         free = getattr(frame, "shop_free_refreshes", next(iter(counts)) if len(counts) == 1 else None)
@@ -187,10 +190,13 @@ class EdgeReader:
         numeric = ("gold", "hp", "level", "refresh_cost")
         latest = samples[-1][1]
         votes = {key: vote_numeric((sig, getattr(state, key)) for sig, state in samples) for key in numeric}
-        if any(replace(state, **votes) != replace(latest, **votes) for _, state in samples):
-            raise UnstableFrame("盘面正在变化，请等待界面稳定")
-        if any(votes[k] != getattr(latest, k) for k in numeric):
-            raise UnstableFrame("最新帧与多帧读数不符")
+        changed = [f.name for f in fields(latest) if f.compare and f.name not in numeric
+                   and any(getattr(state, f.name) != getattr(latest, f.name) for _, state in samples)]
+        if changed:
+            raise UnstableFrame("盘面正在变化，请等待界面稳定", diagnosis="changed_" + "_".join(changed))
+        mismatch = [k for k in numeric if votes[k] != getattr(latest, k)]
+        if mismatch:
+            raise UnstableFrame("最新帧与多帧读数不符", diagnosis="vote_" + "_".join(mismatch))
         return latest
 
 

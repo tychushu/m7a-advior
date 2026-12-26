@@ -263,10 +263,11 @@ class MatchFlow:
                     raise
                 runtime.refresh()
                 continue
-            except UnstableFrame:
+            except UnstableFrame as exc:
                 if self.db.pending() or self.db.interrupted_swap():
                     raise
-                runtime.session.emit("replan", page=page, stage=view.stage, trigger="unstable_frame")
+                runtime.session.emit("replan", page=page, stage=view.stage, trigger="unstable_frame",
+                                     diagnosis=exc.diagnosis)
                 runtime.refresh()
                 continue
             changes = reward_returns = 0
