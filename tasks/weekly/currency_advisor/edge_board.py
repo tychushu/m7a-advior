@@ -519,7 +519,9 @@ class Roster:
             return None
         gear = frame.card_equipment(slot)
         unit = (self._unique_moved_match(frame, slot, matches, stars, gear)
-                if len(matches) > 1 and frame.page == ui.Page.BOARD and key not in self.entries and not self.overflow
+                if len(matches) > 1 and frame.page == ui.Page.BOARD
+                and (key not in self.entries or self.entries[key][0].name != matches[0].name)
+                and not self.overflow
                 else None)
         if unit is not None:
             pass

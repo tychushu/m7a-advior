@@ -3117,3 +3117,49 @@ def test_hack_move_receipt_and_front_swap_recovery(tmp_path):
         assert recover(FakeBackend(), db, "m", check=lambda: None, wait=Wait(0, 0, 4)) == "verified"
         assert db.pending() is None
         assert db.interrupted_swap() is None
+
+
+def test_identify_resolves_unique_moved_duplicate_into_slot_vacated_by_other_unit(monkeypatch):
+    from tasks.weekly.currency_advisor import edge_board as eb
+    from tasks.weekly.currency_advisor.snapshot import Piece
+
+    f1_old = Piece("F1", "景元", 1, 1, "FR", equipment=("幸运星",), cost=1, portrait="aa" * 32)
+    b1 = Piece("B1", "托帕&账账", 1, 1, "FR", equipment=("折叠小刀",), cost=1, portrait="bb" * 32)
+    b4 = Piece("B4", "托帕&账账", 3, 0, "FR", cost=1, portrait="cc" * 32)
+    roster = eb.Roster()
+    roster.stage = "1-6"
+    roster.overflow = False
+    roster.entries = {"F1": (f1_old, object()), "B1": (b1, object()), "B4": (b4, object())}
+
+    s_f1 = ui.Slot("front", 0, (745, ui.FRONT_Y), True)
+    s_b1 = ui.Slot("bench", 0, (440, 912), True)
+    s_b4 = ui.Slot("bench", 3, (815, 912), False)
+    monkeypatch.setattr(
+        eb, "_matches",
+        lambda frame, slot, unit, mark: (slot.point == s_f1.point and unit.name == "托帕&账账")
+        or (slot.point == s_b1.point and unit.slot == "B1"),
+    )
+
+    def make_frame(*, b4_occ=False, b1_occ=True):
+        slots = [s_f1, ui.Slot("bench", 0, s_b1.point, b1_occ), ui.Slot("bench", 3, s_b4.point, b4_occ)]
+        stars = {s_f1.point: 3, s_b1.point: 1, s_b4.point: 3}
+        gear = {s_f1.point: 0, s_b1.point: 1, s_b4.point: 0}
+        return SimpleNamespace(
+            stage="1-6",
+            page=ui.Page.BOARD,
+            shop_open=False,
+            preparation_banner=False,
+            slots=lambda: slots,
+            field_count_matches=lambda s: True,
+            locked_bench_slots=(),
+            card_stars=lambda s, **kw: stars.get(s.point),
+            card_cost=lambda s: 1,
+            card_role=lambda s: (True, True),
+            card_equipment=lambda s: gear.get(s.point, 0),
+        )
+
+    got = roster.identify(make_frame(), s_f1)
+    assert got is not None and got.slot == "F1" and got.name == "托帕&账账"
+    assert got.stars == 3 and got.gear == 0
+    assert roster.identify(make_frame(b4_occ=True), s_f1) is None
+    assert roster.identify(make_frame(b1_occ=False), s_f1) is None

@@ -86,6 +86,7 @@ def _silver_equipment_boxes(strip):
     """基础装备的灰银框有透视倾斜。核实闭合边框、内孔和深色底上的图案。"""
     import cv2
 
+    seen = []
     silver = np.uint8((strip.min(axis=2) >= 95) & (np.ptp(strip, axis=2) <= 65))
     contours, hierarchy = cv2.findContours(silver, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
     for i, contour in enumerate(contours):
@@ -100,11 +101,13 @@ def _silver_equipment_boxes(strip):
         inner = strip[y + 4:y + h - 4, x + 4:x + w - 4]
         if parent >= 0:
             if (inner.max(axis=2) < 95).mean() >= 0.20 and inner.std(axis=(0, 1)).max() >= 24:
+                seen.append((x, x + w))
                 yield x, x + w
             continue
         hole = hierarchy[0, i, 2]
         if (hole >= 0 and cv2.contourArea(contours[hole]) >= w * h * 0.60
                 and (inner.max(axis=2) < 95).mean() >= 0.20 and inner.std(axis=(0, 1)).max() >= 24):
+            seen.append((x, x + w))
             yield x, x + w
             continue
         # 浅金/香槟边框配浅色高对比度成品图标（如追逐星辰）时，内部亮色与边框在 silver 掩码中连通而无深色内孔。
@@ -116,6 +119,30 @@ def _silver_equipment_boxes(strip):
         if (edges_closed and inner.std(axis=(0, 1)).max() >= 35
                 and np.ptp(inner, axis=2).max() >= 80
                 and (np.ptp(inner, axis=2) >= 40).mean() >= 0.15):
+            seen.append((x, x + w))
+            yield x, x + w
+    # 浅金/暖香槟边框带层数角标的成品（如反重力皮靴左下「0」）：上边 ptp 可达 85–90 且角标深色描边会把外框切成 C 形。
+    warm = np.uint8((strip.min(axis=2) >= 95) & (np.ptp(strip, axis=2) <= 90))
+    contours, _ = cv2.findContours(warm, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    for contour in contours:
+        x, y, w, h = cv2.boundingRect(contour)
+        if not (34 <= w <= 44 and 32 <= h <= 42 and abs(w - h) <= 7 and 19 <= y + h / 2 <= 32):
+            continue
+        if cv2.contourArea(cv2.convexHull(contour)) < w * h * 0.80:
+            continue
+        cx = x + w / 2
+        if any(abs((lo + hi) / 2 - cx) <= 8 for lo, hi in seen):
+            continue
+        box_mask = warm[y:y + h, x:x + w] > 0
+        edges_closed = (box_mask[:3, 4:-4].any(axis=0).mean() >= 0.85
+                        and box_mask[-3:, 4:-4].any(axis=0).mean() >= 0.85
+                        and box_mask[4:-4, :3].any(axis=1).mean() >= 0.85
+                        and box_mask[4:-4, -3:].any(axis=1).mean() >= 0.85)
+        inner = strip[y + 4:y + h - 4, x + 4:x + w - 4]
+        if (edges_closed and inner.std(axis=(0, 1)).max() >= 35
+                and np.ptp(inner, axis=2).max() >= 80
+                and (np.ptp(inner, axis=2) >= 40).mean() >= 0.15):
+            seen.append((x, x + w))
             yield x, x + w
 
 

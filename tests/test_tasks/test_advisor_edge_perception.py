@@ -695,3 +695,22 @@ def test_board_traits_normalizes_ocr_alias_and_shop_read_visible_keeps_traits(mo
     monkeypatch.setitem(shop_frame.__dict__, "level", 3)
     state = adapter.read_visible(shop_frame)
     assert state.page == "SHOP" and state.traits == ("云上五骁", "召唤")
+
+
+def test_equipment_count_recognizes_warm_champagne_border_with_stack_badge():
+    image = Image.new("RGB", (1920, 1080), (68, 50, 145))
+    draw = ImageDraw.Draw(image)
+    x, y = 745, 405
+    center = round(x + (x - 960) * 0.04)
+    left, top, right, bottom = center - 19, y + 60, center + 19, y + 96
+    # 暖香槟金顶边 (ptp=83) + 灰香槟侧/底边，左下角模拟「0」层数角标 2px 暗描边缺口。
+    draw.rectangle((left, top, right, bottom), fill=(65, 45, 55), outline=(180, 165, 160), width=2)
+    draw.rectangle((left, top, right, top + 2), fill=(242, 213, 159))
+    draw.rectangle((left + 1, bottom - 3, left + 3, bottom + 1), fill=(68, 50, 145))
+    draw.rectangle((left + 8, top + 8, right - 8, bottom - 8), fill=(175, 65, 95))
+    draw.ellipse((left + 12, top + 12, right - 12, bottom - 12), fill=(235, 225, 215))
+    assert Frame(image, ()).card_equipment(Slot("front", 0, (x, y), True)) == 1
+
+    # 低对比度纯色内部不应误判为装备。
+    draw.rectangle((left + 3, top + 3, right - 3, bottom - 3), fill=(120, 120, 125))
+    assert Frame(image, ()).card_equipment(Slot("front", 0, (x, y), True)) == 0
