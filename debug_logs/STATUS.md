@@ -2,6 +2,28 @@
 
 实机 Agent 请从 `main` 拉取下列修复后继续 `v4-live-02`。日志包与上传要求见 [日志索引](README.md)。开发 Agent 仅保留当前待实机闭环的记录；已解决的历史记录（`R4`–`R9a`）已清理，需要追溯可查看 git 历史。
 
+## R9m 1e4a3bae 实机验证（tx329 verified + tx330–348 连续 19 条 verified），修复 2-3「补给阶段」CHOICE 打断 `shop_open`
+
+- 日志包为 `R9m_1e4a3bae_v4-live-02recovertx329verified清锁_resume推进1-9至2-3_tx330-348全verified_2-3补给阶段CHOICE阻断shopopen保留现场_20261226_0346.zip`，实测 `1e4a3bae`（`v4-live-02/72b1b231f25e4d3ea8ae21cb8f80cbb5`）。
+- **已实机验证项**（已清理同锁旧包 `R9l_*.zip`）：
+  - `1e4a3bae` P0 暖香槟边框单边容错实机通过：`recover` 直接核销 `tx329` 为 `verified` 并清锁（`F1 stars=3, gear=3`）；
+  - `resume` 连续推进 **`tx330`–`tx348` 共 19 条全部 `verified`**（`1-9 → 2-3`，顾问 7 次请求 `valid_rate=1.0`，零感知锁，`pending=[]`）。
+- **新阻塞根因（`03-44-28` `2-3` 节点入场「补给阶段」CHOICE 打断 `shop_open`，无 pending 交易）**：
+  - 2-2 战斗结算返回 `2-3 BOARD` 后，`prepare_board(visit_shop=True)` 于 `03:44:25` 点击商店 `(1624, 982)`，约 1 秒后入场动画「补给阶段 / 粉丝礼物，正在送达！」切换为 `Page.CHOICE`（`choice='补给阶段'`, `stage='2-3'`, `supply_selection=(0, 1)`）；
+  - `preparation.switch_panel()` 原先仅对点击前的「遭遇节点」放行交还主循环，遇到「补给阶段」直接抛 `AdvisorError("切换商店时已离开原备战页面（CHOICE），停止补点")`；
+  - `edge_choices.read_choice()` 本身已能完整识别该 5 列补给界面（`('景元 / 轮滑鞋', '长夜月 / 光能电池', '火花 / 以太钻头', '刻律德菈 / 量产型装甲', '桂乃芬 / 和平手枪')`）。
+- **修复内容**（仅修改 `March7thAssistant` Python，**无需重载 Chrome 扩展**）：
+  1. `tasks/weekly/currency_wars_ui.py`：`Frame.preparation_banner` 新增中屏入场横幅检测 `self.has("粉丝礼物", "补给阶段", area=(580, 220, 1385, 558), contains=True)`（`top=220` 严格避开 `Page.CHOICE` 标题 `y≈162`），避免在补给入场动画期间误点商店。
+  2. `tasks/weekly/currency_advisor/preparation.py`：`switch_panel()` 在 `allow_encounter and shop` 下新增点击前/点击后同节点「补给阶段」交还分支，仅在 `supply_layout` 就绪且 `supply_selection() == (0, >=1)` 时交还 `MatchFlow` 进入 `choice_pick`；已选中（如 `(1, 1)`）、错节点或其他 `CHOICE` 仍严格抛 `AdvisorError`。
+  3. `tests/test_tasks/test_advisor_integration.py`：新增 `test_board_shop_preflight_and_post_tap_supply_choice` 与 `test_supply_intro_banner_sets_preparation_banner_only_below_header`。
+- **离线验证**：
+  - 全量 pytest：**`2159 passed in 46.48s`**（`0 failed`）。
+  - 实机原图 `error_2026-12-26_03-44-28_474650.png` 离线校验：`preparation_banner=False`，`adapter.read_visible()` 与 `preparation.switch_panel(..., shop=True, allow_encounter=True)` 均直接通过。
+- **执行 Agent 下一步操作指引（R9n）**：
+  1. 拉取最新 `main`（**无需重载 Chrome 扩展**）；
+  2. 确认 Edge 停在原 `2-3 补给阶段` `CHOICE` 现场（若空闲超时断开，仅经「继续进度」重连回 `2-3`，**切勿手动选择补给卡或关闭叠层**）；
+  3. 当前无未决交易锁（`pending=[]`，`interrupted_swap=false`），**直接运行 `resume`**（沿用 `M7A_ADVISOR_GOALS`）：预期先完成 `2-3` 补给 `choice_pick`，随后正常开启 `2-3` 商店并继续推进 `v4-live-02` 至 `3-7` 结算；若再次遇到非预期阻塞请保留现场并打包上传 `R9n_*.zip`。
+
 ## R9l 7a0f85be 实机验证（tx327/tx328 verified）+ P0/P1 根因架构优化与 tx329 修复
 
 - 日志包为 `R9l_7a0f85be_v4-live-02recovertx327verified清锁_resume推进tx328verified_craft冷笑话引擎tx329装备数3误读None保留锁_20261226_0252.zip`，实测 `7a0f85be`（`v4-live-02/72b1b231f25e4d3ea8ae21cb8f80cbb5`）。

@@ -1299,7 +1299,8 @@ class Frame:
 
     @cached_property
     def preparation_banner(self) -> bool:
-        return self.has("备战阶段", "等级提升", "获得经验", area=(580, 170, 1385, 558), contains=True)
+        return (self.has("备战阶段", "等级提升", "获得经验", area=(580, 170, 1385, 558), contains=True)
+                or self.has("粉丝礼物", "补给阶段", area=(580, 220, 1385, 558), contains=True))
 
     def employee_name(self, *, local=False) -> str | None:
         role = self.find("前台", "后台", "前后台", area=DETAIL_ROLE)

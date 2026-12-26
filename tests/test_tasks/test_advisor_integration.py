@@ -160,6 +160,59 @@ def test_board_shop_preflight_encounter(monkeypatch, case):
     assert driver._observe.call_count <= 8
 
 
+@pytest.mark.parametrize("case", ["pre_ready", "post_tap_ok", "post_tap_selected",
+                                  "post_tap_wrong_stage", "post_tap_other_choice"])
+def test_board_shop_preflight_and_post_tap_supply_choice(monkeypatch, case):
+    from tasks.weekly.currency_advisor import preparation
+
+    monkeypatch.setattr(preparation, "sleep", lambda _: None)
+    board = frame(Page.BOARD, board_advance=None, preparation_banner=False, gold=61, shop_open=False,
+                  halo_preview=lambda: False, reward_orbs=lambda: (), texts=lambda _: (),
+                  find=lambda *a, **kw: Label("商店", (1624, 982)))
+    board.stage = "2-3"
+    supply_stage = "2-4" if case == "post_tap_wrong_stage" else "2-3"
+    supply_title = "投资环境" if case == "post_tap_other_choice" else "补给阶段"
+    supply_sel = (1, 1) if case == "post_tap_selected" else (0, 1)
+    supply = SimpleNamespace(
+        page=Page.CHOICE, stage=supply_stage, choice=supply_title,
+        supply_layout=(250, 605, 960, 1315, 1670),
+        supply_selection=lambda: supply_sel,
+        find=lambda *a, **kw: None, gold=None, squad_health=None,
+    )
+    banner_board = frame(Page.BOARD, board_advance=None, preparation_banner=True, gold=61, shop_open=False,
+                         halo_preview=lambda: False, reward_orbs=lambda: (), texts=lambda _: (),
+                         find=lambda *a, **kw: Label("商店", (1624, 982)))
+    banner_board.stage = "2-3"
+    frames = [supply] if case == "pre_ready" else [board, banner_board, supply]
+    driver = EdgeMatch(Lease.acquire(PauseController(), 20))
+    driver.reset("normal", None, Mock())
+    driver.frame = board
+    driver._observe = Mock(side_effect=lambda: frames.pop(0) if frames else supply)
+    driver._tap = Mock()
+    driver.emit = Mock()
+    if case in ("pre_ready", "post_tap_ok"):
+        assert driver.prepare_board(visit_shop=True)
+        view = driver.observe()
+        assert (view.page, view.title, view.stage) == ("CHOICE", "补给阶段", "2-3")
+        assert driver._tap.call_count == int(case == "post_tap_ok")
+    else:
+        with pytest.raises(AdvisorError):
+            driver.prepare_board(visit_shop=True)
+        assert driver._next is None
+        assert driver._tap.call_count == 1
+
+
+def test_supply_intro_banner_sets_preparation_banner_only_below_header():
+    from tasks.weekly.currency_advisor.edge_perception import Frame
+    from PIL import Image
+
+    image = Image.new("RGB", (1920, 1080), (20, 20, 30))
+    mid_banner = Frame(image, (Label("粉丝礼物，正在送达！", (960, 480)),))
+    assert mid_banner.preparation_banner is True
+    choice_header = Frame(image, (Label("补给阶段", (961, 162)),))
+    assert choice_header.preparation_banner is False
+
+
 def test_encounter_reread_does_not_renumber_right_card():
     right = (3, Label("遭遇其三", (1252, 390)))
     current = frame(Page.CHOICE, choice="遭遇节点", a820=True, encounter_levels=(right,),

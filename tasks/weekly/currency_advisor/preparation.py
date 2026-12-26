@@ -48,6 +48,12 @@ def switch_panel(capture, tap, current, *, shop, validate=None, emit=silent, all
              stage=stage, page=frame.page.name, attempts=attempts, polls=polls,
              elapsed_ms=round((monotonic() - start) * 1000))
 
+    def _supply_ready(f):
+        if not getattr(f, "supply_layout", None):
+            return False
+        selection = f.supply_selection() if hasattr(f, "supply_selection") else None
+        return bool(selection and selection[0] == 0 and selection[1] >= 1)
+
     frame = capture()
     if allow_encounter and shop and frame.page == ui.Page.CHOICE and frame.choice == "遭遇节点":
         # 进节点时棋盘可能只闪现一帧。遭遇动画先显示标题，卡片出现时节点号已被遮挡。
@@ -65,6 +71,20 @@ def switch_panel(capture, tap, current, *, shop, validate=None, emit=silent, all
             frame = capture()
         trace("changed")
         raise ViewChanged("等待遭遇选项时页面或节点已改变，未点击商店")
+    if allow_encounter and shop and frame.page == ui.Page.CHOICE and frame.choice == "补给阶段":
+        while (frame.page == ui.Page.CHOICE and frame.choice == "补给阶段"
+               and frame.stage in (None, stage)):
+            if _supply_ready(frame):
+                trace("supply")
+                return frame
+            if polls >= 6:
+                trace("unconfirmed")
+                raise UnstableFrame("补给阶段选项未显示完整，未点击商店或选项")
+            sleep(0.20)
+            polls += 1
+            frame = capture()
+        trace("changed")
+        raise ViewChanged("等待补给选项时页面或节点已改变，未点击商店")
     point = button(frame)
     if not point or (validate and not validate(frame)):
         trace("changed")
@@ -105,6 +125,23 @@ def switch_panel(capture, tap, current, *, shop, validate=None, emit=silent, all
             if (button(frame) != point or (validate and not validate(frame))
                     or (not shop and hasattr(frame, "shop_catalog_changed") and frame.shop_catalog_changed(original))):
                 retry = False
+            if (allow_encounter and shop and frame.page == ui.Page.CHOICE
+                    and frame.choice == "补给阶段" and frame.stage == stage):
+                # 进节点首次点击商店期间若自动弹出同节点补给阶段，仅在明确 0 已选（证明点击未误选卡片）且布局就绪时交还主循环。
+                wait_polls = 0
+                while (frame.page == ui.Page.CHOICE and frame.choice == "补给阶段"
+                       and frame.stage == stage):
+                    if _supply_ready(frame):
+                        trace("supply")
+                        return frame
+                    if wait_polls >= 6:
+                        break
+                    sleep(0.20)
+                    polls += 1
+                    wait_polls += 1
+                    frame = capture()
+                trace("changed")
+                raise AdvisorError(f"切换商店时已离开原备战页面（{frame.page.name}），停止补点")
             if (frame.stage and frame.stage != stage) or frame.page not in (source, target, ui.Page.UNKNOWN):
                 trace("changed")
                 raise AdvisorError(f"切换商店时已离开原备战页面（{frame.page.name}），停止补点")
