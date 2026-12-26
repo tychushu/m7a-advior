@@ -85,7 +85,7 @@ def _confirm(f):
         prompt = getattr(f, "hack_unselected_prompt", None)
         if prompt and prompt():
             return None
-        return f.enabled_button(f.find("确认选择", area=ui.BOARD_EFFECT_CONFIRM))
+        return f.enabled_button(f.find("确认选择", "确认更换", area=ui.BOARD_EFFECT_CONFIRM))
     if f.page == Page.GARDEN:
         return f.enabled_button(f.find("确认选择", area=ui.BOARD_EFFECT_CONFIRM))
     return f.employee_event_confirm()

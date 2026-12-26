@@ -41,6 +41,24 @@ class BoundBackend:
 
 def economic_receipt(op: Op, before: dict, after: Snapshot) -> Outcome:
     """经济操作要求余额与动作自身的证据同时成立。无法确认返利等额外变化时保留锁。"""
+    if (op.code == "b" and before["page"] == "SHOP"
+            and after.stage == before["stage"]
+            and after.gold is not None and before["gold"] is not None):
+        from .edge_board import BENCH_OVERLAY_SPECS
+        spec = BENCH_OVERLAY_SPECS.get(after.page)
+        if spec is not None:
+            _, expected_kind, _, expected_name = spec
+            bought = next((c for c in before["shop"] if c["column"] == op.arg), None)
+            spent = before["gold"] - after.gold
+            level_ok = after.level is None or before.get("level") is None or after.level == before["level"]
+            exp_ok = (after.exp is None or before.get("exp") is None
+                      or list(after.exp) == list(before["exp"]))
+            if (bought and spent == bought["cost"] and level_ok and exp_ok
+                    and after.choices and "pick" in after.allowed
+                    and (expected_kind is None or after.choice_kind == expected_kind)
+                    and (expected_name is None or bought["name"] == expected_name)):
+                return "verified"
+            return "unknown"
     if op.code == "xp" and before["page"] == "BENCH_FULL" and after.page == "BOARD":
         after = replace(after, page="BENCH_FULL")
     if (after.stage != before["stage"] or after.page != before["page"]

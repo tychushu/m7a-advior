@@ -759,7 +759,7 @@ class Executor:
                     return Result(step.status, state, spent)
                 executed += 1
                 from .edge_board import BENCH_OVERLAY_PAGES
-                if op.code in ("mv", "swap") and (state.page == "RAIL_SHOP" or state.page in BENCH_OVERLAY_PAGES):
+                if op.code in ("b", "mv", "swap") and (state.page == "RAIL_SHOP" or state.page in BENCH_OVERLAY_PAGES):
                     # 不在叠层上继续原备战计划。交还整局调度重新观察页面。
                     return Result("replan", state, spent)
                 if op.code in ("pick", "fight", "skip", "reroll"):

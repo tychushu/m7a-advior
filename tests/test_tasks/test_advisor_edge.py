@@ -3513,3 +3513,51 @@ def test_lease_timeout_reason_and_graceful_mid_plan_replan(tmp_path):
         with pytest.raises(LeaseTimeout):
             ex.run(plan, start, 1)
         assert db.pending() is not None
+
+
+def test_shop_buy_receipt_verifies_hack_overlay_and_rejects_mismatched():
+    from dataclasses import replace
+    from tasks.weekly.currency_advisor.backend import economic_receipt
+    from tasks.weekly.currency_advisor.protocol import Op
+    from tasks.weekly.currency_advisor.snapshot import Snapshot
+
+    before = {
+        "page": "SHOP",
+        "stage": "2-6",
+        "gold": 21,
+        "level": 8,
+        "exp": [15, 72],
+        "shop": [
+            {"column": 1, "name": "知更鸟", "cost": 2, "stars": 1},
+            {"column": 2, "name": "银狼LV.999", "cost": 3, "stars": 1},
+        ],
+    }
+    after = Snapshot(
+        "2-6", 18, None, 8, (15, 72), None, (("bench", 1, 1, 1),), None, None,
+        empty=("B4", "B6"), page="HACK",
+        choices=("炫酷墨镜LV.2 / 提高隐藏分档位", "数据拷贝仪LV.2 / 获得更多银狼LV.999"),
+        choice_kind="骇入效果", allowed=("pick",),
+    )
+    assert economic_receipt(Op("b", 2), before, after) == "verified"
+    assert economic_receipt(Op("b", 1), before, after) == "unknown"
+    assert economic_receipt(Op("b", 2), before, replace(after, gold=21)) == "unknown"
+    assert economic_receipt(Op("b", 2), before, replace(after, gold=19)) == "unknown"
+    assert economic_receipt(Op("b", 2), before, replace(after, level=9)) == "unknown"
+    assert economic_receipt(Op("b", 2), before, replace(after, choices=())) == "unknown"
+
+
+def test_hack_confirm_supports_replace_label_after_selection():
+    from tasks.weekly.currency_advisor import edge_events
+
+    btn = ui.Label("确认更换", (1492, 600))
+
+    def make_frame(unselected):
+        return SimpleNamespace(
+            page=ui.Page.HACK,
+            hack_unselected_prompt=lambda: unselected,
+            find=lambda *names, area=None: btn if "确认更换" in names else None,
+            enabled_button=lambda label: label,
+        )
+
+    assert edge_events._confirm(make_frame(True)) is None
+    assert edge_events._confirm(make_frame(False)) == btn

@@ -2,6 +2,29 @@
 
 实机 Agent 请从 `main` 拉取下列修复后继续 `v4-live-02`。日志包与上传要求见 [日志索引](README.md)。开发 Agent 仅保留当前待实机闭环的记录；已解决的历史记录（`R4`–`R9a`）已清理，需要追溯可查看 git 历史。
 
+## R9q 3dce8db2 实机推进（tx378–385 全 verified，至 2-6），修复商店购买触发 `HACK` 叠层回执及 `"确认更换"` 按钮
+
+- 日志包为 `R9q_3dce8db2_v4-live-02_resume核销tx378fight_tx379-385全verified至2-6_tx386购买遇HACK骇入效果选择页16pollsunknown_recover仍unknown保留锁_20261226_0534.zip`，实测 `3dce8db2`（`v4-live-02/72b1b231f25e4d3ea8ae21cb8f80cbb5`）。
+- **已实机进展**：
+  - `resume` 自动核销 `tx378 fight` 为 `verified`；
+  - `2-5` 胜利进入 `2-6`，连续完成 `tx379 s 2`、`tx380 b 3`、`tx381 rf`、`tx382 b 3`、`tx383–385 rf ×3`（共 **8 条连续 `verified`**，`valid_rate=1.0`）。
+- **新阻塞根因（`05-30-24` / `05-32-23` `tx386 b 2`，购买 `银狼LV.999` 合并升 2★ 触发 LV.2 `HACK` 叠层）**：
+  1. `backend.economic_receipt()` 原先要求 `after.page == before["page"]`（`"SHOP"`），未接受 `op.code == "b"` 从 `SHOP` 触发 `BENCH_OVERLAY_PAGES` 叠层（`HACK` 等）；`Executor.run()` 也仅对 `("mv", "swap")` 在叠层后 `replan`，未覆盖 `"b"`；
+  2. **主动发现**：LV.2 `HACK` 升级确认按钮文案为 **`"确认更换"`**（`(1492, 600)`），而 `edge_events._confirm()` 原先只识别 `"确认选择"`，将在随后的 `HACK pick` 处阻塞。
+- **修复内容**（仅修改 `March7thAssistant` Python，**无需重载 Chrome 扩展**）：
+  1. `tasks/weekly/currency_advisor/backend.py`：`economic_receipt()` 新增严格校验分支，允许 `op.code == "b"` 从 `SHOP` 进入 `BENCH_OVERLAY_PAGES`，要求同节点、精确扣费 `spent == bought["cost"]`、`level`/`exp` 一致（若可见）、选项非空且 `"pick" in allowed`，以及 `choice_kind` 与 `bought["name"]` 均匹配 `BENCH_OVERLAY_SPECS`。
+  2. `tasks/weekly/currency_advisor/executor.py`：`Executor.run()` 中将 `("mv", "swap")` 扩为 `("b", "mv", "swap")`，购买触发叠层后立即返回 `replan` 交还 `choice_pick`。
+  3. `tasks/weekly/currency_advisor/edge_events.py`：`Page.HACK` 的 `_confirm()` 同时识别 `"确认选择"` 与 `"确认更换"`（仍保留 `hack_unselected_prompt()` 对未选中红字提示的拦截）。
+  4. `tests/test_tasks/test_advisor_edge.py`：新增 `test_shop_buy_receipt_verifies_hack_overlay_and_rejects_mismatched` 与 `test_hack_confirm_supports_replace_label_after_selection`。
+- **离线验证**：
+  - 全量 pytest：**`2167 passed in 47.25s`**（`0 failed`）。
+  - 实机原图 `error_2026-12-26_05-30-24_592539.png` 与 `error_2026-12-26_05-32-23_232778.png`（严格复用线上 `ocr.recognize_multi_lines(np.asarray(im))`）+ 真实 SQLite 临时副本离线 `recover()` 回放：两帧均直接返回 **`verified`**（`pending_after=None`，`after["page"]="HACK"`，`after["gold"]=18`），且 `edge_events._confirm(fr) is None`（未选中态确认按钮仍被正确拦截）。
+- **执行 Agent 下一步操作指引（R9r）**：
+  1. 拉取最新 `main`（**无需重载 Chrome 扩展**）；
+  2. 确认 Edge 停在原 `2-6 HACK` 叠层现场（若空闲超时断开，仅经「继续进度」重连回 `2-6`，**切勿手动选择骇入效果或点击确认更换**）；
+  3. 先运行 `recover`：**预期直接核销 `tx386` 为 `verified`（exit 0，`pending=[]`，`page=HACK`，`gold=18`）**；
+  4. 随后运行 `resume`（沿用 `M7A_ADVISOR_GOALS`）完成 `HACK` 选择（`确认更换`）并继续推进 `v4-live-02` 至 `3-7` 结算。
+
 ## R9p 实机接管闭环（tx369 核销 verified，2-5 备战完成并已进入战斗，交由执行 Agent 接管）
 
 - 本轮直接接管 `v4-live-02`（`v4-live-02/72b1b231f25e4d3ea8ae21cb8f80cbb5`），处理 `R9p`（`d5b9687a`）反馈的「重连后 `2-5 SHOP` 收起为 `2-5 BOARD` 导致 `tx369` 无法核销」问题。
