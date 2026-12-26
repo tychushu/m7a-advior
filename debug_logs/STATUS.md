@@ -2,6 +2,30 @@
 
 实机 Agent 请从 `main` 拉取下列修复后继续 `v4-live-02`。日志包与上传要求见 [日志索引](README.md)。开发 Agent 仅保留当前待实机闭环的记录；已解决的历史记录（`R4`–`R9a`）已清理，需要追溯可查看 git 历史。
 
+## R9o 6aaebf03 实机推进（tx360–368 全 verified，至 2-5 SHOP），修复商店缩放报价误读导致的 `tx369` 锁
+
+- 日志包为 `R9o_6aaebf03_v4-live-02_从大厅继续进度回2-4resume_tx360-368全verified推进2-5_tx369购买回执16unstableunknown_recover仍unknown保留锁_20261226_0440.zip`，实测 `6aaebf03`（`v4-live-02/72b1b231f25e4d3ea8ae21cb8f80cbb5`）。
+- **已实机进展**（已清理上一节点旧包 `R9n_*.zip`）：
+  - 经大厅「继续进度」回 `2-4 BOARD` 后直接 `resume`；
+  - `tx360`–`tx368`（9 条连续 `verified`，**自 `1e4a3bae` 以来累计 38 条动作连续 `verified`**）推进 `2-4 → 2-5 SHOP`。
+- **新阻塞根因（`04-36-34` / `04-37-41` `tx369 b 3`，16 polls `unstable` → `unknown` 保留锁）**：
+  - 实机 `adapter.capture()` 调用 `ocr.recognize_multi_lines(np.asarray(image))` 时，整帧缩放图持续把第 2 列 `乱破` 的右侧报价 `'3'` 误读为 `'5'`（`row=[('乱破', (676, 306)), ('5', (858, 306))]`）；
+  - 与此同时，原生分辨率局部报价框 3 次独立裁剪（`p0`、`confirm_a`、`confirm_b`）一致读出 **`'3'`**；
+  - 因 `shop_quote()` 拒绝 `'5' != '3'` 冲突，`Frame.offers` 丢弃了第 2 列，触发 `len(known) + len(sold) == 4 != 5` → `UnstableFrame("有商品列无法确认，已停止操作")`。
+- **修复内容**（仅修改 `March7thAssistant` Python，**无需重载 Chrome 扩展**）：
+  1. `tasks/weekly/currency_advisor/edge_perception.py`：保持 `shop_quote()` 严格冲突拒绝不变；在 `Frame.offers` 中当 `quote is None` 且 `price is not None`、尾部纯数字框位于右侧报价区（`x >= col_x + 195`）时，追加两次独立原生分辨率局部裁剪确认（`(x+200, 280, x+247, 335)` detect+rec 及 `(x+204, 284, x+243, 331)` rec-only），**仅在三次局部报价完全一致时**剥离缩放误读的尾部数字并重新调用 `shop_quote()`。
+  2. `tests/test_tasks/test_advisor_edge_perception.py`：新增 `test_shop_offers_resolves_downscaled_price_misread_only_on_three_crop_consensus`（覆盖三次一致放行、任一次不一致拒绝、非报价区数字拒绝）。
+- **离线验证**：
+  - 全量 pytest：**`2161 passed in 45.40s`**（`0 failed`）。
+  - 实机原图 `error_2026-12-26_04-36-34_451046.png` 与 `error_2026-12-26_04-37-41_439988.png`（严格复用线上 `ocr.recognize_multi_lines(np.asarray(im))`）+ 真实 SQLite 临时副本离线 `recover()` 回放：
+    - 两帧均完整读出 `[(2, '乱破', 3), (4, '符玄', 3), (5, '知更鸟', 2)]`、`sold_out=(1, 3)`、`gold=28`；
+    - 两帧 `recover()` 均直接返回 **`verified`**，`pending_after=None`，`tx369.status="verified"`。
+- **执行 Agent 下一步操作指引（R9p）**：
+  1. 拉取最新 `main`（**无需重载 Chrome 扩展**）；
+  2. 确认 Edge 停在原 `2-5 SHOP` 现场（若空闲超时断开，仅经「继续进度」重连回 `2-5`，**切勿手动购买、刷新或关闭商店**）；
+  3. 先运行 `recover`：**预期在 `2-5 SHOP` 直接核销 `tx369` 为 `verified`（exit 0，`pending=[]`，`gold=28`，`sold_out=[1, 3]`）**；若重连后商店已收起至 `2-5 BOARD` 导致无法核销 `SHOP` 回执，请保留现场并上报；
+  4. `recover` 退出 0 且 `pending=[]` 后，运行 `resume`（沿用 `M7A_ADVISOR_GOALS`），继续推进 `v4-live-02` 至 `3-7` 结算。
+
 ## R9n 5dbebabc 实机推进（tx349–358 全 verified，至 2-4），修复长链租约超时与 `precondition` 误记
 
 - 日志包为 `R9n_5dbebabc_v4-live-02_2-3补给阶段CHOICE直接resume_tx349-358全verified推进2-4_turn171长链租约超时tx359误记precondition保留现场_20261226_0407.zip`，实测 `5dbebabc`（`v4-live-02/72b1b231f25e4d3ea8ae21cb8f80cbb5`）。

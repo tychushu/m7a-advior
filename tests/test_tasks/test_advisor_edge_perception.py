@@ -191,6 +191,32 @@ def test_three_star_offer_requires_visible_badge_and_separate_quote(monkeypatch)
     assert (offer.column, offer.stars, offer.cost) == (0, 3, 9)
 
 
+def test_shop_offers_resolves_downscaled_price_misread_only_on_three_crop_consensus(monkeypatch):
+    x = 367 + 269  # col 2 (636)
+    base_labels = (Label("乱破", (676, 306)), Label("5", (858, 306)))
+    image = Image.new("RGB", (1920, 1080), (40, 55, 80))
+
+    def make_frame(labels_in, readings):
+        f = Frame(image, labels_in)
+        monkeypatch.setattr(f, "shop_slot_empty", lambda idx: idx != 1)
+        it = iter(readings)
+        monkeypatch.setattr(f, "read_local", lambda *a, **kw: next(it, None))
+        return f
+
+    # 三次局部裁剪均一致读出 "3"，才覆盖整帧缩放误读的 "5"。
+    ok_frame = make_frame(base_labels, ["3", "3", "3"])
+    offer, = ok_frame.offers
+    assert (offer.column, offer.name, offer.cost, offer.stars) == (1, "乱破", 3, 1)
+
+    # 任一局部复核不一致时，仍拒绝该商品列。
+    disagree_frame = make_frame(base_labels, ["3", "5", "3"])
+    assert disagree_frame.offers == ()
+
+    # 尾部数字不在右侧报价框内（x < 636 + 195）时，不覆盖冲突。
+    misplaced_frame = make_frame((Label("乱破", (676, 306)), Label("5", (700, 306))), ["3", "3", "3"])
+    assert misplaced_frame.offers == ()
+
+
 def test_r3_shop_catalog_preserves_visual_column():
     image = Image.new("RGB", (1920, 1080), (35, 30, 74))
     marker = Image.open("assets/images/screen/currency_wars/new.png")

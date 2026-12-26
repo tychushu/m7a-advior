@@ -318,6 +318,15 @@ class Frame(ui.Frame):
             stars = self.shop_stars(x)
             price = self.read_local((x + 208, 282, x + 245, 333), recognition_only=True)
             quote = shop_quote(labels, price, stars=stars)
+            if quote is None and price is not None:
+                ordered = sorted(labels, key=lambda label: label.point[0])
+                if (len(ordered) > 1 and ordered[-1].point[0] >= x + 195
+                        and re.fullmatch(r"[?？]?(\d{1,2})", ordered[-1].text)):
+                    confirm_a = self.read_local((x + 200, 280, x + 247, 335))
+                    confirm_b = self.read_local((x + 204, 284, x + 243, 331), recognition_only=True)
+                    if confirm_a == price and confirm_b == price:
+                        labels = tuple(ordered[:-1])
+                        quote = shop_quote(labels, price, stars=stars)
             if quote is None and (price is not None or (stars == 1 and labels)):
                 local_name = self.read_local((x + 12, 288, x + 170, 324))
                 if local_name:
