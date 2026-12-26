@@ -7,7 +7,7 @@ import json
 from time import monotonic
 from typing import Callable
 
-from . import AdvisorError, InvalidPlan, StalePlan
+from . import AdvisorError, InvalidPlan, LeaseTimeout, StalePlan
 from . import affixes
 from .control import as_control
 from .context import board_summary
@@ -35,12 +35,15 @@ class Lease:
         control.checkpoint()
         return cls(control, control.control_epoch, monotonic() + seconds)
 
+    def remaining(self) -> float:
+        return self.deadline - monotonic()
+
     def check(self):
         self.control.check_stop()
         if not self.active() or self.control.is_paused() or self.control.control_epoch != self.generation:
             raise StalePlan("控制状态已变化，请重新分析当前盘面")
         if monotonic() >= self.deadline:
-            raise AdvisorError(self.timeout_message)
+            raise LeaseTimeout(self.timeout_message)
 
 
 @dataclass

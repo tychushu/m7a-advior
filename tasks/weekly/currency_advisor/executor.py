@@ -4,7 +4,7 @@ from collections import Counter
 from dataclasses import dataclass, replace
 from time import monotonic, sleep
 
-from . import AdvisorError, InvalidPlan, StalePlan, UnstableFrame
+from . import AdvisorError, InvalidPlan, LeaseTimeout, StalePlan, UnstableFrame
 from .planner import History, mergeable, price, validate
 from .ports import (Backend, Check, EquipmentCheck, GardenRestoration, InvestmentCheck, ItemReceiptCheck,
                     Journal, MultiView, RailRestoration, Restoration, Selection)
@@ -516,11 +516,13 @@ def _matches_swap_receipt(first, current, intent):
 
 class Executor:
     def __init__(self, game: Backend, journal: Journal, match: str, check: Check, *,
-                 wait=Wait(), emit=lambda *a, **kw: None):
+                 wait=Wait(), emit=lambda *a, **kw: None, remaining=None,
+                 step_reserve: float = 0.0):
         if not match:
             raise AdvisorError("缺少对局标识")
         self.game, self.journal, self.match = game, journal, match
         self.check, self.wait, self.emit = check, wait, emit
+        self.remaining, self.step_reserve = remaining, step_reserve
 
     def _step(self, op, before, turn, budget, reserve):
         self.check()
@@ -547,7 +549,10 @@ class Executor:
             validate(Advice(budget, reserve, (op,)), before,
                      History.read(self.journal.history(self.match, before.stage)))
         except BaseException as error:
-            mark("rejected", reason=error.reason if isinstance(error, InvalidPlan) else "precondition")
+            reason = (error.reason if isinstance(error, InvalidPlan)
+                      else "timeout" if isinstance(error, LeaseTimeout)
+                      else "precondition")
+            mark("rejected", reason=reason)
             raise
         mark("attempted")
         try:
@@ -698,7 +703,7 @@ class Executor:
             validate_step(plan)
         if not plan.ops or (plan.ops[0].code == "skip" and not getattr(self.game, "dispatch_skip", False)):
             return Result("skipped", before)
-        state, spent = physical or before, 0
+        state, spent, executed = physical or before, 0, 0
         for op, targets in zip(plan.ops, expected, strict=True):
             if state.stage != before.stage:
                 raise StalePlan("节点已变化")
@@ -738,10 +743,21 @@ class Executor:
                         record_rejection(self.journal, self.match, state, turn, error)
                         return Result("replan", state, spent)
                 fn = self._swap if op.code == "swap" else self._step
-                step = fn(op, state, turn, plan.spend_limit - spent, plan.reserve)
+                reserve = max(self.step_reserve, 50.0) if (self.step_reserve > 0 and op.code == "swap") else self.step_reserve
+                if executed > 0 and self.remaining is not None and self.remaining() < reserve:
+                    self.emit("replan", op=op.code, stage=state.stage, page=state.page, trigger="lease_budget")
+                    return Result("replan", state, spent)
+                try:
+                    step = fn(op, state, turn, plan.spend_limit - spent, plan.reserve)
+                except LeaseTimeout:
+                    if executed > 0 and not self.journal.pending() and not self.journal.interrupted_swap():
+                        self.emit("replan", op=op.code, stage=state.stage, page=state.page, trigger="lease_timeout")
+                        return Result("replan", state, spent)
+                    raise
                 state, spent = step.state, spent + step.spent
                 if single_step or step.status != "verified":
                     return Result(step.status, state, spent)
+                executed += 1
                 from .edge_board import BENCH_OVERLAY_PAGES
                 if op.code in ("mv", "swap") and (state.page == "RAIL_SHOP" or state.page in BENCH_OVERLAY_PAGES):
                     # 不在叠层上继续原备战计划。交还整局调度重新观察页面。

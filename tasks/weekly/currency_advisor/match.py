@@ -15,7 +15,7 @@ from .snapshot import Snapshot
 
 
 SETTLED_PAGES = {"HOME", "WEEKLY", "MODES", "REWARD_RECEIPT", "REWARD_LIMIT"}
-BOARD_PLAN_SECONDS = 240
+BOARD_PLAN_SECONDS = 360
 SHOP_PLAN_SECONDS = 240
 # 跨页计划还要在购买后重扫棋盘。实机约第 195 秒才返回棋盘，首扫耗时 71 秒。
 COMBINED_SHOP_PLAN_SECONDS = 360
@@ -261,7 +261,7 @@ class MatchFlow:
                 runtime.refresh()
                 continue
             changes = reward_returns = 0
-            if result.status in ("verified", "partial") or (result.status in ("no_effect", "rolled_back") and result.spent > 0):
+            if result.status in ("verified", "partial") or (result.status in ("no_effect", "rolled_back", "replan") and result.spent > 0):
                 previous = None
             if result.status == "no_effect" and result.state.page == "HALO_REPLACE":
                 self.report("该选择会替换已有光环，已停止提交，等待核对取消按钮")

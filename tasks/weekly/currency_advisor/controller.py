@@ -278,8 +278,10 @@ class Runtime:
                 record_rejection(self.journal, self.match, latest, turn, error)
                 self.session.emit("action", op="mv", status="rejected")
             raise ViewChanged("顾问响应期间盘面已变化")
+        step_reserve = 35.0 if (timeout >= 180 and self.wait.interval > 0) else 0.0
         executor = Executor(self.game, self.journal, self.match, lease.check,
-                            wait=self.wait, emit=self.session.emit)
+                            wait=self.wait, emit=self.session.emit,
+                            remaining=lease.remaining, step_reserve=step_reserve)
         result = executor.run(plan, state, turn, physical=physical, single_step=self.session.single_step)
         if result.status == "verified" and plan.ops and plan.ops[0].code == "pick":
             self._remember_pick(state.facts(), plan.ops[0].arg)

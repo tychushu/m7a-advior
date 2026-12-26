@@ -3389,3 +3389,127 @@ def test_generic_bench_overlay_move_receipt_accepts_dance_and_rejects_tampered()
 
     bad_gold = replace(after, gold=24)
     assert edge_board.bench_overlay_move_issue(op, before, bad_gold)[0] == "overlay_resources"
+
+
+def test_lease_timeout_reason_and_graceful_mid_plan_replan(tmp_path):
+    from dataclasses import replace
+    from time import monotonic
+    from tasks.weekly.currency_advisor import LeaseTimeout
+    from tasks.weekly.currency_advisor.executor import Executor, Wait
+    from tasks.weekly.currency_advisor.protocol import Advice, Op
+    from tasks.weekly.currency_advisor.session import Lease
+    from tasks.weekly.currency_advisor.snapshot import Snapshot
+
+    # Lease.check() 抛出 LeaseTimeout（AdvisorError 子类）。
+    expired = Lease.acquire(PauseController(), -1)
+    assert issubclass(LeaseTimeout, AdvisorError)
+    with pytest.raises(LeaseTimeout):
+        expired.check()
+
+    def xp_state(gold, exp_cur):
+        return Snapshot(
+            stage="2-4", gold=gold, hp=81, level=7, exp=(exp_cur, 52), capacity=(7, 7),
+            occupied=(), shop=None, refresh_cost=None, pieces=(), empty=("B8",),
+            page="BOARD", allowed=("xp",), xp_cost=4,
+        )
+
+    plan = Advice(32, 0, (Op("xp", 8),))
+    start = xp_state(43, 36)
+    step1 = xp_state(39, 40)
+
+    # 1) 首步派发前超时：记 rejected/timeout（非 precondition），并继续抛出 LeaseTimeout。
+    with Ledger(tmp_path / "first_timeout", "main") as db:
+        class FirstTimeoutGame:
+            def read(self):
+                raise LeaseTimeout("等待顾问或动作回执超时")
+
+            def dispatch(self, op, state, check):
+                raise AssertionError("should not dispatch")
+
+            def verify(self, op, before, after):
+                return "unknown"
+
+        ex = Executor(FirstTimeoutGame(), db, "m", check=lambda: None, wait=Wait(0, 0, 2))
+        with pytest.raises(LeaseTimeout):
+            ex.run(plan, start, 1)
+        rec = db.history("m", "2-4")[0]
+        assert (rec.status, rec.reason) == ("rejected", "timeout")
+
+    # 2) 已成功执行 1 步后剩余租约低于 step_reserve：优雅返回 replan，不再规划 rejected 交易。
+    with Ledger(tmp_path / "budget_replan", "main") as db:
+        events = []
+
+        class StepGame:
+            def __init__(self):
+                self.dispatched = 0
+
+            def read(self):
+                return step1 if self.dispatched else start
+
+            def dispatch(self, op, state, check):
+                self.dispatched += 1
+
+            def verify(self, op, before, after):
+                return "verified" if after.gold == before["gold"] - 4 else "unknown"
+
+        game = StepGame()
+        ex = Executor(game, db, "m", check=lambda: None, wait=Wait(0, 0, 3),
+                      emit=lambda ev, **kw: events.append((ev, kw)),
+                      remaining=lambda: 10.0, step_reserve=35.0)
+        res = ex.run(plan, start, 1)
+        assert res.status == "replan" and res.spent == 4 and game.dispatched == 1
+        assert len(db.history("m", "2-4")) == 1
+        assert any(ev == "replan" and kw.get("trigger") == "lease_budget" for ev, kw in events)
+
+    # 3) 已成功执行 1 步后，下一步派发前 LeaseTimeout 且无 pending：记 rejected/timeout 并优雅返回 replan。
+    with Ledger(tmp_path / "mid_timeout", "main") as db:
+        events = []
+
+        class MidTimeoutGame:
+            def __init__(self):
+                self.reads = 0
+                self.dispatched = 0
+
+            def read(self):
+                self.reads += 1
+                if self.reads >= 4:
+                    raise LeaseTimeout("等待顾问或动作回执超时")
+                return step1 if self.dispatched else start
+
+            def dispatch(self, op, state, check):
+                self.dispatched += 1
+
+            def verify(self, op, before, after):
+                return "verified" if after.gold == before["gold"] - 4 else "unknown"
+
+        game = MidTimeoutGame()
+        ex = Executor(game, db, "m", check=lambda: None, wait=Wait(0, 0, 3),
+                      emit=lambda ev, **kw: events.append((ev, kw)))
+        res = ex.run(plan, start, 1)
+        assert res.status == "replan" and res.spent == 4 and db.pending() is None
+        recs = db.history("m", "2-4")
+        assert [(r.status, r.reason) for r in recs] == [("verified", ""), ("rejected", "timeout")]
+        assert any(ev == "replan" and kw.get("trigger") == "lease_timeout" for ev, kw in events)
+
+    # 4) 派发后 LeaseTimeout 且存在 pending 锁：绝不吞掉超时，必须向上抛出。
+    with Ledger(tmp_path / "pending_timeout", "main") as db:
+        class PendingTimeoutGame:
+            def __init__(self):
+                self.dispatched = 0
+
+            def read(self):
+                return step1 if self.dispatched else start
+
+            def dispatch(self, op, state, check):
+                self.dispatched += 1
+                if self.dispatched >= 2:
+                    raise LeaseTimeout("等待顾问或动作回执超时")
+
+            def verify(self, op, before, after):
+                return "verified" if after.gold == before["gold"] - 4 else "unknown"
+
+        game = PendingTimeoutGame()
+        ex = Executor(game, db, "m", check=lambda: None, wait=Wait(0, 0, 3))
+        with pytest.raises(LeaseTimeout):
+            ex.run(plan, start, 1)
+        assert db.pending() is not None

@@ -2,6 +2,32 @@
 
 实机 Agent 请从 `main` 拉取下列修复后继续 `v4-live-02`。日志包与上传要求见 [日志索引](README.md)。开发 Agent 仅保留当前待实机闭环的记录；已解决的历史记录（`R4`–`R9a`）已清理，需要追溯可查看 git 历史。
 
+## R9n 5dbebabc 实机推进（tx349–358 全 verified，至 2-4），修复长链租约超时与 `precondition` 误记
+
+- 日志包为 `R9n_5dbebabc_v4-live-02_2-3补给阶段CHOICE直接resume_tx349-358全verified推进2-4_turn171长链租约超时tx359误记precondition保留现场_20261226_0407.zip`，实测 `5dbebabc`（`v4-live-02/72b1b231f25e4d3ea8ae21cb8f80cbb5`）。
+- **已实机进展**（已清理上一节点旧包 `R9m_*.zip`）：
+  - 直接从 `2-3 补给阶段 CHOICE` 启动 `resume`，`tx349 pick 1` `verified` → 进入 `2-4`；
+  - `2-4` `turn171` 连续完成 `tx350 s 2`、`tx351 b 2`、`tx352–358 xp 8 ×7`（**自 `1e4a3bae` 以来累计 29 条动作连续 `verified`，零感知锁，`pending=[]`**）。
+  - 注：`5dbebabc` 的 `shop_open` 中途遇到补给 `CHOICE` 交还分支本轮因起点已在 `CHOICE` 未触发，留待后续自然遇到时实机确认。
+- **新阻塞根因（`04-01-23` `turn171` 长链租约超时，`tx359` 派发前误记 `rejected/precondition`，无 pending）**：
+  - `turn171` 为跨页 `SHOP` 长链（`s 2 + b 2 + 重扫棋盘 + xp 8` 共 10 次点击），执行完前 9 次 `verified` 后达到 `COMBINED_SHOP_PLAN_SECONDS = 360`；
+  - 第 8 次 `xp`（`tx359`）派发前 `Lease.check()` 抛出 `AdvisorError("等待顾问或动作回执超时")`：
+    1. `Executor._step()` 将派发前超时统一写成 `rejected / precondition`；
+    2. `Executor.run()` 缺乏步骤间剩余租约检查，导致已完成多步进度仍因剩余不足直接退出整个 `resume`。
+- **修复内容**（仅修改 `March7thAssistant` Python，**无需重载 Chrome 扩展**）：
+  1. `tasks/weekly/currency_advisor/__init__.py`、`session.py`：新增 `LeaseTimeout(AdvisorError)` 并为 `Lease` 增加 `remaining()` 方法（沿用 `session.monotonic` 保持与假时钟测试一致）；`Lease.check()` 超时抛出 `LeaseTimeout`。
+  2. `tasks/weekly/currency_advisor/executor.py`、`controller.py`：
+     - `Executor._step()` 对派发前 `LeaseTimeout` 准确记录 `reason="timeout"`（不再误记 `precondition`）；
+     - `Executor.run()` 接收 `remaining=lease.remaining` 与 `step_reserve`（长预算 `timeout >= 180` 且 `wait.interval > 0` 时预留 `35s`，`swap` 预留 `50s`）：在**已至少完成 1 步且无 pending/interrupted_swap**的前提下，剩余租约不足或派发前遇到 `LeaseTimeout` 时优雅返回 `Result("replan", state, spent)`（触发 `lease_budget` / `lease_timeout`）；首步超时或派发后存在 `pending` 锁时仍严格向上抛出。
+  3. `tasks/weekly/currency_advisor/match.py`：`BOARD_PLAN_SECONDS` 由 `240` 提至 `360`（保留 `COMBINED_SHOP_PLAN_SECONDS = 360` 契约），并在 `_play()` 中将有花费的 `replan` 同样重置 `previous = None` 防止误计停滞。
+  4. `tests/test_tasks/test_advisor_edge.py`：新增 `test_lease_timeout_reason_and_graceful_mid_plan_replan`（覆盖 `LeaseTimeout` 归因、`lease_budget` 优雅 `replan`、派发前 `lease_timeout` 优雅 `replan` 及 `pending` 锁下严格抛出）。
+- **离线验证**：
+  - 全量 pytest：**`2160 passed in 46.59s`**（`0 failed`）。
+- **执行 Agent 下一步操作指引（R9o）**：
+  1. 拉取最新 `main`（**无需重载 Chrome 扩展**）；
+  2. 确认 Edge 停在原 `2-4 BOARD` 现场（若空闲超时断开，仅经「继续进度」重连回 `2-4`，**切勿手动购买、升级经验或移动角色**）；
+  3. 当前无未决交易锁（`pending=[]`，`interrupted_swap=false`，`tx359` 在派发前已 `rejected`），**直接运行 `resume`**（沿用 `M7A_ADVISOR_GOALS`），继续推进 `v4-live-02` 至 `3-7` 结算；若再次遇到非预期阻塞请保留现场并打包上传 `R9o_*.zip`。
+
 ## R9m 1e4a3bae 实机验证（tx329 verified + tx330–348 连续 19 条 verified），修复 2-3「补给阶段」CHOICE 打断 `shop_open`
 
 - 日志包为 `R9m_1e4a3bae_v4-live-02recovertx329verified清锁_resume推进1-9至2-3_tx330-348全verified_2-3补给阶段CHOICE阻断shopopen保留现场_20261226_0346.zip`，实测 `1e4a3bae`（`v4-live-02/72b1b231f25e4d3ea8ae21cb8f80cbb5`）。

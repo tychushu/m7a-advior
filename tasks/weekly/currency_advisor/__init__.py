@@ -29,3 +29,7 @@ class BoardRewardsPending(ViewChanged):
 
 class UnstableFrame(AdvisorError):
     """操作后短暂转场，允许在同一回执窗口内重新取帧。"""
+
+
+class LeaseTimeout(AdvisorError):
+    """单步租约已到截止时间。"""
