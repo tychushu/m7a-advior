@@ -2913,3 +2913,130 @@ def test_moved_copy_handles_front_to_bench_with_unopened_bench_boxes(monkeypatch
     )
     got = roster.identify(frame, s_b9)
     assert got is not None and got.slot == "B9" and got.name == "花火" and got.gear == 0
+
+
+def test_matches_bench_as_front_handles_far_left_and_far_right_bench_x():
+    import cv2
+    from tasks.weekly.currency_advisor import edge_board as eb
+    from tasks.weekly.currency_advisor.snapshot import Piece
+
+    rng = np.random.default_rng(29)
+    bench_area = cv2.resize(rng.integers(0, 256, (14, 14, 3), dtype=np.uint8), (92, 96),
+                            interpolation=cv2.INTER_LINEAR)
+    source_x = ui.FRONT_X[1]
+    wrong = Piece("F2", "托帕&账账", 1, 1, "FR", cost=1, portrait="00" * 32)
+    frame = SimpleNamespace(
+        page=ui.Page.BOARD,
+        slot_mark=lambda point: bench_area[25:86, 16:76],
+        crop=lambda box: bench_area,
+    )
+    for index, bench_x in ((0, 440), (8, 1440)):
+        aligned = eb._bench_as_front(bench_area, source_x, bench_x)
+        front_sig = eb.signature(aligned[25:86, 16:76])
+        assert front_sig
+        unit = Piece("F2", "托帕&账账", 1, 1, "FR", cost=1, portrait=front_sig)
+        slot = ui.Slot("bench", index, (bench_x, 912), True)
+        assert eb._matches(frame, slot, unit, None) is True
+        assert eb._matches(frame, slot, wrong, None) is False
+
+
+def test_verified_sale_evicts_roster_entry_so_subsequent_move_ignores_sold_copy(monkeypatch):
+    from tasks.weekly.currency_advisor import AdvisorError, edge_board as eb
+    from tasks.weekly.currency_advisor.adapter import EdgeBackend
+    from tasks.weekly.currency_advisor.executor import Executor, Wait
+    from tasks.weekly.currency_advisor.protocol import Op
+    from tasks.weekly.currency_advisor.snapshot import Piece, Snapshot
+
+    f2 = Piece("F2", "托帕&账账", 1, 1, "FR", equipment=("折叠小刀",), cost=1, portrait="aa" * 32)
+    b4 = Piece("B4", "托帕&账账", 3, 0, "FR", cost=1, portrait="bb" * 32)
+    b5 = Piece("B5", "托帕&账账", 1, 0, "FR", sale=1, cost=1, portrait="cc" * 32)
+
+    backend = EdgeBackend(device=None, capture_frame=lambda: None)
+    backend.roster.entries = {"F2": (f2, object()), "B4": (b4, object()), "B5": (b5, object())}
+    backend.commit_verified(Op("mv", ("F2", "B1")))
+    assert set(backend.roster.entries) == {"F2", "B4", "B5"}
+    backend.commit_verified(Op("s", 5))
+    assert set(backend.roster.entries) == {"F2", "B4"}
+
+    before = Snapshot(
+        stage="1-6", gold=23, hp=88, level=5, exp=(0, 20), capacity=(5, 5),
+        occupied=(), shop=None, refresh_cost=None, pieces=(f2, b4, b5), empty=("B1",),
+        page="BOARD", allowed=("s", "mv"),
+    )
+    after_verified = Snapshot(
+        stage="1-6", gold=24, hp=88, level=5, exp=(0, 20), capacity=(5, 5),
+        occupied=(), shop=None, refresh_cost=None, pieces=(f2, b4), empty=("B1", "B5"),
+        page="BOARD", allowed=("s", "mv"),
+    )
+
+    def make_executor(outcome, after_state):
+        committed = []
+        transitions = []
+
+        class FakeGame:
+            def read(self):
+                return before
+
+            def dispatch(self, op, state, check):
+                return None
+
+            def verify(self, op, obs_before, obs_after):
+                return outcome
+
+            def commit_verified(self, op):
+                committed.append(op)
+
+        class FakeJournal:
+            def plan(self, match, stage, turn, action, facts):
+                return 1
+
+            def transition(self, tx, status, after=None, reason=""):
+                transitions.append(status)
+
+            def history(self, match, stage):
+                return ()
+
+        monkeypatch.setattr("tasks.weekly.currency_advisor.executor._observe",
+                            lambda *args, **kwargs: (outcome, after_state))
+        return Executor(FakeGame(), FakeJournal(), "m", check=lambda: None, wait=Wait(grace=0, interval=0, polls=1)), committed, transitions
+
+    ex_ok, committed_ok, _ = make_executor("verified", after_verified)
+    ex_ok._step(Op("s", 5), before, 1, 10, 0)
+    assert committed_ok == [Op("s", 5)]
+
+    ex_noop, committed_noop, _ = make_executor("no_effect", before)
+    ex_noop._step(Op("s", 5), before, 1, 10, 0)
+    assert committed_noop == []
+
+    ex_unk, committed_unk, _ = make_executor("unknown", before)
+    with pytest.raises(AdvisorError):
+        ex_unk._step(Op("s", 5), before, 1, 10, 0)
+    assert committed_unk == []
+
+    roster = eb.Roster()
+    roster.stage = "1-6"
+    roster.overflow = False
+    roster.entries = {"F2": (f2, object()), "B4": (b4, object()), "B5": (b5, object())}
+    s_f2 = ui.Slot("front", 1, (935, ui.FRONT_Y), False)
+    s_b1 = ui.Slot("bench", 0, (440, 912), True)
+    s_b4 = ui.Slot("bench", 3, (815, 912), True)
+    s_b5 = ui.Slot("bench", 4, (940, 912), False)
+    monkeypatch.setattr(eb, "_matches", lambda frame, slot, unit, mark: True)
+    frame = SimpleNamespace(
+        stage="1-6",
+        page=ui.Page.BOARD,
+        shop_open=False,
+        preparation_banner=False,
+        slots=lambda: [s_f2, s_b1, s_b4, s_b5],
+        field_count_matches=lambda s: True,
+        locked_bench_slots=(),
+        card_stars=lambda s, **kw: {s_b1.point: 1, s_b4.point: 3}.get(s.point),
+        card_cost=lambda s: 1,
+        card_role=lambda s: (True, True),
+        card_equipment=lambda s: 1 if s.point == s_b1.point else 0,
+    )
+    assert roster.identify(frame, s_b1) is None
+    roster.evict("B5")
+    got = roster.identify(frame, s_b1)
+    assert got is not None and got.slot == "B1" and got.name == "托帕&账账"
+    assert got.stars == 1 and got.gear == 1 and got.equipment == ("折叠小刀",)

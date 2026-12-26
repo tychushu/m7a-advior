@@ -524,6 +524,8 @@ class Executor:
         if status == "verified" and isinstance(evidence, Selection):
             reason = "selection_confirmed"
         mark(status, state, reason)
+        if status == "verified" and hasattr(self.game, "commit_verified"):
+            self.game.commit_verified(op)
         if status == "unknown":
             raise AdvisorError(f"动作回执不明，已锁定输入，请先对账（交易 {tx}，动作 {op.code}，最后页面 {state.page}）")
         return Result(status, state, price(op, before) if status == "verified" else 0)

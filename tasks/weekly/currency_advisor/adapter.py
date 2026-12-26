@@ -489,6 +489,10 @@ class EdgeBackend(BoundBackend):
         self._garden_target = None
         self.roster.restore(facts)
 
+    def commit_verified(self, op):
+        if op.code == "s":
+            self.roster.evict(f"B{op.arg}")
+
     def restore_garden(self, target):
         self._garden_target = target
 

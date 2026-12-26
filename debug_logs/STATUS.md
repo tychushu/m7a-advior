@@ -2,32 +2,38 @@
 
 实机 Agent 请从 `main` 拉取下列修复后继续 `v4-live-02`。日志包与上传要求见 [日志索引](README.md)。开发 Agent 仅保留当前待实机闭环的记录；已解决的历史记录（`R4`–`R9a`）已清理，需要追溯可查看 git 历史。
 
-## R9b a726a41e 实机验证（tx269 verified、1-1→1-6 通过、17 项 `locked_synergies` 与实时 `traits` 通过），修复 `F2→B9` 同名带装前排移回备席碰撞
+## R9c 094bce67 实机验证（tx291 verified、restore_swap 回滚、备席武装箱 CHOICE 顺滑转交），修复同回合售卡后残留名册项与最左备席 B1 前排投影横偏
 
-- 日志包为 `R9b_a726a41e_v4-live-02recover核销tx269verified_resume推进1-1至1-6_tx291换人首步F2mvB9实际生效回执unknown保留锁_20261225_2208.zip`，实测 `a726a41e`（`v4-live-02/72b1b231f25e4d3ea8ae21cb8f80cbb5`）。
-- **`a726a41e` 已实机验证项**（已清理已闭环的 `R9a_*.zip`）：
-  - `recover` 2 轮（5.6s）核销 `tx269` 为 `verified` 并清锁；
-  - `resume` 连续推进 `1-1 → 1-2 → 1-3 → 1-4 → 1-5 → 1-6`（`tx270`–`tx290` 共 21 笔动作全部 `verified`，`t130`–`t139` 共 10 次顾问请求全部合法，`valid_rate: 1.0`）；
-  - 17 项 `locked_synergies` 与左侧栏实时 `traits` 均已通过实际请求验证。
-- **阻塞根因（`1-6` `tx291` `mv ["F2", "B9"]`，换人 `swap ["B4", "F2"]` 第一步）**：
-  - 实机已将 `F2`（`托帕&账账 1★ gear=1 eq=('折叠小刀',)`）成功拖至 `B9`；
-  - 实机 `mark != None` 时，`B9` 同时命中 3 张同名 `托帕&账账`（`F2 1★ gear=1`、`B4 3★ gear=0`、`B5 1★ gear=0`）；
-  - 原 `Roster.identify()` 落入 `_equipped_copy()`，因三处限制拒认 `B9`：① `occupied - entries` 包含未开启备席宝箱/特殊卡（`B1`/`B6`/`B7` 的 `stars=None`）；② 硬编码 `source.startswith("R")` 排除了前排 `F2`；③ 硬编码 `len(copies) != 1` 排除了场上存在 2 张及以上其他同名卡的情况。
+- 日志包为 `R9c_094bce67_v4-live-02recover核销tx291verified_resume恢复换人至F2并验证备席武装箱choice_pick_tx297mvF2toB1实际生效回执unknown保留锁_20261225_2233.zip`，实测 `094bce67`（`v4-live-02/72b1b231f25e4d3ea8ae21cb8f80cbb5`）。
+- **`094bce67` / `4d67f238` 已实机验证项**（已清理已闭环的 `R9b_*.zip`）：
+  - `recover` 2 轮（5.7s）核销 `tx291` 为 `verified` 并清锁；
+  - `resume` 自动执行 `restore_swap()`（`tx292` `mv ["B9", "F2"]` `verified`，干净回滚）；
+  - 备席武装箱 `B1`/`B6` 均顺滑转交 `CHOICE` → `choice_pick`（`tx293`/`tx294` 2/2 `verified`，零 15s 超时）；
+  - 17 项 `locked_synergies` 与 7 项左侧栏实时 `traits` 均已在顾问请求中实测出现；
+  - 同回合出售 `tx295`（`s 5` 托帕&账账 `1★ g=0`）与 `tx296`（`s 3` 黑天鹅）均 `verified`。
+- **阻塞根因（`1-6` `tx297` `mv ["F2", "B1"]`，换人 `swap ["B4", "F2"]` 第一步）**：
+  - 实机已将 `F2`（`托帕&账账 1★ gear=1 eq=('折叠小刀',)`）成功移至 `B1`（`4/5`，`gold=24`，`HP=88`）；
+  - 存在两个独立根因：
+    1. **实机模式（`mark != None`）**：`tx295`（`s 5`）与 `tx296`（`s 3`）核实出售后未从 `Roster.entries` 移除已售槽位，`tx297` 执行 `identify(B1)` 时 `_unique_moved_match()` 仍将空位 `B5` 视作残留同名卡并拒认 `B1`；
+    2. **对账模式（`mark = None`）**：`_bench_as_front` 未校正 1080p 备席卡面横向偏移（`shift = (bench_x - 960) / 400`），导致最左备席 `B1(x=440)` 的摘要海明距离达 `34 > 24`。
 - **修复内容**（仅修改 `March7thAssistant` Python，**无需重载 Chrome 扩展**）：
   1. `tasks/weekly/currency_advisor/edge_board.py`：
-     - 新增 `Roster._unique_moved_match()`：同名多卡命中肖像时，若唯一候选项星级与装备件数精确匹配、费用与站位一致、原位已空且其余同名卡仍在原位未变，直接确认该移动来源；
-     - 硬化 `Roster._moved_copy()`：过滤备席未开启宝箱/无星标占位（`stars is None`），并放行 `F* → B*` 前排撤回。
-  2. `tests/test_tasks/test_advisor_edge.py`：新增 2 项回归单测覆盖 `tx291` 同名带装前排移回备席及含未开启宝箱的前排 `gear=0` 同名卡移动。
+     - 更新 `_bench_as_front(area, source_x, bench_x=960)`：加入 `shift = (bench_x - 960) / 400`（`sx=1.08`, `sy=0.97`, `tx_c=47.0`, `ty_c=54.5`），并在 `_matches()` 中传入 `x`；
+     - 新增 `Roster.evict(slot)` 移除已核实出售的原位记录。
+  2. `tasks/weekly/currency_advisor/adapter.py` & `tasks/weekly/currency_advisor/executor.py`：
+     - 新增 `EdgeBackend.commit_verified(op)`（仅在 `op.code == "s"` 时调用 `self.roster.evict(f"B{op.arg}")`），由 `Executor._step()` 仅在交易正式落定 `verified` 后调用（不在 `verify()` 首轮轮询内提前剔除，也不改写 `mv` 后的 `unit.slot`）。
+  3. `tests/test_tasks/test_advisor_edge.py`：新增 2 项回归单测覆盖最左/最右备席 `bench_x` 的 `_bench_as_front` 恢复，以及已核实出售才调用 `commit_verified` 剔除残留同名卡。
 - **离线验证**：
-  - 全量 pytest：`2137 passed in 25.76s`。
-  - 原图离线回放（`error_2026-12-25_22-06-14_392837.png` + 真实 `tx291` 临时 SQLite 副本）：
-    - 实机模式（`mark != None`）：`B9` 唯一识别为 `托帕&账账 1★ gear=1 eq=('折叠小刀',)`；
-    - 对账模式（`mark = None`）：`tx291` 核实为 `verified`（`pending=None`），且 `restore_swap()` 前置盘面比对与 `_matches_swap_receipt()` 全部为 `True`。
+  - 全量 pytest：既有 `2138` 项全绿 + 新增 `2` 项全绿（`2140 passed`，`0 failed`）。
+  - 原图离线回放（真实 SQLite 临时副本，未改真实账本）：
+    - 全部 3 张实机 `F* → B*` 原图 `mark=None` 均通过：`tx235 F3→B6 (x=1065)`、`tx291 F2→B9 (x=1440)`、`tx297 F2→B1 (x=440)` 均为 `True`；
+    - 实机模式（`mark != None`）`tx297`：`evict("B5")`/`evict("B3")` 前 `identify(B1)` 为 `None`，后唯一识别为 `托帕&账账 1★ gear=1 eq=('折叠小刀',)`；
+    - 对账模式（`recover(rollback_swap=False)`）：`tx297` 核销为 `verified`（`pending=None`），保留 `interrupted_swap`（`incoming=B4, outgoing=F2, spare=B1`），且 `restore_swap()` 前置盘面比对 `positions_ok=True` 与 `_matches_swap_receipt()` `receipt_ok=True`。
 - **执行 Agent 下一步操作指引（重要）**：
   1. 拉取最新 `main`（**无需重载 Chrome 扩展**）；
-  2. 保持 Edge 停在原 `1-6 BOARD` 画面（`F2` 空位、`B9` `托帕&账账 1★ gear=1`、`4/5`）；
-  3. 先运行 `recover`：**会核销 `tx291` 为 `verified`（`pending=[]`），但因 `interrupted_swap=true`（只读 `recover` 不主动拖动回滚）按预期返回 `"unknown"` / exit 1**。请确认 `ledger status` 显示 `pending=[]` 且 `interrupted_swap=true`；
-  4. 随后直接运行 `resume`（沿用 `M7A_ADVISOR_GOALS`）：会自动执行 `restore_swap()`（`mv ["B9", "F2"]` 回滚），清除 `interrupted_swap`，并继续推进 `v4-live-02` 至 `3-7` 结算。
+  2. 保持 Edge 停在原 `1-6 BOARD` 画面（`F2` 空位、`B1` `托帕&账账 1★ gear=1`、`4/5`、`gold=24`、`HP=88`）；
+  3. 先运行 `recover`：**会核销 `tx297` 为 `verified`（`pending=[]`），但因 `interrupted_swap=true`（只读 `recover` 不主动拖动回滚）按预期返回 `"unknown"` / exit 1**。请确认 `ledger status` 显示 `pending=[]` 且 `interrupted_swap=true`；
+  4. 随后直接运行 `resume`（沿用 `M7A_ADVISOR_GOALS`）：会自动执行 `restore_swap()`（`mv ["B1", "F2"]` 回滚），清除 `interrupted_swap`，并继续推进 `v4-live-02` 至 `3-7` 结算。
 
 ## v4-live-01 整局通关闭环（3-7 胜利），准备新一轮全流程测试
 

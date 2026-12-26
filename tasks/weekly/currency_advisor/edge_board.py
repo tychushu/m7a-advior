@@ -68,10 +68,11 @@ def _bench_as_back(area, source_x):
     return cv2.warpAffine(area, transform, (92, 96))
 
 
-def _bench_as_front(area, source_x):
-    """把备席画面投影到原前台格。按 1080p 前台卡面相对备席的宽高比与倾斜校正。"""
+def _bench_as_front(area, source_x, bench_x=960):
+    """把备席画面投影到原前台格。按 1080p 前台卡面相对备席的宽高比、倾斜与备席横偏校正。"""
     tilt = (source_x - 960) / 3000
-    transform = np.float32([[1.09, tilt, 48.25 - 46 * 1.09 - 52 * tilt], [0, 0.97, 54.5 - 56 * 0.97]])
+    shift = (bench_x - 960) / 400
+    transform = np.float32([[1.08, tilt, 47.0 + shift - 46 * 1.08 - 52 * tilt], [0, 0.97, 54.5 - 56 * 0.97]])
     return cv2.warpAffine(area, transform, (92, 96))
 
 
@@ -108,7 +109,7 @@ def _matches(frame, slot, unit, mark):
           and frame.page in (ui.Page.BOARD, ui.Page.RAIL_SHOP)):
         index = int(unit.slot[1:]) - 1
         if 0 <= index < len(ui.FRONT_X):
-            aligned = _bench_as_front(area, ui.FRONT_X[index])
+            aligned = _bench_as_front(area, ui.FRONT_X[index], x)
     if aligned is not None:
         if mark is not None:
             if cv2.matchTemplate(aligned, mark[1:47, 6:54], cv2.TM_CCOEFF_NORMED).max() >= 0.78:
@@ -233,6 +234,10 @@ class Roster:
             if data.get("portrait"):
                 unit = Piece(**{**data, "equipment": tuple(data.get("equipment", ()))})
                 self.entries[unit.slot] = (unit, None)
+
+    def evict(self, slot):
+        """已核实出售后移除原位记录，避免同回合后续移动把已售空位当作残留同名卡。"""
+        self.entries.pop(slot, None)
 
     def scan(self, io, initial, *, front_only=False):
         self.stage = initial.stage
