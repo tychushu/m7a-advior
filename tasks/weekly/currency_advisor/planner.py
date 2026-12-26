@@ -9,24 +9,89 @@ from .protocol import Advice, Op, TOOLS
 from .snapshot import Snapshot
 
 
+def _non_tool_inventory(source) -> tuple[str, ...]:
+    if isinstance(source, Snapshot):
+        tools = dict(source.tools)
+        items = source.inventory
+    else:
+        tools = dict(source.get("tools", ()))
+        items = source.get("inventory", ())
+    return tuple(x for x in items if x not in tools)
+
+
+def _craft_no_effect_substage(record) -> str | None:
+    if record.status != "no_effect" or "craft" not in record.action:
+        return None
+    reason = record.reason or ""
+    if reason.startswith(("craft_drag_prompt", "recover:craft_drag_prompt")):
+        return "craft_drag_prompt"
+    if reason.startswith(("craft_confirm_produce", "recover:craft_confirm_produce")):
+        return "craft_confirm_produce"
+    if reason in ("craft_snapshot_unchanged", "craft_values_unchanged"):
+        return "craft_drag_prompt"
+    if (reason == "recover" and isinstance(record.after, dict)
+            and record.after.get("page") in ("BOARD", "INVENTORY_CRAFT")
+            and _non_tool_inventory(record.after) == _non_tool_inventory(record.before)):
+        return "craft_drag_prompt"
+    return None
+
+
+@dataclass(frozen=True)
+class BlockedCraft:
+    parts: tuple[str, str]
+    product: str
+    substage: str
+    reason: str
+    layout: tuple[str, ...]
+    turn: int
+
+
 @dataclass
 class History:
     bought: set[str] = field(default_factory=set)
     sold: set[str] = field(default_factory=set)
     consumed: set[tuple[str, int]] = field(default_factory=set)
     unfinished: set[tuple[str, str]] = field(default_factory=set)
+    blocked_crafts: dict[tuple[str, str], BlockedCraft] = field(default_factory=dict)
+
+    def blocked_craft(self, state: Snapshot, parts) -> BlockedCraft | None:
+        pair = tuple(sorted(parts))
+        entry = self.blocked_crafts.get(pair)
+        if entry is None:
+            return None
+        return entry if _non_tool_inventory(state) == entry.layout else None
+
+    def active_blocked_crafts(self, state: Snapshot) -> tuple[BlockedCraft, ...]:
+        layout = _non_tool_inventory(state)
+        available = {tuple(sorted(r[:2])) for r in state.recipes}
+        return tuple(
+            entry for pair, entry in self.blocked_crafts.items()
+            if entry.layout == layout and pair in available
+        )
 
     @classmethod
     def read(cls, records):
         result = cls()
         for record in records:
+            if (substage := _craft_no_effect_substage(record)) is not None:
+                a, b, _pos = record.action["craft"]
+                pair = tuple(sorted((a, b)))
+                product = next((p for x, y, p in record.before.get("recipes", ()) if tuple(sorted((x, y))) == pair), "")
+                result.blocked_crafts[pair] = BlockedCraft(
+                    pair, product, substage, record.reason or substage,
+                    _non_tool_inventory(record.before), record.turn,
+                )
             if record.status == "partial" and "craft" in record.action:
                 a, b, pos = record.action["craft"]
+                result.blocked_crafts.pop(tuple(sorted((a, b))), None)
                 for x, y, product in record.before["recipes"]:
                     if sorted((x, y)) == sorted((a, b)):
                         result.unfinished.add((product, pos))
             if record.status != "verified":
                 continue
+            if "craft" in record.action:
+                a, b, _pos = record.action["craft"]
+                result.blocked_crafts.pop(tuple(sorted((a, b))), None)
             if "eq" in record.action:
                 result.unfinished.discard(tuple(record.action["eq"]))
             if "b" in record.action:
@@ -75,6 +140,7 @@ def validate(plan: Advice, state: Snapshot, history: History) -> list[dict]:
     gold, spent, bag = state.gold, 0, state.bag_space
     used, limit = state.capacity or (None, None)
     sold = set(history.sold)
+    bag_changed = False
     expected = []
     for op in plan.ops:
         code, arg = op.code, op.arg
@@ -170,6 +236,7 @@ def validate(plan: Advice, state: Snapshot, history: History) -> list[dict]:
                     if slots[tool] < 1 or slots[pos] != 1 or pos == "未知成品" or pos in TOOLS:
                         raise InvalidPlan(code, "需确认唯一的重铸材料和冶金炉")
                     slots[pos] -= 1
+                    bag_changed = True
                     continue
             elif any(item in TOOLS for item in items):
                 raise InvalidPlan(code, "不能将工具当作装备穿戴")
@@ -182,6 +249,12 @@ def validate(plan: Advice, state: Snapshot, history: History) -> list[dict]:
                 product = recipes.get(tuple(sorted(items)))
                 if not product:
                     raise InvalidPlan(code, "配方不合法")
+                if not bag_changed and (blocked := history.blocked_craft(state, items)):
+                    raise InvalidPlan(
+                        code,
+                        f"当前背包排列下「{items[0]}+{items[1]}」在 {blocked.substage} 阶段未生效（{blocked.reason}），改变背包材料前暂不可重复合成",
+                        op,
+                    )
                 if (product, pos) in history.unfinished and slots[product]:
                     raise InvalidPlan(code, "成品已在背包，请直接穿戴")
             if Counter(items) - slots:
@@ -199,6 +272,7 @@ def validate(plan: Advice, state: Snapshot, history: History) -> list[dict]:
                     empty.remove(bench[0])
                 if not charges.get(tool, 0):
                     slots.subtract(items)
+                    bag_changed = True
             else:
                 if target.gear >= 3:
                     raise InvalidPlan(code, "装备已满")
@@ -208,6 +282,7 @@ def validate(plan: Advice, state: Snapshot, history: History) -> list[dict]:
                 if equipped in FULL_LOADOUT_ITEMS and target.gear:
                     raise InvalidPlan(code, f"{pos} 已有装备，{equipped} 只能穿给 gear=0 的角色")
                 slots.subtract(items)
+                bag_changed = True
                 units[pos] = replace(target, gear=3 if equipped in FULL_LOADOUT_ITEMS else target.gear + 1)
                 if bag is not None:
                     bag += len(items)

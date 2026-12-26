@@ -4,7 +4,7 @@ from collections import Counter
 from dataclasses import replace
 
 from ..currency_wars_equipment import BASIC, FULL_LOADOUT_ITEMS, RECIPES
-from . import AdvisorError
+from . import AdvisorError, DispatchTimeout
 from .executor import NotSent
 from .perception import infer_recipes, reverse_recipes
 from .protocol import TOOLS
@@ -146,16 +146,37 @@ def _stock(frame):
     return Counter(name or "未知成品" for _, name in inventory(frame))
 
 
-def _points(frame, names):
+def _locate_items(frame, names):
     needed = Counter(names)
-    points = []
-    for point, name in inventory(frame):
-        if needed[name] > 0:
-            points.append(point)
-            needed[name] -= 1
+    located = []
+    for index, (point, name) in enumerate(inventory(frame)):
+        label = name or "未知成品"
+        if needed[label] > 0:
+            located.append((index, point, label))
+            needed[label] -= 1
     if any(needed.values()):
         raise NotSent("背包材料已变化")
-    return points
+    return located
+
+
+def _points(frame, names):
+    return [point for _, point, _ in _locate_items(frame, names)]
+
+
+def _drag_direction(src, dst) -> str:
+    if src[0] == dst[0]:
+        return "same_col_down" if dst[1] > src[1] else "same_col_up"
+    return "cross_col_lr" if dst[0] > src[0] else "cross_col_rl"
+
+
+def classify_craft_prompt_timeout(diag: dict) -> str:
+    if not diag.get("popup_seen"):
+        return "popup_absent"
+    if not diag.get("popup_readable"):
+        return "popup_unreadable"
+    if not diag.get("recipe_matched"):
+        return "recipe_mismatch"
+    return "stage_mismatch"
 
 
 def _piece(before, slot):
@@ -229,25 +250,101 @@ def send(op, before, frame, io):
         raise NotSent("合成配方未确认")
     if result in FULL_LOADOUT_ITEMS and piece.gear:
         raise NotSent("随便骰子需要空装备栏")
-    points = _points(frame, parts)
+    located = _locate_items(frame, parts)
     # 跨列先拖左侧材料，避免吸附到右列同一行。
-    points.sort()
+    located.sort(key=lambda item: item[1])
+    (src_idx, src_pt, src_name), (dst_idx, dst_pt, dst_name) = located
+    direction = _drag_direction(src_pt, dst_pt)
+    inventory_layout = tuple(name or "未知成品" for _, name in inventory(frame))
+    diag = {
+        "popup_seen": False,
+        "popup_readable": False,
+        "recipe_matched": False,
+        "observed_recipe": None,
+        "pages_seen": [],
+    }
     io.check()
-    io.drag(*points)
+    io.drag(src_pt, dst_pt)
 
-    def prompt(f):
+    def inspect_prompt(f):
         from ..currency_wars_ui import A820_RECIPES
 
-        if f.page != Page.INVENTORY_CRAFT or f.stage != before.stage or not f.inventory_craft_prompt:
+        page_name = f.page.name
+        if page_name not in diag["pages_seen"]:
+            diag["pages_seen"].append(page_name)
+        raw_prompt = getattr(f, "inventory_craft_prompt", None)
+        if f.page != Page.INVENTORY_CRAFT and not raw_prompt:
             return False
-        _, _, recipe = f.inventory_craft_prompt
+        diag["popup_seen"] = True
+        if not raw_prompt:
+            return False
+        _, _, recipe = raw_prompt
         observed = Counter(x for x in recipe.ingredients if x)
         recipes = A820_RECIPES if f.a820 else RECIPES
-        name = recipe.name or (recipes.get(frozenset(recipe.ingredients)) if all(recipe.ingredients) else None)
-        return name == result and observed == Counter(parts)
+        inferred = recipes.get(frozenset(recipe.ingredients)) if all(recipe.ingredients) else None
+        name = recipe.name or inferred
+        diag["observed_recipe"] = {
+            "name": recipe.name,
+            "ingredients": tuple(recipe.ingredients),
+            "inferred": inferred,
+        }
+        if name is not None and observed.total() == 2:
+            diag["popup_readable"] = True
+        matched = (f.stage == before.stage and name == result and observed == Counter(parts))
+        if matched:
+            diag["recipe_matched"] = True
+        return matched
 
-    # 等待失败时保留现场，账本可根据库存核对，不重发。
-    prompt_frame = io.wait(prompt)
+    def prompt(f):
+        return inspect_prompt(f)
+
+    def on_prompt_timeout(last_frame, polls):
+        from module.logger import log
+
+        diagnosis = classify_craft_prompt_timeout(diag)
+        details = {
+            "source_point": src_pt,
+            "dest_point": dst_pt,
+            "source_item": src_name,
+            "dest_item": dst_name,
+            "source_index": src_idx,
+            "dest_index": dst_idx,
+            "direction": direction,
+            "inventory_layout": inventory_layout,
+            "popup_seen": diag["popup_seen"],
+            "popup_readable": diag["popup_readable"],
+            "observed_recipe": diag["observed_recipe"],
+            "expected_recipe": result,
+            "recipe_matched": diag["recipe_matched"],
+            "pages_seen": tuple(diag["pages_seen"]),
+            "diagnosis": diagnosis,
+        }
+        io.emit(
+            "craft_diag", op="craft", status="timeout", stage=before.stage,
+            page=last_frame.page.name, substage="craft_drag_prompt",
+            trigger=diagnosis, diagnosis=diagnosis, direction=direction,
+            popup_seen=diag["popup_seen"], popup_readable=diag["popup_readable"],
+            recipe_matched=diag["recipe_matched"],
+            src_x=src_pt[0], src_y=src_pt[1], dst_x=dst_pt[0], dst_y=dst_pt[1],
+            src_index=src_idx, dst_index=dst_idx, polls=polls,
+        )
+        log.warning(
+            f"V4 合成弹窗诊断({diagnosis}): {before.stage} {src_name}[{src_idx}]{src_pt} -> "
+            f"{dst_name}[{dst_idx}]{dst_pt} ({direction}), 期望={result}, "
+            f"popup_seen={diag['popup_seen']}, popup_readable={diag['popup_readable']}, "
+            f"observed={diag['observed_recipe']}, pages={diag['pages_seen']}"
+        )
+        return diagnosis, details
+
+    # 等待失败时保留现场并携带子阶段诊断，交由有界只读回执核对，不重发。
+    prompt_frame = io.wait(prompt, substage="craft_drag_prompt", on_timeout=on_prompt_timeout)
+    io.emit(
+        "craft_diag", op="craft", status="verified", stage=before.stage,
+        page=prompt_frame.page.name, substage="craft_drag_prompt",
+        direction=direction, popup_seen=True, popup_readable=True, recipe_matched=True,
+        src_x=src_pt[0], src_y=src_pt[1], dst_x=dst_pt[0], dst_y=dst_pt[1],
+        src_index=src_idx, dst_index=dst_idx,
+    )
     io.check()
     io.click(prompt_frame.inventory_craft_prompt[1])
     expected = stock - Counter(parts)
@@ -256,7 +353,24 @@ def send(op, before, frame, io):
     def produced(f):
         return f.page == Page.BOARD and f.stage == before.stage and _stock(f) == expected
 
-    crafted = io.wait(produced)
+    def on_produce_timeout(last_frame, polls):
+        details = {
+            "source_point": src_pt,
+            "dest_point": dst_pt,
+            "direction": direction,
+            "expected_recipe": result,
+            "diagnosis": "produce_timeout",
+        }
+        io.emit(
+            "craft_diag", op="craft", status="timeout", stage=before.stage,
+            page=last_frame.page.name, substage="craft_confirm_produce",
+            trigger="produce_timeout", diagnosis="produce_timeout", direction=direction,
+            src_x=src_pt[0], src_y=src_pt[1], dst_x=dst_pt[0], dst_y=dst_pt[1],
+            src_index=src_idx, dst_index=dst_idx, polls=polls,
+        )
+        return "produce_timeout", details
+
+    crafted = io.wait(produced, substage="craft_confirm_produce", on_timeout=on_produce_timeout)
     # 转场期间若目标变化，不在其他角色上补穿。交由回执核对已完成的扣料。
     try:
         target = io.ensure_target(crafted, slot_id, before)
@@ -266,7 +380,8 @@ def send(op, before, frame, io):
     try:
         point = _points(crafted, [result])[0]
     except NotSent as error:
-        raise AdvisorError("成品已合成，穿戴位置未确认") from error
+        raise DispatchTimeout("成品已合成，穿戴位置未确认", stage="craft_equip_drag",
+                              diagnostic="product_unlocated") from error
     io.check()
     io.drag(point, target.point)
 

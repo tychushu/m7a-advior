@@ -260,13 +260,35 @@ class Runtime:
                 record_rejection(self.journal, self.match, state, turn, error)
                 raise
 
-        self.session.receipts = [(r.turn, r.action, r.status, r.reason) for r in records[-8:]]
+        blocked = history.active_blocked_crafts(state)
+        advised_state = state
+        if blocked:
+            blocked_pairs = {b.parts for b in blocked}
+            remaining_recipes = tuple(r for r in state.recipes if tuple(sorted(r[:2])) not in blocked_pairs)
+            remaining_allowed = tuple(a for a in state.allowed if a != "craft" or remaining_recipes)
+            advised_state = replace(state, recipes=remaining_recipes, allowed=remaining_allowed)
+        receipts = [(r.turn, r.action, r.status, r.reason) for r in records[-8:]]
+        if blocked:
+            by_turn = {b.turn: b for b in blocked}
+            receipts = [
+                (turn, action, status,
+                 f"{by_turn[turn].substage}:{reason};suppressed_same_bag"
+                 if turn in by_turn and status == "no_effect" and "craft" in action and "suppressed_same_bag" not in (reason or "")
+                 else reason)
+                for turn, action, status, reason in receipts
+            ]
+            seen_turns = {turn for turn, *_ in receipts}
+            for b in blocked:
+                if b.turn not in seen_turns:
+                    receipts.append((b.turn, {"craft": [*b.parts, ""]}, "no_effect",
+                                     f"{b.substage}:{b.reason};suppressed_same_bag"))
+        self.session.receipts = receipts
         if not prepared:
             self.session.health(lease)
         # 长对话中的备战计划与事件选项可能超过 60 秒。在宿主 120 秒上限内使用 90 秒，不重发请求。
         socket_long = (not self.session.single_step and isinstance(self.session.advisor, SocketAdvisor)
-                       and scene_for(state, scene) in ("prep_plan", "choice_pick"))
-        turn, plan = self.session.decide(state, lease, scene=scene, reason=reason, validate=preflight,
+                       and scene_for(advised_state, scene) in ("prep_plan", "choice_pick"))
+        turn, plan = self.session.decide(advised_state, lease, scene=scene, reason=reason, validate=preflight,
                                          timeout=90 if socket_long else 45)
         lease.check()
         latest = read_before_input(self.game, lease.check, self.wait)

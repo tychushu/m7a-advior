@@ -2506,12 +2506,13 @@ def test_craft_prompt_infers_product_from_ingredients_when_preview_name_missing(
 
     class FakeIO:
         def check(self): pass
+        def emit(self, *args, **kwargs): pass
         def ensure_target(self, f, key, b):
             return ui.Slot("front", 3, (1200, 420), True)
         def drag(self, a, b):
             events.append(("drag", a, b))
             stock_state[0] = "prompt"
-        def wait(self, predicate):
+        def wait(self, predicate, **_kwargs):
             if stock_state[0] == "prompt":
                 assert predicate(prompt_frame) is True
                 return prompt_frame

@@ -2,6 +2,42 @@
 
 实机 Agent 请从 `main` 拉取下列修复后继续 `v4-live-02`。日志包与上传要求见 [日志索引](README.md)。开发 Agent 仅保留当前待实机闭环的记录；已解决的历史记录（`R4`–`R9a`）已清理，需要追溯可查看 git 历史。
 
+## R9t 43f23a1c 实机验证（tx404–415 全 verified，推进至 3-1）+ 合成派发阶段自动对账、跨进程 `no_effect` 抑制与诊断修复
+
+- 日志包为 `R9t_43f23a1c_v4-live-02_重连2-7BOARD直接resume_openshop核销tx404verified_tx405-415全verified击败2-7首领进3-1_tx416tx417craft连续24polls超时unknown_recover均no_effect清锁保留锁_20261226_0730.zip`，实测 `43f23a1c`（`v4-live-02/72b1b231f25e4d3ea8ae21cb8f80cbb5`）。
+- **已实机验证项**（已清理已闭环旧包 `R9s_*.zip`）：
+  - `open_shop_for_reconcile()` 与 `R9s tx404` 特殊箱子原地刷新核验双双实机通过：重连 `2-7 BOARD` 直接 `resume`，自动重开商店并 2 polls 核销 `tx404 b 5` 为 `verified`；随后 `tx405`–`tx415`（含 2-7 首领战与 3-1 `tx414` 武装箱选择）全部 `verified`。
+- **新阻塞根因（`3-1 BOARD` `tx416`/`tx417` `craft ["光能电池", "折叠小刀", "F2"/"R2"]`）**：
+  - 两次派发均在 `io.drag(*points)` 后等待 `INVENTORY_CRAFT` 确认浮层满 24 polls 超时，原 `Executor._step()` 直接捕获 `BaseException` 落入 `unknown (reason="dispatch")`，绕过了 `_observe()` 分级回执；随后两次 `recover` 均以 3 polls 确认为 `no_effect`（`craft_snapshot_unchanged`）。
+  - 现有 `History` 未追踪材料拖拽阶段失败的 `craft no_effect`，导致切换穿戴目标（`F2 → R2`）后重复派发。
+- **原版 `_a820_inventory_action()` 与 V4 `edge_items.send()` 对比（`tx327` vs `tx416`/`tx417`）**：
+  - 原版 `_a820_inventory_action_key()` 注释明确「配方先在背包生成，换穿戴目标不会改变合成预览」，抑制键为 `(None, action)`；V4 此前未按材料对跨进程抑制。
+  - 原版跨列按 `(source, destination) = sorted(points, reverse=reverse_recipe)` 先左后右、同列保留从上到下，并在预览不符时支持 `reverse_recipe`；V4 `edge_items.send()` 使用 `points.sort()` 同列从上到下拖拽（`R9t` 实图 `tx416`/`tx417` 为 `(1844, 248) 折叠小刀 → (1844, 325) 光能电池`，`dx=0, dy=77, same_col_down`）。
+  - 实图观测差异：`tx416`/`tx417` 第 0 格 `折叠小刀 (1844, 248)` 右下角存在粉色角标像素（`pink_px=229`，来源为 2-7 阿哈武装箱选择所得），且 `inventory_craft_prompt` 在两张错误截图上均为 `None`（`popup_absent`）；历史 `tx327`（`1-9`，`光能电池 + 折叠小刀 → F1`）无错误前截图，仅日志显示 drag 后 1 poll 即进入 `INVENTORY_CRAFT`，两者拖拽方向、角标与是否因页面未响应弹窗尚不能单凭现有截图归因给单一因素。
+  - 历史 `tx164`（`3-1`，`error_2026-12-25_03-36-45_377076.png`）已复核为 `INVENTORY_CRAFT` 可见且读出 `连击星徽 (折叠小刀, 蓝钻)`，用于区分 `popup_absent` / `popup_unreadable` / `recipe_mismatch`。
+- **本次修复内容**（仅修改 `March7thAssistant` Python，**无需重载 Chrome 扩展**；不扩大等待时间、不盲目重试、不清锁、不永久禁用配方、不改决策协议字段）：
+  1. **执行子阶段记录与有界自动对账**（`__init__.py`、`adapter.py`、`executor.py`、`match.py`）：
+     - 新增 `DispatchTimeout(stage, diagnostic, details)`；`Interaction.wait()` 保持 24 polls / 0.12s 不变，在已发送输入后抛出带子阶段与诊断信息的 `DispatchTimeout`。
+     - `Executor._step()` 对 `craft` 的 `craft_drag_prompt` / `craft_confirm_produce` / `craft_equip_drag` 超时接入有界只读 `_observe()`（最多 6 polls，严格保留全部不变量）：盘面完全未变且连续 3 polls 一致时自动核销为 `no_effect`（记录 `reason="<substage>:<diagnostic>"`）；产物已生成或已穿戴时分别核销为 `partial`/`verified`；证据不足或任何异常均保留交易锁（`unknown`, `reason="dispatch:<substage>:<diagnostic>"`）。
+     - `_recover_one()` 在 `no_effect` 核销 `dispatch:` 记录时保留原失败子阶段前缀 `recover:<substage>:<diagnostic>`。
+     - `MatchFlow._play()` 允许在 `INVENTORY_CRAFT` 核销为 `no_effect` 后继续重规划。
+  2. **跨进程、按失败子阶段与背包状态区分的 `no_effect` 抑制**（`planner.py`）：
+     - `History.read()` 新增 `blocked_crafts`（从 SQLite 账本重建，天然跨进程）：同节点材料拖拽/确认阶段 `no_effect`（兼容现有 `v4-live-02` `tx416`/`tx417` 的 `reason="recover"` 且非工具背包未变记录），在**当前非工具背包排列完全一致**时，按材料对 `(a, b)` 抑制，**单纯更换穿戴目标（`F2 → R2`）无法绕过**。
+     - 背包发生任何变化、同一多步计划中前序 `eq`/`use`/`craft` 改动背包、节点推进或该配方后续成功，均自动解除抑制，绝不永久禁用配方。
+  3. **结构化合成诊断与遥测**（`edge_items.py`、`telemetry.py`）：
+     - 新增 `_locate_items()`、`_drag_direction()`、`classify_craft_prompt_timeout()`，在超时及成功路径发射 `craft_diag` 事件并记录 `src_x/y`、`dst_x/y`、`src_index/dst_index`、`direction`、`popup_seen`、`popup_readable`、`recipe_matched`、`diagnosis`（明确区分 `popup_absent`、`popup_unreadable`、`recipe_mismatch`）。
+  4. **反馈给 Gemini**（`controller.py`、`protocol.py`）：
+     - `Runtime._step()` 向顾问传入过滤掉当前暂禁配方的 `advised_state`（若无其他可用配方则从 `allowed` 移除 `"craft"`），在内存 `receipts` 窗口中附带失败子阶段与 `suppressed_same_bag` 标记（不改账本、不新增协议字段），并在 `protocol.request()` 中追加简洁的「暂禁配方」提示；保留 Gemini 全部装备与战略决策权。
+  5. **R9t 回归与负样本**（`tests/test_tasks/test_advisor_replay_corpus.py`、`scripts/replay_r9_corpus.py`）：
+     - 覆盖子阶段自动对账/保留锁、跨进程 `F2 → R2` 抑制与背包变化/多步改包/跨节点/他配方负样本、`popup_absent`/`popup_unreadable`/`recipe_mismatch` 诊断分类、`Runtime` 过滤与提示反馈，以及 `R9t`（`tx416`/`tx417`）与 `tx164` 实图回放。
+- **离线验证**：
+  - R9 离线回放库 `scripts/replay_r9_corpus.py`：**`18/18 passed`**（含 `v4-live-02` 真实账本临时副本 `3-1` 抑制验证：`pending=None, blocked_f2=True, blocked_r2=True, cleared=True`；`ReceiptReader` **3.25× 加速**）。
+  - 全量 pytest：**`2178 passed`**（`0 failed`）。
+- **执行 Agent 下一步操作指引（R9u）**：
+  1. 拉取最新 `main`（**无需重载 Chrome 扩展**）；
+  2. 直接从原 **`3-1 BOARD`、`pending=[]`、`interrupted_swap=false`** 状态运行 `resume`（沿用 `M7A_ADVISOR_SCOPE=main`、`M7A_ADVISOR_MATCH=v4-live-02`、`M7A_ADVISOR_GOALS`）；
+  3. 预期本轮在 `3-1` 背包未变前自动抑制 `光能电池+折叠小刀` 并把原因反馈给 Gemini，改走其他可执行动作推进 `v4-live-02` 至 `3-7` 结算；若背包变化后再次尝试合成触发超时，日志将直接给出 `craft_diag`（源/落点、方向、弹窗与配方匹配分类）及有界自动对账结果。
+
 ## R9s 21a20a7d 实机验证（tx401–403 verified）+ V4 感知识别与执行可靠性专项重构 + `tx404` 特殊箱原地刷新修复
 
 - 日志包为 `R9s_21a20a7d_v4-live-02_重连2-7BOARD直接resume_openshop核销tx401verified_tx402-403全verified_tx404购阿哈简易武装箱后留SHOP第5列变知更鸟2_16pollsunknown_recover12pollsunknown保留锁_20261226_0630.zip`，实测 `21a20a7d`（`v4-live-02/72b1b231f25e4d3ea8ae21cb8f80cbb5`）。

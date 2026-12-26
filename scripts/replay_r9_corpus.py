@@ -221,7 +221,83 @@ def main() -> int:
         ) == "unknown",
     )
 
-    # 7. Per-poll latency benchmark: 3-frame EdgeReader vs 1-frame ReceiptReader
+    # 7. R9t tx416 & tx417 (3-1 BOARD): popup_absent on same-column craft drag
+    from tasks.weekly.currency_advisor import edge_items
+    from tasks.weekly.currency_advisor.planner import History, validate
+    from tasks.weekly.currency_advisor.protocol import Advice
+    from tasks.weekly.currency_advisor import InvalidPlan
+
+    for label, fn in (
+        ("R9t_tx416_popup_absent", "error_2026-12-26_07-23-33_166096.png"),
+        ("R9t_tx417_popup_absent", "error_2026-12-26_07-26-48_751161.png"),
+    ):
+        fr_t = _load_frame(fn)
+        inv_t = edge_items.inventory(fr_t)
+        pts_t = sorted(edge_items._points(fr_t, ["光能电池", "折叠小刀"]))
+        check(
+            label,
+            fr_t.page == ui.Page.BOARD
+            and fr_t.inventory_craft_prompt is None
+            and pts_t == [(1844, 248), (1844, 325)]
+            and inv_t[0][1] == "折叠小刀"
+            and inv_t[1][1] == "光能电池",
+            f"page={fr_t.page.name}, pts={pts_t}",
+        )
+
+    # 8. Historical tx164 (3-1 INVENTORY_CRAFT): popup visible with 连击星徽 (recipe_mismatch if expecting 战场进化手册)
+    fr_164 = _load_frame("error_2026-12-25_03-36-45_377076.png")
+    p_164 = fr_164.inventory_craft_prompt
+    check(
+        "R9_tx164_craft_popup_readable",
+        fr_164.page == ui.Page.INVENTORY_CRAFT
+        and p_164 is not None
+        and p_164[2].name == "连击星徽"
+        and set(p_164[2].ingredients) == {"折叠小刀", "蓝钻"},
+        f"prompt={p_164[2] if p_164 else None}",
+    )
+
+    # 9. Cross-process History suppression on temp copy of real v4-live-02 ledger (if present)
+    import shutil
+    import tempfile
+    from tasks.weekly.currency_advisor.ledger import Ledger
+    from tasks.weekly.currency_advisor.snapshot import Piece as _Piece
+
+    real_db = ROOT / "userdata/currency_advisor/0d6e4079e36703ebd37c00722f5891d28b0e2811dc114b129215123adcce3605/ledger.sqlite3"
+    if real_db.exists():
+        with tempfile.TemporaryDirectory() as tmp:
+            import hashlib
+            scope = "v4-live-02-ro-copy"
+            scoped_root = Path(tmp).resolve()
+            scoped_dir = scoped_root / hashlib.sha256(scope.encode()).hexdigest()
+            scoped_dir.mkdir(mode=0o700, parents=True)
+            shutil.copy2(real_db, scoped_dir / "ledger.sqlite3")
+            (scoped_dir / "ledger.sqlite3").chmod(0o600)
+            with Ledger(scoped_root, scope) as db_copy:
+                recs_31 = db_copy.history("v4-live-02/72b1b231f25e4d3ea8ae21cb8f80cbb5", "3-1")
+                hist_31 = History.read(recs_31)
+                snap_31 = Snapshot(
+                    "3-1", 32, 35, 8, (35, 72), (8, 8), (), None, None,
+                    pieces=(_Piece("F2", "银狼LV.999", 1, 2, "FR"), _Piece("R2", "砂金", 1, 0, "R")),
+                    inventory=("折叠小刀", "光能电池", "未知成品", "未知成品", "未知成品", "冶金炉"),
+                    tools=(("冶金炉", 3),),
+                    recipes=(("光能电池", "折叠小刀", "战场进化手册"),),
+                    bag_space=7, page="BOARD", allowed=("craft", "eq", "fight"),
+                )
+                blocked_f2 = hist_31.blocked_craft(snap_31, ("光能电池", "折叠小刀")) is not None
+                blocked_r2 = False
+                try:
+                    validate(Advice(0, 0, (Op("craft", ("光能电池", "折叠小刀", "R2")),)), snap_31, hist_31)
+                except InvalidPlan:
+                    blocked_r2 = True
+                changed_bag = replace(snap_31, inventory=("光能电池", "折叠小刀", "未知成品", "未知成品", "未知成品", "冶金炉"))
+                cleared = hist_31.blocked_craft(changed_bag, ("光能电池", "折叠小刀")) is None
+                check(
+                    "R9t_real_ledger_3-1_suppression",
+                    db_copy.pending() is None and blocked_f2 and blocked_r2 and cleared,
+                    f"pending={db_copy.pending()}, blocked_f2={blocked_f2}, blocked_r2={blocked_r2}, cleared={cleared}",
+                )
+
+    # 10. Per-poll latency benchmark: 3-frame EdgeReader vs 1-frame ReceiptReader
     reader_3x = EdgeReader(lambda: _load_frame("error_2026-12-26_04-37-41_439988.png"))
     backend_1x = EdgeBackend(None, lambda: _load_frame("error_2026-12-26_04-37-41_439988.png"))
     t0 = time.perf_counter()

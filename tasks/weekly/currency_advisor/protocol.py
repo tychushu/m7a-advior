@@ -93,6 +93,22 @@ def request(snapshot: Snapshot, *, turn: int, epoch: int, timeout: float, scene:
             unknown_hint = "未知成品不可用于 eq/craft/use。"
             if len((prefix + unknown_hint + observation + data).encode("utf-16-le")) <= 2 * 4000:
                 prefix += unknown_hint
+        suppressed_pairs = []
+        for entry in fields.get("receipts") or ():
+            if (isinstance(entry, (list, tuple)) and len(entry) >= 4
+                    and isinstance(entry[1], dict) and "craft" in entry[1]
+                    and entry[2] == "no_effect"
+                    and isinstance(entry[3], str)
+                    and ("suppressed_same_bag" in entry[3] or "craft_drag_prompt" in entry[3])):
+                parts = entry[1]["craft"][:2]
+                if len(parts) == 2:
+                    label = "+".join(sorted(str(p) for p in parts))
+                    if label not in suppressed_pairs:
+                        suppressed_pairs.append(label)
+        if suppressed_pairs:
+            suppressed_hint = f"暂禁配方：{'、'.join(suppressed_pairs)}（拖拽阶段未生效，背包变化前勿重复派发）。"
+            if len((prefix + suppressed_hint + observation + data).encode("utf-16-le")) <= 2 * 4000:
+                prefix += suppressed_hint
         prompt = prefix + observation + data
     if len(prompt) > 4000:
         raise AdvisorError("盘面超出提示长度限制")

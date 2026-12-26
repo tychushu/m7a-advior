@@ -27,9 +27,14 @@ class Stats:
             return
         fields = {key: value for key, value in values.items()
                   if key in ("elapsed_ms", "sent", "received", "bytes_out", "bytes_in",
-                             "op", "status", "scene", "turn", "trigger", "error")}
+                             "op", "status", "scene", "turn", "trigger", "error",
+                             "substage", "direction", "diagnosis")}
+        for key in ("popup_seen", "popup_readable", "recipe_matched"):
+            if type(values.get(key)) is bool:
+                fields[key] = values[key]
         for key in ("attempts", "polls", "scanned", "reused", "tx", "input_chars", "timeout_ms",
-                    "gear_before", "gear_now", "item_delta"):
+                    "gear_before", "gear_now", "item_delta",
+                    "src_x", "src_y", "dst_x", "dst_y", "src_index", "dst_index"):
             if type(values.get(key)) is int:
                 fields[key] = values[key]
         for key, pattern in (("page", r"[A-Z_]{2,32}"), ("slot", r"[FRB][1-9][0-9]?"),

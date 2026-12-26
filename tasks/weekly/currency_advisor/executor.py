@@ -4,7 +4,7 @@ from collections import Counter
 from dataclasses import dataclass, replace
 from time import monotonic, sleep
 
-from . import AdvisorError, InvalidPlan, LeaseTimeout, StalePlan, UnstableFrame
+from . import AdvisorError, DispatchTimeout, InvalidPlan, LeaseTimeout, StalePlan, UnstableFrame
 from .planner import History, mergeable, price, validate
 from .ports import (Backend, Check, EquipmentCheck, GardenRestoration, InvestmentCheck, ItemReceiptCheck,
                     Journal, MultiView, RailRestoration, ReceiptReader, Restoration, Selection)
@@ -192,7 +192,8 @@ def _item_inventory_consumed(op: Op, before: dict, state: Snapshot | None) -> bo
     return bool(product) and new == old - Counter(parts)
 
 
-def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=None, recovery_stage=None, panel=None):
+def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=None, recovery_stage=None, panel=None,
+             dispatch_reconcile=False):
     """两次连续一致的业务回执才落定。动画、旧帧或单次 OCR 漏读均不算成功。"""
     start = monotonic()
     previous = current = None
@@ -284,8 +285,9 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
         if ((op.code in ("xp", "eq", "craft") or (op.code == "pick" and recovery_stage is not None))
                 and outcome == "unknown" and _auto_no_effect_unchanged(op, before, current)):
             unchanged_auto += 1
-            min_polls = XP_NO_EFFECT_RECOVER_POLLS if recovery_stage is not None else XP_NO_EFFECT_LIVE_POLLS
-            min_seconds = 0.0 if recovery_stage is not None or wait.interval == 0 else XP_NO_EFFECT_LIVE_SECONDS
+            fast_auto = recovery_stage is not None or dispatch_reconcile
+            min_polls = XP_NO_EFFECT_RECOVER_POLLS if fast_auto else XP_NO_EFFECT_LIVE_POLLS
+            min_seconds = 0.0 if fast_auto or wait.interval == 0 else XP_NO_EFFECT_LIVE_SECONDS
             if unchanged_auto >= min_polls and monotonic() - start >= min_seconds:
                 trigger = _auto_no_effect_trigger(op, before, current)
                 progress("no_effect", current)
@@ -354,7 +356,10 @@ def _recover_one(game: Backend, journal: Journal, match: str, check: Check, wait
     outcome, current = _observe(game, op, record.before, check, wait, emit=emit, tx=record.id,
                                 recovery_stage=record.stage, panel=panel)
     if outcome != "unknown" or record.status == "attempted":
-        journal.transition(record.id, outcome, after=current.facts(), reason="recover")
+        reason = "recover"
+        if outcome == "no_effect" and record.reason.startswith("dispatch:"):
+            reason = "recover:" + record.reason[len("dispatch:"):]
+        journal.transition(record.id, outcome, after=current.facts(), reason=reason)
     return outcome
 
 
@@ -582,6 +587,39 @@ class Executor:
         except NotSent:
             mark("rejected", reason="not_sent")
             raise
+        except DispatchTimeout as error:
+            substage = error.stage
+            diag = error.diagnostic
+            dispatch_reason = f"dispatch:{substage}:{diag}" if diag else f"dispatch:{substage}"
+            self.emit("dispatch_timeout", op=op.code, tx=tx, turn=turn,
+                      stage=before.stage, page=before.page, substage=substage, trigger=diag or substage)
+            if op.code != "craft" or substage not in ("craft_drag_prompt", "craft_confirm_produce", "craft_equip_drag"):
+                mark("unknown", reason=dispatch_reason)
+                raise
+            bounded = Wait(grace=min(self.wait.grace, 0.2), interval=self.wait.interval,
+                           polls=min(self.wait.polls, 6))
+            try:
+                status, state = _observe(self.game, op, facts, self.check, bounded, None,
+                                         emit=self.emit, tx=tx, dispatch_reconcile=True)
+            except BaseException:
+                mark("unknown", reason=dispatch_reason)
+                raise
+            if status == "unknown":
+                mark("unknown", state, reason=dispatch_reason)
+                raise AdvisorError(
+                    f"动作回执不明，已锁定输入，请先对账（交易 {tx}，动作 {op.code}，阶段 {substage}，最后页面 {state.page}）"
+                )
+            if status == "no_effect":
+                detail = diag or _auto_no_effect_trigger(op, facts, state) or "no_effect"
+                reason = f"{substage}:{detail}"
+            elif status == "partial":
+                reason = f"{substage}:partial"
+            else:
+                reason = ""
+            mark(status, state, reason)
+            if status == "verified" and hasattr(self.game, "commit_verified"):
+                self.game.commit_verified(op)
+            return Result(status, state, price(op, before) if status == "verified" else 0)
         except BaseException:
             mark("unknown", reason="dispatch")
             raise

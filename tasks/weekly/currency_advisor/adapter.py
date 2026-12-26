@@ -314,17 +314,34 @@ class Interaction:
             raise UnstableFrame("Edge 画面尺寸已变化")
         return current
 
-    def wait(self, predicate, *, message="未确认预期页面，请检查当前游戏画面", op=None, slot=""):
+    def wait(self, predicate, *, message="未确认预期页面，请检查当前游戏画面", op=None, slot="",
+             substage="", on_poll=None, on_timeout=None):
         started = monotonic()
         operation = op or self.operation
         for polls in range(1, 25):
             sleep(0.12)
             current = self.frame()
+            if on_poll is not None:
+                on_poll(current)
             matched = predicate(current)
             if matched or polls == 24:
+                extra = {}
+                diag_code, diag_details = "", {}
+                if not matched and on_timeout is not None:
+                    diag_code, diag_details = on_timeout(current, polls)
+                    if diag_code:
+                        extra["trigger"] = diag_code
+                if substage:
+                    extra["substage"] = substage
                 self.emit("navigation", op=operation, status="verified" if matched else "timeout",
                           page=current.page.name, stage=current.stage, slot=slot, polls=polls,
-                          elapsed_ms=round((monotonic() - started) * 1000))
+                          elapsed_ms=round((monotonic() - started) * 1000), **extra)
+                if not matched and substage and self.sent:
+                    from . import DispatchTimeout
+                    raise DispatchTimeout(
+                        f"{message}（{operation}，最后页面 {current.page.name}，已观察 {polls} 帧）",
+                        stage=substage, diagnostic=diag_code, details=diag_details,
+                    )
             if matched:
                 return current
         raise AdvisorError(f"{message}（{operation}，最后页面 {current.page.name}，已观察 {polls} 帧）")

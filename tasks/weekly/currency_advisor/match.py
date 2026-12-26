@@ -275,7 +275,7 @@ class MatchFlow:
             if result.status == "no_effect" and result.state.page == "HALO_REPLACE":
                 self.report("该选择会替换已有光环，已停止提交，等待核对取消按钮")
                 continue
-            if result.status == "no_effect" and result.state.page in ("BOARD", "BENCH_FULL"):
+            if result.status == "no_effect" and result.state.page in ("BOARD", "BENCH_FULL", "INVENTORY_CRAFT"):
                 self.report("动作未生效，已解锁并将从最新盘面重新规划")
                 continue
             if result.status == "rolled_back":
