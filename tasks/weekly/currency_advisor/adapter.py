@@ -384,11 +384,12 @@ def _economic(op, before, frame, io):
 
 class EdgeBackend(BoundBackend):
     def __init__(self, device, capture_frame, *, battle_transition=None, combined=False, expected_view=None,
-                 rewards_pending=None):
+                 rewards_pending=None, vlm=None):
         self.emit = silent
         self.expected_view = expected_view
         self.battle_transition = battle_transition
         self.device = device
+        self.vlm = vlm
         self.roster = edge_board.Roster()
         self._rail_roster = None
         self._garden_target = None
@@ -417,6 +418,11 @@ class EdgeBackend(BoundBackend):
         io = Interaction(self.device, self.reader.capture, self.roster, check, emit=self.emit)
         return self.views.focus(io, op, current)
 
+    def _active_roster(self, frame):
+        if self._rail_roster and frame.page == ui.Page.RAIL_SHOP:
+            return self._rail_roster
+        return self.roster
+
     def _read_visible(self, frame):
         if self._rail_roster and frame.page == ui.Page.RAIL_SHOP:
             return read_visible(frame, self._rail_roster)
@@ -424,6 +430,27 @@ class EdgeBackend(BoundBackend):
         if self._garden_target and frame.page == ui.Page.PREP_COLLAPSED:
             return self.roster.collapsed_view(frame, state, self._garden_target)
         return state
+
+    def read_receipt(self, op, before):
+        from .observation import PartialObservation
+        from .receipt_reader import read_partial_frame
+
+        if "read" in self.__dict__ or not hasattr(self.reader, "capture"):
+            return PartialObservation(self.read(), tier=1)
+        frame = self.reader.capture()
+        roster = self._active_roster(frame)
+        obs = read_partial_frame(frame, op, before, roster=roster)
+        if (self._garden_target and frame.page == ui.Page.PREP_COLLAPSED
+                and obs.snapshot.page == "PREP_COLLAPSED"):
+            state = self.roster.collapsed_view(frame, obs.snapshot, self._garden_target)
+            from dataclasses import replace as _replace
+            obs = _replace(obs, snapshot=state)
+        return obs
+
+    def corroborate_receipt(self, op, before, obs):
+        if self.vlm is None:
+            return None
+        return self.vlm.corroborate_receipt(op, before, obs)
 
     def prepare(self, check):
         self._rail_roster = None

@@ -82,6 +82,20 @@ class ItemReceiptCheck(Protocol):
 
 
 @runtime_checkable
+class ReceiptReader(Protocol):
+    def read_receipt(self, op: Op, before: dict):
+        """动作回执专用单帧局部读取路径，容忍影响范围外的字段未知，不向顾问暴露。"""
+        ...
+
+
+@runtime_checkable
+class ReceiptVLM(Protocol):
+    def corroborate_receipt(self, op: Op, before: dict, obs) -> dict | None:
+        """可选只读 VLM 辅助核验接口（第 4 级），不可绕过硬性资源/背包/节点不变量，不可直接清锁。"""
+        ...
+
+
+@runtime_checkable
 class GardenRestoration(Protocol):
     def restore_garden(self, target: str) -> None:
         """仅在奇兽花园已经收起时观察被遮挡的上场位置，不产生输入。"""

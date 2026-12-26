@@ -92,6 +92,16 @@ def economic_receipt(op: Op, before: dict, after: Snapshot) -> Outcome:
         bought = old.pop(op.arg, None)
         if bought and spent == bought[1] and op.arg in after.sold_out and current == old:
             return "verified"
+        if bought and spent == bought[1] and op.arg not in after.sold_out:
+            from .edge_perception import _is_shop_special_item
+            replaced = current.pop(op.arg, None)
+            before_empty = set(before.get("empty") or ())
+            after_empty = set(after.empty)
+            if (_is_shop_special_item(bought[0]) and replaced is not None and replaced != bought
+                    and current == old
+                    and before_empty and after_empty < before_empty
+                    and len(before_empty) - len(after_empty) == 1):
+                return "verified"
     if op.code == "rf" and after.shop and spent == before["refresh_cost"]:
         changed = before["shop"] != after.facts()["shop"]
         if changed and (spent > 0 or (before["free_refreshes"] and after.free_refreshes is not None

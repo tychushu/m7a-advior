@@ -2,6 +2,31 @@
 
 实机 Agent 请从 `main` 拉取下列修复后继续 `v4-live-02`。日志包与上传要求见 [日志索引](README.md)。开发 Agent 仅保留当前待实机闭环的记录；已解决的历史记录（`R4`–`R9a`）已清理，需要追溯可查看 git 历史。
 
+## R9s 21a20a7d 实机验证（tx401–403 verified）+ V4 感知识别与执行可靠性专项重构 + `tx404` 特殊箱原地刷新修复
+
+- 日志包为 `R9s_21a20a7d_v4-live-02_重连2-7BOARD直接resume_openshop核销tx401verified_tx402-403全verified_tx404购阿哈简易武装箱后留SHOP第5列变知更鸟2_16pollsunknown_recover12pollsunknown保留锁_20261226_0630.zip`，实测 `21a20a7d`（`v4-live-02/72b1b231f25e4d3ea8ae21cb8f80cbb5`）。
+- **已实机验证项**（已清理已闭环旧包 `R9r_*.zip`）：
+  - `21a20a7d` 特殊商店物品定价与 `3dce8db2` `open_shop_for_reconcile()` 双双实机通过：`resume` 自动重开 `2-7 SHOP` 并 2 polls 核销 `tx401 rf` 为 `verified`；随后 `tx402 s 8`、`tx403 b 4` 均为 `verified`。
+- **新阻塞根因（`06-25-12` / `06-26-46` `tx404 b 5` 购买 `阿哈·简易武装箱`，售价 `6`）**：
+  - 实际已扣费 `42 → 36`，备席 `B4` 出现武装箱（`empty`: `[B4, B8, B9] → [B8, B9]`），但商店第 5 列**未售空**而是原地刷新为 `知更鸟 2`（`sold_out=[4]`），导致 `economic_receipt()` 原先要求 `5 in after.sold_out` 而返回 `unknown`。
+- **本次专项重构与修复内容**（仅修改 `March7thAssistant` Python，**无需重载 Chrome 扩展**；详见 `docs/V4_PERCEPTION_RELIABILITY_ARCHITECTURE.md`）：
+  1. **字段级未知状态与影响范围**（新增 `tasks/weekly/currency_advisor/observation.py`）：定义 `UNKNOWN` / `FieldValue`、`ShopSlotState(card/empty/unknown)`、`PartialObservation` 与 13 种动作 `IMPACT_SCOPES` / `receipt_projection()`，明确区分「确认空值」与「无法确认」。
+  2. **决策快照与回执读取解耦 + 分级识别**（新增 `tasks/weekly/currency_advisor/receipt_reader.py`，更新 `ports.py` / `adapter.py` / `executor.py`）：
+     - 决策路径仍保持 `EdgeReader`（3 帧全量严格模式）；
+     - 回执路径新增 `ReceiptReader.read_receipt()`（单帧局部读取，基准实测 **2.98× 加速**：`5067.1 ms → 1703.1 ms`），并支持 `SHOP` 无关列 `unknown` 时的严格局部核验 `verify_scoped_shop_receipt()`（局部快照 `allowed=()` 绝不流向决策）；
+     - 双帧复核（Tier 2）改用 `receipt_projection()`，无关字段（`hp`/`traits`/`enemy_affixes`/无关槽位）抖动不再重置收敛；保留 Tier 3（在线 `eq`/`craft` 只读详情回退）与 Tier 4 可选 `ReceiptVLM` 钩子。
+  3. **`R9s tx404` 特殊箱子原地刷新核验**（`backend.py` & `receipt_reader.py`）：允许 `_is_shop_special_item` 购买后同节点、精确扣费、目标列原地替换为新商品、其余列未变且备席空位严格减 1 时判为 `verified`。
+  4. **R9 离线回放库与回归测试**：新增 `scripts/replay_r9_corpus.py` 与 `tests/test_tasks/test_advisor_replay_corpus.py`。
+  5. **本地星级/装备分类模型可行性评估**：见 `docs/V4_PERCEPTION_RELIABILITY_ARCHITECTURE.md`（85 张截图 / 859 槽位实测分布与 `onnxruntime`/`openvino` 延迟基准）。
+- **离线验证**：
+  - 全量 pytest：**`2174 passed in 44.87s`**（`0 failed`）。
+  - R9 离线回放库 `scripts/replay_r9_corpus.py`：**`14/14 passed`**（全部负样本 **0.00% 误判**，`ReceiptReader` **2.98× 加速**）。
+  - 实机原图 `error_2026-12-26_06-25-12_837539.png` 与 `error_2026-12-26_06-26-46_970659.png` + 真实 SQLite 临时副本离线 `recover()` 回放：两帧均直接返回 **`verified`**（`pending_after=None`，`tx404.status="verified"`，`gold=36`，`empty=['B8', 'B9']`）。
+- **执行 Agent 下一步操作指引（R9t）**：
+  1. 拉取最新 `main`（**无需重载 Chrome 扩展**）；
+  2. 若 Edge 仍在 `2-7 SHOP`：先运行 `recover`（预期 `tx404 verified`，`pending=[]`，`gold=36`），再运行 `resume`（沿用 `M7A_ADVISOR_GOALS`）；
+  3. 若空闲 `-1022` 重连后商店已收起为 `2-7 BOARD`：**直接运行 `resume`**（`open_shop_for_reconcile()` 会自动重开 `2-7 SHOP` 并核销 `tx404`），继续推进 `v4-live-02` 至 `3-7` 结算。
+
 ## R9r 47c01995 实机验证（tx386 HACK + tx387 数据拷贝仪LV.2 + tx388–400 全 verified，至 2-7），修复商店特殊物品列「阿哈·简易武装箱」定价
 
 - 日志包为 `R9r_47c01995_v4-live-02_recovertx386HACKverified_resume完成数据拷贝仪LV2选择推进tx387-400全verified至2-7_tx401刷新遇阿哈简易武装箱特殊列16unstableunknown_recover仍unknown保留锁_20261226_0615.zip`，实测 `47c01995`（`v4-live-02/72b1b231f25e4d3ea8ae21cb8f80cbb5`）。

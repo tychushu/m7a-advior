@@ -7,7 +7,7 @@ from time import monotonic, sleep
 from . import AdvisorError, InvalidPlan, LeaseTimeout, StalePlan, UnstableFrame
 from .planner import History, mergeable, price, validate
 from .ports import (Backend, Check, EquipmentCheck, GardenRestoration, InvestmentCheck, ItemReceiptCheck,
-                    Journal, MultiView, RailRestoration, Restoration, Selection)
+                    Journal, MultiView, RailRestoration, ReceiptReader, Restoration, Selection)
 from .protocol import Advice, Op
 from .snapshot import Snapshot
 from .telemetry import silent
@@ -251,8 +251,15 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
         check()
         sleep(wait.interval if index else wait.grace)
         check()
+        obs = None
         try:
-            current = game.read_investment_check() if panel else game.read()
+            if panel:
+                current = game.read_investment_check()
+            elif isinstance(game, ReceiptReader):
+                obs = game.read_receipt(op, before)
+                current = obs.snapshot
+            else:
+                current = game.read()
         except UnstableFrame:
             progress("unstable")
             previous = None
@@ -264,6 +271,10 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
         if current.page == "INVESTMENT_INFO":
             actual = (current.stage, current.hp, *current.investment_results)
             outcome = "verified" if panel == actual else "unknown"
+        elif obs is not None and obs.unknown_fields and op.code in ("b", "rf") and before.get("page") == "SHOP":
+            from .receipt_reader import verify_scoped_shop_receipt
+            scoped = verify_scoped_shop_receipt(op, before, obs)
+            outcome = scoped if scoped is not None else game.verify(op, observed, current)
         else:
             outcome = game.verify(op, observed, current)
         if outcome in ("verified", "partial") and current.facts() == before:
@@ -279,7 +290,7 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
                 trigger = _auto_no_effect_trigger(op, before, current)
                 progress("no_effect", current)
                 emit("receipt", op=op.code, tx=tx, status="no_effect", polls=index + 1, page=current.page,
-                     stage=current.stage, elapsed_ms=round((monotonic() - start) * 1000), trigger=trigger)
+                     stage=current.stage, elapsed_ms=round((monotonic() - start) * 1000), trigger=trigger, tier=2)
                 return "no_effect", current
         else:
             unchanged_auto = 0
@@ -295,12 +306,18 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
                     if checked == "verified" and inspected.facts() != before:
                         emit("receipt", op=op.code, tx=tx, status="verified", polls=index + 1,
                              page=inspected.page, stage=inspected.stage,
-                             elapsed_ms=round((monotonic() - start) * 1000), trigger="detail_panel_verified")
+                             elapsed_ms=round((monotonic() - start) * 1000),
+                             trigger="detail_panel_verified", tier=3)
                         return "verified", inspected
         else:
             item_consumed_streak = 0
         progress("candidate" if outcome != "unknown" else "unknown", current)
-        if outcome in ("verified", "no_effect", "partial") and previous == (outcome, current):
+        if obs is not None:
+            from .observation import receipt_projection
+            key = (outcome, receipt_projection(op, before, obs))
+        else:
+            key = (outcome, current)
+        if outcome in ("verified", "no_effect", "partial") and previous == key:
             # 现场转场由本轮派发前后连续观察确认。重启后不能把另一个可辨认节点算作本次回执。
             if recovery_stage is not None and current.stage != recovery_stage:
                 transition = op.code in ("pick", "fight", "skip")
@@ -308,9 +325,9 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
                                       and not current.stage.startswith("choice/")):
                     outcome = "unknown"
             emit("receipt", op=op.code, tx=tx, status=outcome, polls=index + 1, page=current.page,
-                 stage=current.stage, elapsed_ms=round((monotonic() - start) * 1000))
+                 stage=current.stage, elapsed_ms=round((monotonic() - start) * 1000), tier=2)
             return outcome, current
-        previous = outcome, current
+        previous = key
     fields = {"trigger": _xp_diagnostic(before, current)} if op.code == "xp" else {}
     emit("receipt", op=op.code, tx=tx, status="unknown", polls=wait.polls,
          page=current.page if current else "UNKNOWN", elapsed_ms=round((monotonic() - start) * 1000), **fields)
@@ -761,6 +778,9 @@ class Executor:
                 from .edge_board import BENCH_OVERLAY_PAGES
                 if op.code in ("b", "mv", "swap") and (state.page in ("RAIL_SHOP", "CHOICE") or state.page in BENCH_OVERLAY_PAGES):
                     # 不在叠层上继续原备战计划。交还整局调度重新观察页面。
+                    return Result("replan", state, spent)
+                if op.code in ("b", "rf") and not state.allowed:
+                    # 局部回执快照不含完整可操作权限，交还整局调度重新取全量决策快照。
                     return Result("replan", state, spent)
                 if op.code in ("pick", "fight", "skip", "reroll"):
                     return Result("verified", state, spent)
