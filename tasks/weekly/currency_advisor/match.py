@@ -261,13 +261,16 @@ class MatchFlow:
                 runtime.refresh()
                 continue
             changes = reward_returns = 0
-            if result.status in ("verified", "partial") or (result.status == "no_effect" and result.spent > 0):
+            if result.status in ("verified", "partial") or (result.status in ("no_effect", "rolled_back") and result.spent > 0):
                 previous = None
             if result.status == "no_effect" and result.state.page == "HALO_REPLACE":
                 self.report("该选择会替换已有光环，已停止提交，等待核对取消按钮")
                 continue
             if result.status == "no_effect" and result.state.page in ("BOARD", "BENCH_FULL"):
                 self.report("动作未生效，已解锁并将从最新盘面重新规划")
+                continue
+            if result.status == "rolled_back":
+                self.report("换人未生效，已回滚并将从最新盘面重新规划")
                 continue
             if result.status == "partial":
                 self.report("事件已预选，重新核对后再提交" if result.state.choices

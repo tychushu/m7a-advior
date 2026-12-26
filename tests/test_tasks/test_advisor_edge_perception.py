@@ -640,3 +640,15 @@ def test_silver_equipment_box_inside_wide_cyan_aura_contour():
     # 无图案对比度的纯暗空洞不应误判为装备。
     draw.rectangle((bx, by, bx + 37, by + 33), fill=(30, 35, 45))
     assert Frame(image, ()).card_equipment(Slot("back", 4, (x, y), True)) == 0
+
+
+def test_card_role_ignores_bright_outlined_hollow_square():
+    image = Image.new("RGB", (1920, 1080), (8, 8, 10))
+    draw = ImageDraw.Draw(image)
+    x, y = 440, 912
+    left = x + 36 - 4
+    # 上方实心白块（前台推荐）
+    draw.rectangle((left, y - 54, left + 8, y - 47), fill=(236, 236, 236))
+    # 下方亮框空心块（后台不推荐）：顶底亮边 191，左右 1px 亮边 190，内部深暗 (8, 9, 11)
+    draw.rectangle((left, y - 43, left + 8, y - 35), fill=(8, 9, 11), outline=(191, 191, 191))
+    assert Frame(image, ()).card_role(Slot("bench", 0, (x, y), True)) == (True, False)

@@ -1293,3 +1293,46 @@ def test_low_hp_clears_shop_marks_in_delta(journal):
     first, second = [json.loads(m["prompt"].splitlines()[-1]) for m in advisor.requests]
     assert first["uncollected_columns"] == [3]
     assert second["delta"] and second["uncollected_columns"] is None
+
+
+def test_swap_after_focus_replans_without_moving_when_roles_changed(journal):
+    from tasks.weekly.currency_advisor.executor import Executor
+    from tasks.weekly.currency_advisor.protocol import Advice, Op
+
+    before = Game().state
+    # 初始 SHOP 视角误把 B1 标成 FR，focus() 切回 BOARD 扫描后变为 F，禁止再把 B1 换到后台 R1。
+    before_pieces = tuple(
+        replace(p, roles="FR") if p.slot == "B1" else replace(p, slot="R1", roles="FR") if p.slot == "F1" else p
+        for p in before.pieces
+    )
+    scanned_pieces = tuple(
+        replace(p, roles="F") if p.slot == "B1" else replace(p, slot="R1", roles="FR") if p.slot == "F1" else p
+        for p in before.pieces
+    )
+    before = replace(
+        before, page="BOARD", shop=None,
+        pieces=before_pieces,
+        occupied=(("back", 1, 1, 0), ("bench", 1, 1, 0)),
+        empty=("B2",),
+    )
+    scanned = replace(before, pieces=scanned_pieces)
+
+    from tasks.weekly.currency_advisor.ports import MultiView
+
+    class FocusedGame(Game, MultiView):
+        def focus(self, op, state, check):
+            return scanned
+
+        def prepare_board(self, visit_shop=True):
+            return False
+
+    game = FocusedGame(page="BOARD", shop=None, pieces=scanned_pieces, empty=("B2",),
+                       occupied=(("back", 1, 1, 0), ("bench", 1, 1, 0)))
+    plan = Advice(0, 0, (Op("swap", ("B1", "R1")),))
+    exec_ = Executor(game, journal, "match", lambda: None)
+    result = exec_.run(plan, before, 1, physical=before)
+    assert result.status == "replan"
+    assert result.state == scanned
+    assert not game.inputs
+    history = journal.history("match", "1-2")
+    assert len(history) == 1 and history[0].status == "rejected" and history[0].reason == "illegal_move"

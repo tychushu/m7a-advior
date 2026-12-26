@@ -677,6 +677,13 @@ class Executor:
                 if cost and (spent + cost > plan.spend_limit or state.gold is None
                              or state.gold - cost < plan.reserve):
                     return Result("replan" if op.code == "rf" else "budget", state, spent)
+                if op.code == "swap":
+                    try:
+                        validate(Advice(plan.spend_limit - spent, plan.reserve, (op,)), state,
+                                 History.read(self.journal.history(self.match, state.stage)))
+                    except InvalidPlan as error:
+                        record_rejection(self.journal, self.match, state, turn, error)
+                        return Result("replan", state, spent)
                 fn = self._swap if op.code == "swap" else self._step
                 step = fn(op, state, turn, plan.spend_limit - spent, plan.reserve)
                 state, spent = step.state, spent + step.spent

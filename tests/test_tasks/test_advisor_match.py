@@ -803,3 +803,25 @@ def test_board_repeated_zero_spent_no_effect_hits_stall_guard(db):
     with pytest.raises(AdvisorError, match="连续多次没有进展"):
         flow._play(runtime)
     assert runtime.step.call_count == 6
+
+
+def test_match_replans_after_clean_swap_rollback(db):
+    from tasks.weekly.currency_advisor.executor import Result
+
+    game = Game()
+    game.view = BOARD
+    game.prepare_board = lambda visit_shop: False
+    board = replace(game.read(), page="BOARD")
+    runtime = Mock()
+    runtime.session.context = {"goal": "保血"}
+    runtime.step.side_effect = [
+        Result("rolled_back", board, spent=0),
+        AdvisorError("next_turn"),
+    ]
+    reports = []
+    flow = MatchFlow(game, db, lambda match: runtime, Lease.acquire(game.control, 60),
+                     series="original", mode="normal", kind="resume", report=reports.append)
+    with pytest.raises(AdvisorError, match="next_turn"):
+        flow._play(runtime)
+    assert runtime.step.call_count == 2
+    assert any("已回滚" in m for m in reports)

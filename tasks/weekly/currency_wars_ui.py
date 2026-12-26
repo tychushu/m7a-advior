@@ -1202,10 +1202,14 @@ class Frame:
         x, y = point
         icon = self.crop((x + shift - 6, y - 57, x + shift + 7, y - 31)).astype(np.int16)
         # 推荐的站位是实心方块：常态白色；错区时变红（255, 98, 98）；巡海游侠激活/任命后呈青色（高 G/B、低 R）。
+        # 亮框空心图标仅有上下 1~2 行宽亮边（>= 5 像素），实心方块至少有 3 行以上达到 >= 5 像素。
         red = (icon[..., 0] > 200) & (icon[..., 0] - icon[..., 1:].max(axis=2) > 100)
         cyan = (icon[..., 1] > 183) & (icon[..., 2] > 183) & (icon[..., 1] - icon[..., 0] > 40)
         light = ((icon.min(axis=2) > 183) | red | cyan).sum(axis=1)
-        return bool(light[3:10].sum() >= 22), bool(light[13:22].sum() >= 22)
+        return (
+            bool(light[3:10].sum() >= 22 and (light[3:10] >= 5).sum() >= 3),
+            bool(light[13:22].sum() >= 22 and (light[13:22] >= 5).sum() >= 3),
+        )
 
     def card_stars(self, slot: Slot, *, separate_glow=False) -> int | None:
         lift = self._card_lift(slot)
