@@ -2,24 +2,23 @@
 
 实机 Agent 请从 `main` 拉取下列修复后继续 `v4-live-02`。日志包与上传要求见 [日志索引](README.md)。开发 Agent 仅保留当前待实机闭环的记录；已解决的历史记录（`R4`–`R9a`）已清理，需要追溯可查看 git 历史。
 
-## R9i a3753040 实机验证（tx317 空目标 HALO no_effect、966ba535 实机选 F1 全阶共鸣、tx318–326 verified），修复高光 3★ 主角蓝星青白星核误读为 1★
+## R9j 8d3542a9 实机验证（F1 3★ 青白星核修复生效），修复成排双银/香槟框含内部窄金带时装备数返回 None
 
-- 日志包为 `R9i_a3753040_v4-live-02recovertx317no_effect清锁_resume966ba535实机验证HALO选F1全阶共鸣_tx318-326verified_craft战场进化手册tx327星数3误读1回执unknown保留锁_20261226_0142.zip`，实测 `a3753040`（`v4-live-02/72b1b231f25e4d3ea8ae21cb8f80cbb5`）。
-- **`a3753040` / `966ba535` 已实机验证项**（已清理已闭环的 `R9h_*.zip`）：
-  - `recover` 3 轮（10.67s）将空目标 `1-9 HALO` 核销为 `tx317 no_effect`（exit 0，`pending=[]`）；
-  - `resume` 自动点「返回备战界面」重选主角：`tx318 pick 1`（`F1 托帕&账账`）→ **`HALO` 实机 `halo_target="F1"`**（`966ba535` 实机验证通过），`tx319 pick 1`（`全阶共鸣`）`verified`；
-  - 4 个 `简易武装箱`（`tx320–tx323`）与 `tx324–tx326`（卖/买）全部 `verified`。
-- **阻塞根因（`1-9` `tx327` `craft ["光能电池", "折叠小刀", "F1"]` → `战场进化手册`）**：
-  - 实机已将装备合成并穿戴至 `F1`（`gear 1→2`，库存消耗完毕，`bag_space 5→7`），唯一失败原因是 `F1` 的 3 枚高光青白主角蓝星被误读为 `1★`（触发 `current.stars != prior.stars`）。
-  - 像素诊断：`card_stars()` 原严格蓝掩码 `(b > 228) & (g > 202) & (b - r > 35)` 漏掉中间青白星核（`area=13 < 21`），随后回退至 `soft_blue = (b > 200) & (g > 170) & (b - r > 35)`，把第 1、2 颗星通过星间暗蓝晕（`b ~ 205`）粘连成 `33×16` 块（超宽丢弃），仅剩第 3 颗星（`1★`）。
+- 日志包为 `R9j_8d3542a9_v4-live-02重连1-9BOARD_recovertx327仍unknown_F1星数已读3但装备数新帧读None保留锁_20261226_0218.zip`，实测 `8d3542a9`（`v4-live-02/72b1b231f25e4d3ea8ae21cb8f80cbb5`）。
+- **已实机验证项**（已清理同锁旧包 `R9i_*.zip`）：
+  - `R9i`：`tx317` 空目标 `HALO` 核销 `no_effect`、`tx318` 实机 `halo_target="F1"`、`tx319` 选 `全阶共鸣`、`tx320–tx326` 全部 `verified`；
+  - `R9j`：`8d3542a9` 修复的 `F1` 高光 `3★` 青白星核在重连新帧（`02-14-44`）及旧帧（`01-38`/`01-40`）上均实机读为 `stars=3`。
+- **新阻塞根因（`02-14-44` 新帧 `card_equipment(F1)` 返回 `None`）**：
+  - 实机 `silver` 已准确检出两枚成排装备框 `(63, 104)`（`反重力皮靴`）与 `(106, 147)`（`战场进化手册`）；
+  - 新帧右侧装备内部金带比旧帧宽 `2px`（`[112, 138]`，宽 `27 < 29.5`），`start - 12 = 100 <= center 101.4` 命中 `matches` 分支；而原 `if matches:` 窄金带复核仅支持 `n = 1` 居中单框，导致成排双框直接返回 `None`。
 - **修复内容**（仅修改 `March7thAssistant` Python，**无需重载 Chrome 扩展**）：
-  1. `tasks/weekly/currency_wars_ui.py`：`Frame.card_stars()` 在 `soft_blue` 之前优先尝试高光青白星核掩码 `(b > 228) & (g > 202) & (b - r > 20)`，既保留高亮度隔离星间蓝晕，又完整收齐 3 枚青白星核（全量扫描 12-25～12-26 的 69 张截图共 540 个含星卡位：仅修复 `tx327` 两帧 `F1` 的 `1→3`，零误报）。
-  2. `tests/test_tasks/test_advisor_edge_perception.py`：新增 `test_card_stars_separates_three_bright_cyan_halo_stars_with_dim_glow_bridge`。
+  1. `tasks/weekly/currency_advisor/edge_perception.py`：将 `equipment_count()` 中 `if matches:` 的窄金带复核从单框推广至成排居中的 `n in (3, 2, 1)` 个银/香槟框（保持相同安全条件：每个预期位唯一命中 1 框、范围内无额外框、所有局部金带均严格落在某一框 `(lo + 2, hi - 2)` 内）。全量扫描 12-25～12-26 的 70 张截图共 550 个占格：仅修复 `error_2026-12-26_02-14-44_287664.png` `F1`（`None → 2`），零误报。
+  2. `tests/test_tasks/test_advisor_edge_perception.py`：新增 `test_equipment_count_accepts_narrow_internal_gold_inside_aligned_silver_pair`（含框外金边返回 `None` 守卫）。
 - **离线验证**：
-  - 全量 pytest：`2146 passed in 44.73s`（`0 failed`）。
-  - 实机原图（`error_2026-12-26_01-38-15_919344.png`、`error_2026-12-26_01-40-07_451700.png`）+ 真实 SQLite 临时副本离线回放（未改真实账本）：
-    - 两张原图 `F1` 均为 `stars=3, gear=2`；
-    - `recover()` 直接返回 **`"verified"`**，`pending=None`、`tx327.status="verified"`、`after_F1=("托帕&账账", 3, 2)`、`interrupted_swap=None`。
+  - 全量 pytest：`2147 passed in 44.15s`（`0 failed`）。
+  - 实机原图（`01-38-15`、`01-40-07`、`02-14-44`）+ 真实 SQLite 临时副本离线回放（未改真实账本）：
+    - 全部 3 帧 `F1` 均为 `stars=3, gear=2`；
+    - 对 `02-14-44` 执行 `recover()` 直接返回 **`"verified"`**，`pending=None`、`tx327.status="verified"`、`after_F1=("托帕&账账", 3, 2)`、`interrupted_swap=None`。
 - **执行 Agent 下一步操作指引（重要）**：
   1. 拉取最新 `main`（**无需重载 Chrome 扩展**）；
   2. 确认 Edge 停在原 `1-9 BOARD` 存档（若空闲超时断开，仅经「继续进度」重连回 `1-9`，**切勿开新局或手动操作装备**）；

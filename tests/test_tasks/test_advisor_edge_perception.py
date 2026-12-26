@@ -728,3 +728,22 @@ def test_card_stars_separates_three_bright_cyan_halo_stars_with_dim_glow_bridge(
         draw.ellipse((cx - 5, 438, cx + 5, 448), fill=outer)
         draw.ellipse((cx - 3, 440, cx + 3, 446), fill=core)
     assert Frame(image, ()).card_stars(Slot("front", 0, (x, y), True), separate_glow=True) == 3
+
+
+def test_equipment_count_accepts_narrow_internal_gold_inside_aligned_silver_pair():
+    image = Image.new("RGB", (1920, 1080), (40, 35, 70))
+    draw = ImageDraw.Draw(image)
+    x, y = 745, 405
+    center = x + (x - 960) * 0.04
+    for i, cx in enumerate((round(center - 20.75), round(center + 20.75))):
+        left, top, right, bottom = cx - 19, y + 60, cx + 19, y + 96
+        draw.rectangle((left, top, right, bottom), fill=(45, 38, 52), outline=(185, 185, 190), width=2)
+        draw.ellipse((cx - 8, top + 8, cx + 8, bottom - 8), fill=(195, 190, 200))
+        if i == 1:
+            # 右框内部含宽约 25px 的金色图案（延伸到 center+12 内触发 matches，但严格位于框内）。
+            draw.rectangle((left + 6, y + 72, left + 30, y + 86), fill=(215, 165, 75))
+    assert Frame(image, ()).card_equipment(Slot("front", 0, (x, y), True)) == 2
+
+    # 框外三件装备范围内出现额外金边时应返回 None。
+    draw.rectangle((round(center - 56), y + 72, round(center - 50), y + 86), fill=(215, 165, 75))
+    assert Frame(image, ()).card_equipment(Slot("front", 0, (x, y), True)) is None

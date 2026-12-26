@@ -251,18 +251,29 @@ def equipment_count(frame, slot):
     boxes = [(lo + hi) / 2 for lo, hi in silver]
     boxes.extend(_colored_equipment_centers(strip))
     boxes.extend(_privileged_equipment_centers(strip, center))
-    # 光能电池、幸运星的图案也含金色。只有过窄的色带完全落在单个
-    # 居中银框内时，才按一件计数。三件装备范围内另有框或金边则存疑。
+    # 光能电池、幸运星或暖香槟成品的内部图案也含金色。只有过窄的色带完全落在
+    # 成排居中的 1–3 个银/香槟框内，且三件装备范围内无其他框或框外金边时，才按件数确认。
     if matches:
         half_span = 63  # 三件装备总宽约 3 × 41.5 像素
-        centered = [(lo, hi) for lo, hi in silver if abs((lo + hi) / 2 - center) <= 6]
-        if len(centered) != 1 or any(6 < abs(cx - center) <= half_span for cx in boxes):
-            if priv := _privileged_aligned_count(strip, center):
-                return priv
-            return None
-        lo, hi = centered[0]
         local = [(start, end) for start, end in groups if start <= center + half_span and end >= center - half_span]
-        return 1 if all(lo + 2 <= start <= end < hi - 2 for start, end in local) else None
+        for n in (3, 2, 1):
+            expected = [center + (i - (n - 1) / 2) * 41.5 for i in range(n)]
+            picked = []
+            for target in expected:
+                hits = [(lo, hi) for lo, hi in silver if abs((lo + hi) / 2 - target) <= 6]
+                if len(hits) != 1:
+                    break
+                picked.append(hits[0])
+            if len(picked) != n or len(set(picked)) != n:
+                continue
+            if any(abs(cx - center) <= half_span and not any(abs(cx - target) <= 6 for target in expected)
+                   for cx in boxes):
+                continue
+            if all(any(lo + 2 <= start <= end < hi - 2 for lo, hi in picked) for start, end in local):
+                return n
+        if priv := _privileged_aligned_count(strip, center):
+            return priv
+        return None
     aligned = [n for n in range(1, 4)
                if all(any(abs(cx - (center + (i - (n - 1) / 2) * 41.5)) <= 6 for cx in boxes)
                       for i in range(n))]
