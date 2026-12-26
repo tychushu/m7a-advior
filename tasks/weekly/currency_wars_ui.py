@@ -1244,16 +1244,20 @@ class Frame:
 
         gold_line = valid_line(gold)
         blue_line = valid_line(blue)
-        if gold_line is None and (blue_line is None or len(blue_line) == 1):
-            # 高光主角蓝星（3★ 青白星核）先用高亮度+宽色差隔离星间蓝晕；未成排时再以柔和蓝星核心复核暗边 2★ 蓝星。
-            for alt in ((b > 228) & (g > 202) & (b - r > 20), (b > 200) & (g > 170) & (b - r > 35)):
-                alt_line = valid_line(alt)
-                if alt_line and (blue_line is None or (
-                        len(alt_line) > len(blue_line)
-                        and abs((alt_line[0][0] + alt_line[-1][0]) / 2 - radius) <= 13)):
-                    blue_line = alt_line
-                    if len(blue_line) >= 2:
-                        break
+        if gold_line is None:
+            # 高光主角蓝星（3★ 青白星核）在 b-r>35 下可能仅漏掉一侧 1 枚星而形成偏心 2 星；
+            # 只要高亮青白星核（b>228 & g>202 & b-r>20）能形成更多且居中的完整星排即优先采用。
+            bright_line = valid_line((b > 228) & (g > 202) & (b - r > 20))
+            if bright_line and (blue_line is None or (
+                    len(bright_line) > len(blue_line)
+                    and abs((bright_line[0][0] + bright_line[-1][0]) / 2 - radius) <= 13)):
+                blue_line = bright_line
+            if blue_line is None or len(blue_line) == 1:
+                soft_line = valid_line((b > 200) & (g > 170) & (b - r > 35))
+                if soft_line and (blue_line is None or (
+                        len(soft_line) > len(blue_line)
+                        and abs((soft_line[0][0] + soft_line[-1][0]) / 2 - radius) <= 13)):
+                    blue_line = soft_line
         groups = [stars for stars in (gold_line, blue_line) if stars]
         if len(groups) == 1:
             return len(groups[0])

@@ -747,3 +747,14 @@ def test_equipment_count_accepts_narrow_internal_gold_inside_aligned_silver_pair
     # 框外三件装备范围内出现额外金边时应返回 None。
     draw.rectangle((round(center - 56), y + 72, round(center - 50), y + 86), fill=(215, 165, 75))
     assert Frame(image, ()).card_equipment(Slot("front", 0, (x, y), True)) is None
+
+
+def test_card_stars_promotes_centered_three_bright_cyan_stars_over_offcenter_two():
+    image = Image.new("RGB", (1920, 1080), (45, 55, 85))
+    draw = ImageDraw.Draw(image)
+    x, y = 745, 405
+    for i, cx in enumerate((725, 742, 759)):
+        # 左侧星核青白（b-r=32），严格 b-r>35 下仅剩右侧两枚星组成偏心 2 星排。
+        color = (222, 248, 254) if i == 0 else (185, 225, 245)
+        draw.ellipse((cx - 5, 438, cx + 5, 448), fill=color)
+    assert Frame(image, ()).card_stars(Slot("front", 0, (x, y), True), separate_glow=True) == 3
