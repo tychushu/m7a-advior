@@ -2712,3 +2712,55 @@ def test_svarog_move_receipt_verifies_only_clara_bench_to_field(dst, fault):
         return
     outcome = eb.receipt(Op("mv", ("B5", dst)), before, after)
     assert outcome == ("verified" if fault is None else "unknown")
+
+
+def test_identify_ignores_cross_slot_collision_with_different_cost(monkeypatch):
+    from tasks.weekly.currency_advisor import edge_board as eb
+    from tasks.weekly.currency_advisor.snapshot import Piece
+
+    f3_unit = Piece("F3", "海瑟音", 2, 1, "FR", equipment=("轮滑鞋",), cost=2, portrait="aa" * 32)
+    r5_unit = Piece("R5", "丹恒·腾荒", 2, 1, "R", equipment=("未知成品",), cost=5, portrait="bb" * 32)
+    roster = eb.Roster()
+    roster.stage = "3-6"
+    roster.overflow = False
+    roster.entries = {"F3": (f3_unit, object()), "R5": (r5_unit, object())}
+
+    # 模拟 F3 和 R5 的肖像都被 _matches 命中，但 B6 卡面费用为 2，应过滤掉 5 费的 R5。
+    monkeypatch.setattr(eb, "_matches", lambda frame, slot, unit, mark: True)
+    slot = ui.Slot("bench", 5, (1065, 912), True)
+    frame = SimpleNamespace(
+        stage="3-6",
+        page=ui.Page.BOARD,
+        card_stars=lambda s, **kw: 2,
+        card_cost=lambda s: 2,
+        card_equipment=lambda s: 1,
+    )
+    got = roster.identify(frame, slot)
+    assert got is not None and got.name == "海瑟音" and got.slot == "B6" and got.cost == 2
+
+
+def test_matches_bench_as_front_recovers_front_to_bench_move_from_signature():
+    import cv2
+    from tasks.weekly.currency_advisor import edge_board as eb
+    from tasks.weekly.currency_advisor.snapshot import Piece
+
+    rng = np.random.default_rng(7)
+    bench_area = rng.integers(0, 255, (96, 92, 3), dtype=np.uint8)
+    # 放大高对比度纹理，保证 signature 的灰度标准差 >= 12。
+    bench_area = cv2.resize(rng.integers(0, 256, (12, 12, 3), dtype=np.uint8), (92, 96),
+                            interpolation=cv2.INTER_LINEAR)
+    source_x = ui.FRONT_X[2]
+    aligned = eb._bench_as_front(bench_area, source_x)
+    front_sig = eb.signature(aligned[25:86, 16:76])
+    assert front_sig
+
+    unit = Piece("F3", "海瑟音", 2, 1, "FR", cost=2, portrait=front_sig)
+    wrong = Piece("F3", "海瑟音", 2, 1, "FR", cost=2, portrait="00" * 32)
+    slot = ui.Slot("bench", 5, (1065, 912), True)
+    frame = SimpleNamespace(
+        page=ui.Page.BOARD,
+        slot_mark=lambda point: bench_area[25:86, 16:76],
+        crop=lambda box: bench_area,
+    )
+    assert eb._matches(frame, slot, unit, None) is True
+    assert eb._matches(frame, slot, wrong, None) is False

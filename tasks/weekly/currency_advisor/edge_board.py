@@ -68,6 +68,13 @@ def _bench_as_back(area, source_x):
     return cv2.warpAffine(area, transform, (92, 96))
 
 
+def _bench_as_front(area, source_x):
+    """把备席画面投影到原前台格。按 1080p 前台卡面相对备席的宽高比与倾斜校正。"""
+    tilt = (source_x - 960) / 3000
+    transform = np.float32([[1.09, tilt, 48.25 - 46 * 1.09 - 52 * tilt], [0, 0.97, 54.5 - 56 * 0.97]])
+    return cv2.warpAffine(area, transform, (92, 96))
+
+
 def _matches(frame, slot, unit, mark):
     if mark is not None and frame.slot_portrait_matches(slot.point, mark):
         return True
@@ -94,6 +101,11 @@ def _matches(frame, slot, unit, mark):
         source_x = next((cx for i, cx in enumerate(frame.back_row(), 1) if unit.slot == f"R{i}"), None)
         if source_x is not None:
             aligned = _bench_as_back(area, source_x)
+    elif (slot.zone == "bench" and unit.slot.startswith("F")
+          and frame.page in (ui.Page.BOARD, ui.Page.RAIL_SHOP)):
+        index = int(unit.slot[1:]) - 1
+        if 0 <= index < len(ui.FRONT_X):
+            aligned = _bench_as_front(area, ui.FRONT_X[index])
     if aligned is not None:
         if mark is not None:
             if cv2.matchTemplate(aligned, mark[1:47, 6:54], cv2.TM_CCOEFF_NORMED).max() >= 0.78:
@@ -454,6 +466,10 @@ class Roster:
             if slot.zone == "bench":
                 return self._restored_bench(frame, slot, stars)
             return self._restored_back(frame, slot, stars)
+        if len({u.name for u in matches}) > 1 and hasattr(frame, "card_cost"):
+            cost = frame.card_cost(slot)
+            if cost is not None:
+                matches = [u for u in matches if u.cost is None or u.cost == cost]
         if len({u.name for u in matches}) > 1:
             return None
         gear = frame.card_equipment(slot)
