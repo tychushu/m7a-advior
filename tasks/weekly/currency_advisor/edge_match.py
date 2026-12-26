@@ -315,6 +315,16 @@ class EdgeMatch(cw.CurrencyWars):
             frame = switch_panel(self._observe, self._tap, frame, shop=False, emit=self.emit)
         self._next = frame
 
+    def open_shop_for_reconcile(self, stage: str) -> bool:
+        """重连将商店收起回同节点棋盘时，仅重新打开商店面板供只读对账，不改动任何游戏资源。"""
+        frame = self.frame
+        if (frame is None or frame.page != Page.BOARD or frame.stage != stage
+                or frame.shop_open or frame.preparation_banner
+                or not frame.find("商店", area=ui.BOARD_SHOP)):
+            return False
+        self._next = switch_panel(self._observe, self._tap, frame, shop=True, emit=self.emit)
+        return True
+
     def _close_rail_catalog(self, frame, catalog, advanced):
         """云游戏的开拓商店目录不响应左上角空白和 Esc。只尝试已核实的普通商店入口。"""
         stage, gold = frame.stage, frame.gold

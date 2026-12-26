@@ -825,3 +825,41 @@ def test_match_replans_after_clean_swap_rollback(db):
         flow._play(runtime)
     assert runtime.step.call_count == 2
     assert any("已回滚" in m for m in reports)
+
+
+@pytest.mark.parametrize("case", ["ok", "wrong_stage", "swap", "board_action"])
+def test_reconcile_opens_collapsed_shop_for_pending_shop_action(db, case):
+    from tasks.weekly.currency_advisor.checkpoints import Progress
+    from dataclasses import asdict
+
+    match = "original/run-1"
+    db.save_run(asdict(Progress("original", match, "normal", "single", phase="playing", stage="2-5", shop="2-4")))
+    before = {"page": "BOARD" if case == "board_action" else "SHOP", "stage": "2-5", "gold": 31}
+    tx = db.plan(match, "2-5", 176, {"b": 3}, before)
+    db.transition(tx, "attempted")
+    db.transition(tx, "unknown", reason="observation")
+    if case == "swap":
+        db.begin_swap({"match": match, "stage": "2-5", "turn": 176, "before": before,
+                       "incoming": "B1", "outgoing": "F1", "spare": "B2"})
+
+    game = Game()
+    game.view = View("BOARD", "2-4" if case == "wrong_stage" else "2-5")
+    opened = []
+
+    def open_shop(stage):
+        opened.append(stage)
+        game.view = View("SHOP", stage)
+        return True
+
+    game.open_shop_for_reconcile = open_shop
+    runtime = Mock()
+    runtime.recover.side_effect = ["verified"] if case == "ok" else ["unknown"]
+    flow = MatchFlow(game, db, lambda m: runtime, Lease.acquire(game.control, 60),
+                     series="original", mode="normal", kind="resume")
+    if case == "ok":
+        flow._reconcile(runtime)
+        assert opened == ["2-5"] and runtime.recover.call_count == 1
+    else:
+        with pytest.raises(AdvisorError, match="未决动作"):
+            flow._reconcile(runtime)
+        assert opened == [] and runtime.recover.call_count == 1

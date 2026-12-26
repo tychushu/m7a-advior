@@ -113,8 +113,17 @@ class MatchFlow:
 
     def _reconcile(self, runtime):
         swap = self.db.interrupted_swap()
-        if self.db.pending() or swap:
+        pending = self.db.pending()
+        if pending or swap:
             playing = self.state.phase == "playing"
+            if (pending and not swap and playing
+                    and pending.before.get("page") == "SHOP"
+                    and any(k in pending.action for k in ("b", "rf"))
+                    and pending.stage == self.state.stage
+                    and hasattr(self.driver, "open_shop_for_reconcile")):
+                view = self.driver.observe()
+                if view.page == "BOARD" and view.stage == pending.stage:
+                    self.driver.open_shop_for_reconcile(pending.stage)
             budget = SWAP_RECOVERY_SECONDS if swap and playing else RECOVERY_SECONDS
             outcome = runtime.recover(timeout=self._time(budget), rollback_swap=playing)
             pending = self.db.pending()

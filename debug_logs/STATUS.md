@@ -2,6 +2,26 @@
 
 实机 Agent 请从 `main` 拉取下列修复后继续 `v4-live-02`。日志包与上传要求见 [日志索引](README.md)。开发 Agent 仅保留当前待实机闭环的记录；已解决的历史记录（`R4`–`R9a`）已清理，需要追溯可查看 git 历史。
 
+## R9p 实机接管闭环（tx369 核销 verified，2-5 备战完成并已进入战斗，交由执行 Agent 接管）
+
+- 本轮直接接管 `v4-live-02`（`v4-live-02/72b1b231f25e4d3ea8ae21cb8f80cbb5`），处理 `R9p`（`d5b9687a`）反馈的「重连后 `2-5 SHOP` 收起为 `2-5 BOARD` 导致 `tx369` 无法核销」问题。
+- **已清理已实机闭环日志包**：`R9o_*.zip`、`R9p_*.zip`。
+- **修复内容**（仅修改 `March7thAssistant` Python，**无需重载 Chrome 扩展**）：
+  1. `tasks/weekly/currency_advisor/edge_match.py`：新增 `EdgeMatch.open_shop_for_reconcile(stage)`，仅在同节点 `BOARD`、商店关闭、无入场横幅时重新打开商店面板供只读对账，不改动任何游戏资源。
+  2. `tasks/weekly/currency_advisor/match.py`：`MatchFlow._reconcile()` 在调用 `runtime.recover()` **之前**检测到同节点 `SHOP` 类未决交易（`b` / `rf`）且无 `interrupted_swap`、当前画面处于 `BOARD` 时，先调用 `open_shop_for_reconcile(stage)` 打开商店，再直接进入 `recover()` 核销（避免在 `BOARD` 上空跑 60s 超时；纯 `M7A_ADVISOR_MODE=recover` 仍保持 100% 零点击契约）。
+  3. `tests/test_tasks/test_advisor_match.py`：新增 `test_reconcile_opens_collapsed_shop_for_pending_shop_action`（覆盖 `ok` / `wrong_stage` / `swap` / `board_action`）。
+- **实机验证结果（`2-5` 已完成备战并进入战斗）**：
+  - `d5b9687a` 三次局部报价一致确认与本轮 `open_shop_for_reconcile()` 均**实机通过**：`shop_open` 自动重开 `2-5 SHOP`（3.8s），`recover` 2 polls（9.3s）核销 **`tx369 b 3` 为 `verified`**。
+  - 随后自动推进 `2-5` 备战：`tx370 b 4`、`tx371 mv F4→B6`、`tx373 mv B6→F4`、`tx374 pick 4`、`tx375 mv F4→B2`、`tx376 mv B5→F4`、`tx377 eq 轮滑鞋→F4` 全部 **`verified`**（`tx372` 派发前 `not_sent` 驳回并安全回滚）。
+  - **`tx378 fight` 已派发并收到 `receipt op=fight status=verified page=BATTLE`（05:16:53）**；按用户指示在进入战斗瞬间仅退出测试进程，**Edge 与游戏保持运行**。
+  - 注：因测试监控脚本在 `receipt` 事件打印瞬间发送 `SIGINT`，账本中 `tx378` 当前记录为 `status=attempted`（`interrupted_swap=None`），**执行 Agent 运行 `resume` 时 `MatchFlow._reconcile()` 会自动核销 `tx378`（`BATTLE` / `NODE_RESULT`）并继续推进**。
+- **离线验证**：
+  - 全量 pytest：**`2165 passed in 47.26s`**（`0 failed`）。
+- **执行 Agent 接管指引（R9q）**：
+  1. 拉取最新 `main`（**无需重载 Chrome 扩展**）；
+  2. 游戏已在 Edge 中运行于 `2-5` 战斗/结算（若空闲超时断开，仅经「继续进度」重连）；
+  3. 直接运行 `resume`（沿用 `M7A_ADVISOR_GOALS`），`MatchFlow._reconcile()` 会自动核销 `tx378 fight` 并继续推进 `v4-live-02` 至 `3-7` 结算。
+
 ## R9o 6aaebf03 实机推进（tx360–368 全 verified，至 2-5 SHOP），修复商店缩放报价误读导致的 `tx369` 锁
 
 - 日志包为 `R9o_6aaebf03_v4-live-02_从大厅继续进度回2-4resume_tx360-368全verified推进2-5_tx369购买回执16unstableunknown_recover仍unknown保留锁_20261226_0440.zip`，实测 `6aaebf03`（`v4-live-02/72b1b231f25e4d3ea8ae21cb8f80cbb5`）。
