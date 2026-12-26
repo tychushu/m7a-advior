@@ -645,6 +645,10 @@ class Roster:
         """巡海游侠任命选择层遮住前台和人数。只读可见的备席和资源，保留选项。"""
         return self._bench_overlay_view(frame, state)
 
+    def hack_view(self, frame, state):
+        """我来当（？）策划骇入选择层遮住前台和人数。只读可见的备席和资源，保留选项。"""
+        return self._bench_overlay_view(frame, state)
+
     def enrich(self, frame, state):
         slots = available(frame)
         pieces = tuple(u for s in slots.values() if (u := self.identify(frame, s)))
@@ -793,6 +797,8 @@ def receipt(op, before, after):
         return "unknown" if svarog_move_issue(op, before, after) else "verified"
     if op.code == "mv" and after.page == "RANGER":
         return "unknown" if ranger_move_issue(op, before, after) else "verified"
+    if op.code == "mv" and after.page == "HACK":
+        return "unknown" if hack_move_issue(op, before, after) else "verified"
     if before["page"] == "BENCH_FULL" and after.page == "BOARD":
         # 溢出解除时仍按原节点、原位置和余额验收。
         after = replace(after, page="BENCH_FULL")
@@ -965,4 +971,34 @@ def ranger_move_issue(op, before, after):
     expected_empty = {k for k in before["empty"] if k.startswith("B")} | {src}
     if set(after.occupied) != expected_occ or set(after.empty) != expected_empty:
         return "ranger_bench", src
+    return None
+
+
+def hack_move_issue(op, before, after):
+    """只验收银狼LV.999从备席上场（前台）触发「我来当（？）策划」骇入效果选择层。返回未通过条件和卡位。"""
+    src, dst = op.arg
+    capacity = before["capacity"]
+    if (before["page"] != "BOARD" or not after.stage or after.stage != before["stage"]
+            or not src.startswith("B") or not dst.startswith("F") or dst not in before["empty"]
+            or not capacity or capacity[0] >= capacity[1] or after.move_refused
+            or after.choice_kind != "骇入效果" or not after.choices):
+        return "hack_context", dst
+    if after.occupied is None or not after.empty:
+        return "hack_bench_unreadable", dst
+    exp_ok = (after.level == 10 and before["exp"] is None and after.exp is None) or (
+        bool(after.exp) and list(after.exp) == before["exp"])
+    if (after.gold is None or after.gold != before["gold"]
+            or after.level is None or after.level != before["level"] or not exp_ok):
+        return "hack_resources", dst
+    old = next((p for p in before["pieces"] if p["slot"] == src), None)
+    if not old or old["name"] != "银狼LV.999" or "F" not in old["roles"]:
+        return "hack_unit", src
+    before_bench = {(z, i, st, g) for z, i, st, g in (before["occupied"] or ()) if z == "bench"}
+    expected_src = ("bench", int(src[1:]), old["stars"], old["gear"])
+    if expected_src not in before_bench:
+        return "hack_before", src
+    expected_occ = before_bench - {expected_src}
+    expected_empty = {k for k in before["empty"] if k.startswith("B")} | {src}
+    if set(after.occupied) != expected_occ or set(after.empty) != expected_empty:
+        return "hack_bench", src
     return None

@@ -67,8 +67,8 @@ def read(frame):
         else:
             counts = tuple((f"selected_card:{i}", 1) for i, card in enumerate(cards, 1)
                            if card.text in selected)
-    # 机心巧匠、巡海游侠与奇兽花园暗化模态会压暗右上角 BOARD_HP，局部 OCR 会在真值与误读/None 间抖动。
-    hp = None if frame.page in (Page.SVAROG_MODIFICATION, Page.RANGER, Page.GARDEN) else frame.squad_health
+    # 机心巧匠、巡海游侠、奇兽花园与我来当策划暗化模态会压暗右上角 BOARD_HP，局部 OCR 会在真值与误读/None 间抖动。
+    hp = None if frame.page in (Page.SVAROG_MODIFICATION, Page.RANGER, Page.GARDEN, Page.HACK) else frame.squad_health
     return Snapshot(frame.stage or f"choice/{frame.page.name}", frame.gold, hp,
                     None, None, None, None, None, None, page=frame.page.name, choices=names,
                     choice_kind=frame.page.value, allowed=allowed, choice_counts=counts)
@@ -81,7 +81,12 @@ def _confirm(f):
         return f.dragon_confirm()
     if f.page == Page.DRAGON_BOND:
         return f.dragon_bond_confirm()
-    if f.page in (Page.GARDEN, Page.HACK):
+    if f.page == Page.HACK:
+        prompt = getattr(f, "hack_unselected_prompt", None)
+        if prompt and prompt():
+            return None
+        return f.enabled_button(f.find("确认选择", area=ui.BOARD_EFFECT_CONFIRM))
+    if f.page == Page.GARDEN:
         return f.enabled_button(f.find("确认选择", area=ui.BOARD_EFFECT_CONFIRM))
     return f.employee_event_confirm()
 

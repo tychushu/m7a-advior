@@ -331,3 +331,49 @@ def test_garden_recover_closes_no_effect_when_reconnect_drops_selection(tmp_path
         rt = Runtime(backend, SimpleNamespace(), PauseController(), db, "match", wait=Wait(0, 0, 5))
         assert rt.recover(rollback_swap=True) == expected
         assert (db.pending() is None) == (expected == "no_effect")
+
+
+def test_hack_unselected_red_prompt_blocks_confirm_until_card_selected():
+    from PIL import Image, ImageDraw
+    from tasks.weekly.currency_advisor import edge_events
+    from tasks.weekly.currency_advisor.edge_perception import Frame as EdgeFrame
+
+    def make_hack_frame(*, selected: bool):
+        img = Image.new("RGB", (1920, 1080), (15, 20, 35))
+        draw = ImageDraw.Draw(img)
+        draw.rectangle((1420, 588, 1571, 610), fill="white")
+        if not selected:
+            draw.rectangle((1320, 529, 1655, 560), fill=(201, 97, 82))
+        words = (
+            Label("备战阶段", (324, 72)), Label("1-6", (320, 110)),
+            Label("我来当（？）策划", (1047, 78)), Label("请选择一个骇入效果", (1047, 135)),
+            Label("破解芯片LV.1", (653, 392)), Label("弱化后续随机节点。", (760, 354)),
+            Label("炫酷墨镜LV.1", (1164, 392)), Label("提高隐藏分档位。", (1270, 354)),
+            Label("确认选择", (1492, 600)), Label("88", (1454, 78)), Label("24", (1652, 920)),
+        )
+        if not selected:
+            words += (Label("请选择孩入效果", (1492, 546)),)
+        return EdgeFrame(img, words)
+
+    unselected = make_hack_frame(selected=False)
+    selected = make_hack_frame(selected=True)
+    assert unselected.page == selected.page == Page.HACK
+    assert unselected.hack_unselected_prompt() is True
+    assert edge_events._confirm(unselected) is None
+    assert edge_events.read(unselected).hp is None
+    assert selected.hack_unselected_prompt() is False
+    assert edge_events._confirm(selected) is not None
+
+    state = edge_events.read(unselected)
+    clicks = []
+    after = SimpleNamespace(page=Page.BOARD)
+    turns = iter((selected, after))
+
+    def wait(predicate):
+        fresh = next(turns)
+        assert predicate(fresh)
+        return fresh
+
+    io = SimpleNamespace(click=clicks.append, wait=wait, frame=lambda: selected)
+    edge_events.send(Op("pick", 1), state, unselected, io)
+    assert clicks == [(653, 392), (1492, 600)]

@@ -2,38 +2,35 @@
 
 实机 Agent 请从 `main` 拉取下列修复后继续 `v4-live-02`。日志包与上传要求见 [日志索引](README.md)。开发 Agent 仅保留当前待实机闭环的记录；已解决的历史记录（`R4`–`R9a`）已清理，需要追溯可查看 git 历史。
 
-## R9c 094bce67 实机验证（tx291 verified、restore_swap 回滚、备席武装箱 CHOICE 顺滑转交），修复同回合售卡后残留名册项与最左备席 B1 前排投影横偏
+## R9d 57050046 实机验证（tx297 verified、restore_swap 回滚、tx299 F2→B1 verified），新增银狼LV.999「我来当（？）策划」HACK 叠层 mv 回执/换人核销与未选红条门控
 
-- 日志包为 `R9c_094bce67_v4-live-02recover核销tx291verified_resume恢复换人至F2并验证备席武装箱choice_pick_tx297mvF2toB1实际生效回执unknown保留锁_20261225_2233.zip`，实测 `094bce67`（`v4-live-02/72b1b231f25e4d3ea8ae21cb8f80cbb5`）。
-- **`094bce67` / `4d67f238` 已实机验证项**（已清理已闭环的 `R9b_*.zip`）：
-  - `recover` 2 轮（5.7s）核销 `tx291` 为 `verified` 并清锁；
-  - `resume` 自动执行 `restore_swap()`（`tx292` `mv ["B9", "F2"]` `verified`，干净回滚）；
-  - 备席武装箱 `B1`/`B6` 均顺滑转交 `CHOICE` → `choice_pick`（`tx293`/`tx294` 2/2 `verified`，零 15s 超时）；
-  - 17 项 `locked_synergies` 与 7 项左侧栏实时 `traits` 均已在顾问请求中实测出现；
-  - 同回合出售 `tx295`（`s 5` 托帕&账账 `1★ g=0`）与 `tx296`（`s 3` 黑天鹅）均 `verified`。
-- **阻塞根因（`1-6` `tx297` `mv ["F2", "B1"]`，换人 `swap ["B4", "F2"]` 第一步）**：
-  - 实机已将 `F2`（`托帕&账账 1★ gear=1 eq=('折叠小刀',)`）成功移至 `B1`（`4/5`，`gold=24`，`HP=88`）；
-  - 存在两个独立根因：
-    1. **实机模式（`mark != None`）**：`tx295`（`s 5`）与 `tx296`（`s 3`）核实出售后未从 `Roster.entries` 移除已售槽位，`tx297` 执行 `identify(B1)` 时 `_unique_moved_match()` 仍将空位 `B5` 视作残留同名卡并拒认 `B1`；
-    2. **对账模式（`mark = None`）**：`_bench_as_front` 未校正 1080p 备席卡面横向偏移（`shift = (bench_x - 960) / 400`），导致最左备席 `B1(x=440)` 的摘要海明距离达 `34 > 24`。
+- 日志包为 `R9d_57050046_v4-live-02recover核销tx297verified_resume回滚B1至F2并验证F2至B1_tx300银狼B8至F2触发我来当策划HACK叠层mv回执unknown保留锁_20261225_2315.zip`，实测 `57050046`（`v4-live-02/72b1b231f25e4d3ea8ae21cb8f80cbb5`）。
+- **`57050046` 已实机验证项**（已清理已闭环的 `R9c_*.zip`）：
+  - `recover` 2 轮（5.56s）核销 `tx297` 为 `verified` 并保留 `interrupted_swap`；
+  - `resume` 自动执行 `restore_swap()`（`tx298` `mv ["B1", "F2"]` `verified`，干净回滚）；
+  - 新换人第一步 `tx299`（`mv ["F2", "B1"]`）`verified`；
+  - `t143` 全量 `SHOP` 请求中 17 项 `locked_synergies` 与 7 项实时 `traits` 完整透传且合法。
+- **阻塞根因（`1-6` `tx300` `mv ["B8", "F2"]`，换人 `swap ["B8", "F2"]` 第二步）**：
+  1. 实机将 `银狼LV.999` 从 `B8` 移至 `F2` 后触发 `Page.HACK`「我来当（？）策划 / 请选择一个骇入效果」叠层；`edge_board.receipt()` 未包含 `HACK` 特殊转场，`recover()` 与 `Executor.run()` 也未把 `HACK` 纳入备席叠层核销/重规划集合，导致 `tx300` 卡在 `unknown`；
+  2. **主动预修复（`HACK` `pick` 隐患）**：实机 `HACK` 截图（`23-09-22` / `23-11-00`）显示未选卡片时「确认选择」按钮仍为亮白，但上方出现红底提示条 `(1320, 529, 1655, 560)`（「请选择骇入效果」，OCR 误读为「请选择孩入效果」）；且暗化模态会压暗右上角 `BOARD_HP`，存在多帧抖动风险。
 - **修复内容**（仅修改 `March7thAssistant` Python，**无需重载 Chrome 扩展**）：
-  1. `tasks/weekly/currency_advisor/edge_board.py`：
-     - 更新 `_bench_as_front(area, source_x, bench_x=960)`：加入 `shift = (bench_x - 960) / 400`（`sx=1.08`, `sy=0.97`, `tx_c=47.0`, `ty_c=54.5`），并在 `_matches()` 中传入 `x`；
-     - 新增 `Roster.evict(slot)` 移除已核实出售的原位记录。
-  2. `tasks/weekly/currency_advisor/adapter.py` & `tasks/weekly/currency_advisor/executor.py`：
-     - 新增 `EdgeBackend.commit_verified(op)`（仅在 `op.code == "s"` 时调用 `self.roster.evict(f"B{op.arg}")`），由 `Executor._step()` 仅在交易正式落定 `verified` 后调用（不在 `verify()` 首轮轮询内提前剔除，也不改写 `mv` 后的 `unit.slot`）。
-  3. `tests/test_tasks/test_advisor_edge.py`：新增 2 项回归单测覆盖最左/最右备席 `bench_x` 的 `_bench_as_front` 恢复，以及已核实出售才调用 `commit_verified` 剔除残留同名卡。
+  1. `tasks/weekly/currency_advisor/edge_board.py`、`adapter.py`、`executor.py`：
+     - 新增 `Roster.hack_view()`、`hack_move_issue()`，并在 `receipt()` / `adapter._visible()` / `_observe()` / `recover()`（作为 `_front_swap_second` 核销）/ `Executor.run()` 中完整接入 `Page.HACK`。
+  2. `tasks/weekly/currency_advisor/edge_perception.py`、`edge_events.py`：
+     - 新增 `Frame.hack_unselected_prompt()`（结合文字与红底提示条像素判定，容忍 OCR 误读 `孩`），门控 `edge_events._confirm()`；
+     - 在 `edge_events.read()` 中对 `Page.HACK` 省略暗化 `BOARD_HP`，避免多帧核验抖动。
+  3. 回归单测：`tests/test_tasks/test_advisor_edge.py` 新增 `test_hack_move_receipt_and_front_swap_recovery`；`tests/test_tasks/test_advisor_special_choices.py` 新增 `test_hack_unselected_red_prompt_blocks_confirm_until_card_selected`。
 - **离线验证**：
-  - 全量 pytest：既有 `2138` 项全绿 + 新增 `2` 项全绿（`2140 passed`，`0 failed`）。
-  - 原图离线回放（真实 SQLite 临时副本，未改真实账本）：
-    - 全部 3 张实机 `F* → B*` 原图 `mark=None` 均通过：`tx235 F3→B6 (x=1065)`、`tx291 F2→B9 (x=1440)`、`tx297 F2→B1 (x=440)` 均为 `True`；
-    - 实机模式（`mark != None`）`tx297`：`evict("B5")`/`evict("B3")` 前 `identify(B1)` 为 `None`，后唯一识别为 `托帕&账账 1★ gear=1 eq=('折叠小刀',)`；
-    - 对账模式（`recover(rollback_swap=False)`）：`tx297` 核销为 `verified`（`pending=None`），保留 `interrupted_swap`（`incoming=B4, outgoing=F2, spare=B1`），且 `restore_swap()` 前置盘面比对 `positions_ok=True` 与 `_matches_swap_receipt()` `receipt_ok=True`。
+  - 全量 pytest：既有 `2140` 项 + 新增 `2` 项全部通过（共 `2142 passed`，`0 failed`；首跑新增测试缺 `replace` 导入已补齐并重跑通过）。
+  - 实机原图（`error_2026-12-25_23-09-22_518659.png`、`error_2026-12-25_23-11-00_446009.png`）+ 真实 SQLite 临时副本离线回放（未改真实账本）：
+    - 两张原图 `hack_unselected_prompt()` 均为 `True`、`_confirm()` 均为 `None`；
+    - `recover()` 直接返回 **`"verified"`**，`pending=None`、`tx300.status="verified"`、`interrupted_swap=None`（换人锁干净关闭）；
+    - `backend.read()` 返回 `page="HACK"`、`choice_kind="骇入效果"`、`allowed=("pick",)`、`hp=None`、`gold=24`、`level=5`、`exp=(6, 20)`、`empty=("B3","B5","B6","B8","B9")` 及 2 个选项。
 - **执行 Agent 下一步操作指引（重要）**：
   1. 拉取最新 `main`（**无需重载 Chrome 扩展**）；
-  2. 保持 Edge 停在原 `1-6 BOARD` 画面（`F2` 空位、`B1` `托帕&账账 1★ gear=1`、`4/5`、`gold=24`、`HP=88`）；
-  3. 先运行 `recover`：**会核销 `tx297` 为 `verified`（`pending=[]`），但因 `interrupted_swap=true`（只读 `recover` 不主动拖动回滚）按预期返回 `"unknown"` / exit 1**。请确认 `ledger status` 显示 `pending=[]` 且 `interrupted_swap=true`；
-  4. 随后直接运行 `resume`（沿用 `M7A_ADVISOR_GOALS`）：会自动执行 `restore_swap()`（`mv ["B1", "F2"]` 回滚），清除 `interrupted_swap`，并继续推进 `v4-live-02` 至 `3-7` 结算。
+  2. 确认 Edge 停在原 `1-6` 存档（若空闲超时断开，请仅经「继续进度」重连回 `1-6`，**切勿开新局或手动点击任何 HACK 选项/确认按钮**）；
+  3. 先运行 `recover`：**预期直接核销 `tx300` 为 `verified` 并关闭 `interrupted_swap`（exit 0 / `verified`，`pending=[]`，`interrupted_swap=false`）**；
+  4. 随后直接运行 `resume`（沿用 `M7A_ADVISOR_GOALS`）：由顾问决策并点选 HACK 效果（若重连后已在 `BOARD` 则直接继续备战），继续推进 `v4-live-02` 至 `3-7` 结算。
 
 ## v4-live-01 整局通关闭环（3-7 胜利），准备新一轮全流程测试
 

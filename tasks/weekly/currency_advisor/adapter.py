@@ -111,6 +111,8 @@ def _visible(frame, roster=None):
             return roster.svarog_view(frame, choice)
         if frame.page == ui.Page.RANGER and roster:
             return roster.ranger_view(frame, choice)
+        if frame.page == ui.Page.HACK and roster:
+            return roster.hack_view(frame, choice)
         if frame.page == ui.Page.HALO:
             target = roster.halo_target(frame) if roster else ""
             allowed = tuple(a for a in choice.allowed if a != "pick" or target)

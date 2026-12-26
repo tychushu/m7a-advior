@@ -3040,3 +3040,80 @@ def test_verified_sale_evicts_roster_entry_so_subsequent_move_ignores_sold_copy(
     got = roster.identify(frame, s_b1)
     assert got is not None and got.slot == "B1" and got.name == "托帕&账账"
     assert got.stars == 1 and got.gear == 1 and got.equipment == ("折叠小刀",)
+
+
+def test_hack_move_receipt_and_front_swap_recovery(tmp_path):
+    from dataclasses import replace
+    from tasks.weekly.currency_advisor import edge_board
+    from tasks.weekly.currency_advisor.executor import Wait, recover
+    from tasks.weekly.currency_advisor.ledger import Ledger
+    from tasks.weekly.currency_advisor.protocol import Op
+    from tasks.weekly.currency_advisor.snapshot import Snapshot
+
+    op = Op("mv", ("B8", "F2"))
+    before = {
+        "page": "BOARD",
+        "stage": "1-6",
+        "gold": 24,
+        "level": 5,
+        "exp": [6, 20],
+        "capacity": [4, 5],
+        "empty": ["F2", "B3", "B5", "B6", "B9"],
+        "occupied": [["bench", 1, 1, 1], ["bench", 2, 1, 0], ["bench", 4, 3, 0],
+                     ["bench", 7, None, 0], ["bench", 8, 1, 0]],
+        "pieces": [{"slot": "B8", "name": "银狼LV.999", "stars": 1, "gear": 0, "roles": "F"}],
+    }
+    after = Snapshot(
+        "1-6", 24, None, 5, (6, 20), None,
+        (("bench", 1, 1, 1), ("bench", 2, 1, 0), ("bench", 4, 3, 0), ("bench", 7, None, 0)),
+        None, None, page="HACK", empty=("B3", "B5", "B6", "B8", "B9"),
+        choices=("破解芯片LV.1 / 弱化节点", "炫酷墨镜LV.1 / 额外强化"),
+        choice_kind="骇入效果", allowed=("pick",),
+    )
+    assert edge_board.receipt(op, before, after) == "verified"
+
+    before_lv10 = {**before, "level": 10, "exp": None}
+    after_lv10 = replace(after, level=10, exp=None)
+    assert edge_board.receipt(op, before_lv10, after_lv10) == "verified"
+
+    wrong_unit = {**before, "pieces": [{"slot": "B8", "name": "克拉拉", "stars": 1, "gear": 0, "roles": "F"}]}
+    assert edge_board.receipt(op, wrong_unit, after) == "unknown"
+    assert edge_board.hack_move_issue(op, wrong_unit, after)[0] == "hack_unit"
+
+    unchanged_bench = replace(
+        after,
+        occupied=(*after.occupied, ("bench", 8, 1, 0)),
+        empty=("B3", "B5", "B6", "B9"),
+    )
+    assert edge_board.receipt(op, before, unchanged_bench) == "unknown"
+    assert edge_board.hack_move_issue(op, before, unchanged_bench)[0] == "hack_bench"
+
+    gold_changed = replace(after, gold=22)
+    assert edge_board.receipt(op, before, gold_changed) == "unknown"
+    assert edge_board.hack_move_issue(op, before, gold_changed)[0] == "hack_resources"
+
+    back_target = Op("mv", ("B8", "R3"))
+    assert edge_board.receipt(back_target, {**before, "empty": [*before["empty"], "R3"]}, after) == "unknown"
+    assert edge_board.hack_move_issue(back_target, {**before, "empty": [*before["empty"], "R3"]}, after)[0] == "hack_context"
+
+    swap_before = {**before, "page": "BOARD"}
+    with Ledger(tmp_path / "db", "main") as db:
+        db.begin_swap({"match": "m", "stage": "1-6", "turn": 143, "before": swap_before,
+                       "incoming": "B8", "outgoing": "F2", "spare": "B1"})
+        tx1 = db.plan("m", "1-6", 143, {"mv": ["F2", "B1"]}, swap_before)
+        db.transition(tx1, "attempted")
+        db.transition(tx1, "verified", after=before)
+        tx2 = db.plan("m", "1-6", 143, {"mv": ["B8", "F2"]}, before)
+        db.transition(tx2, "attempted")
+        db.transition(tx2, "unknown", after=after.facts())
+
+        class FakeBackend:
+            def read(self):
+                return after
+
+            def verify(self, op_, obs_before, obs_after):
+                return edge_board.receipt(op_, obs_before, obs_after)
+
+        assert recover(FakeBackend(), db, "m", check=lambda: None, wait=Wait(0, 0, 4)) == "verified"
+        assert db.pending() is None
+        assert db.interrupted_swap() is None

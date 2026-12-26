@@ -340,6 +340,16 @@ class Frame(ui.Frame):
             and (bottom.min(axis=2) > 200).mean(axis=1).max() >= 0.70
         )
 
+    def hack_unselected_prompt(self) -> bool:
+        """「我来当（？）策划」未选卡片时，确认按钮仍为亮白，但上方显示红底「请选择骇入效果」提示条。"""
+        if self.has("请选择骇入效果", area=ui.BOARD_EFFECT_PROMPT):
+            return True
+        banner = self.crop((1320, 529, 1655, 560)).astype(np.int16)
+        if not banner.size:
+            return False
+        red, green, blue = banner.transpose(2, 0, 1)
+        return bool(((red > 150) & (red - green > 50) & (red - blue > 50)).mean() >= 0.40)
+
     def trait_terms(self, area, known=()):
         return trait_terms(self, area, known)
 
