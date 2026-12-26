@@ -2,31 +2,29 @@
 
 实机 Agent 请从 `main` 拉取下列修复后继续 `v4-live-02`。日志包与上传要求见 [日志索引](README.md)。开发 Agent 仅保留当前待实机闭环的记录；已解决的历史记录（`R4`–`R9a`）已清理，需要追溯可查看 git 历史。
 
-## R9h 966ba535 实机复测（重连后 1-9 HALO 目标位为空），补齐空目标 HALO 只读识别与 recover 自动 no_effect 核销
+## R9i a3753040 实机验证（tx317 空目标 HALO no_effect、966ba535 实机选 F1 全阶共鸣、tx318–326 verified），修复高光 3★ 主角蓝星青白星核误读为 1★
 
-- 日志包为 `R9h_966ba535_v4-live-02重连1-9HALO目标位重置为空_recovertx317UNKNOWN保留锁_20261226_0055.zip`，实测 `966ba535`（`v4-live-02/72b1b231f25e4d3ea8ae21cb8f80cbb5`）。
-- **前置已闭环项**（已清理同锁的旧包 `R9g_*.zip`）：
-  - `R9g` 已实机验证通过 `tx304`（`craft 反重力皮靴` `verified`，`gear 0→1`）并连续推进 `1-6 → 1-7 → 1-8 → 1-9`（`tx305–tx316` 全部 `verified`）；
-  - `966ba535` 已修复 `HALO_TARGET` `(50, 49)` 比例缩放与恢复双证据核验（实机待在 `R9i` 闭环）。
-- **新阻塞根因（重连后 `1-9 HALO` 目标位重置为空）**：
-  - 空闲断线（-1022）重连回同一 `1-9` 存档后，游戏丢弃了未确认的英雄拖拽，中央 `HALO_TARGET` 变为空框，底部提示「尚未选择主角角色和光环」（确认灰置、金币 `40`、保留「返回备战界面」）。
-  - 原 `edge_choices.read_choice()` 在 `HALO` 目标位为空且无跳过时抛出 `UnstableFrame`，导致 `recover` 16 轮全为 `unstable`（`page=UNKNOWN`），无法核销未决的 `tx317`（`pick 2` `主角人选`）。
+- 日志包为 `R9i_a3753040_v4-live-02recovertx317no_effect清锁_resume966ba535实机验证HALO选F1全阶共鸣_tx318-326verified_craft战场进化手册tx327星数3误读1回执unknown保留锁_20261226_0142.zip`，实测 `a3753040`（`v4-live-02/72b1b231f25e4d3ea8ae21cb8f80cbb5`）。
+- **`a3753040` / `966ba535` 已实机验证项**（已清理已闭环的 `R9h_*.zip`）：
+  - `recover` 3 轮（10.67s）将空目标 `1-9 HALO` 核销为 `tx317 no_effect`（exit 0，`pending=[]`）；
+  - `resume` 自动点「返回备战界面」重选主角：`tx318 pick 1`（`F1 托帕&账账`）→ **`HALO` 实机 `halo_target="F1"`**（`966ba535` 实机验证通过），`tx319 pick 1`（`全阶共鸣`）`verified`；
+  - 4 个 `简易武装箱`（`tx320–tx323`）与 `tx324–tx326`（卖/买）全部 `verified`。
+- **阻塞根因（`1-9` `tx327` `craft ["光能电池", "折叠小刀", "F1"]` → `战场进化手册`）**：
+  - 实机已将装备合成并穿戴至 `F1`（`gear 1→2`，库存消耗完毕，`bag_space 5→7`），唯一失败原因是 `F1` 的 3 枚高光青白主角蓝星被误读为 `1★`（触发 `current.stars != prior.stars`）。
+  - 像素诊断：`card_stars()` 原严格蓝掩码 `(b > 228) & (g > 202) & (b - r > 35)` 漏掉中间青白星核（`area=13 < 21`），随后回退至 `soft_blue = (b > 200) & (g > 170) & (b - r > 35)`，把第 1、2 颗星通过星间暗蓝晕（`b ~ 205`）粘连成 `33×16` 块（超宽丢弃），仅剩第 3 颗星（`1★`）。
 - **修复内容**（仅修改 `March7thAssistant` Python，**无需重载 Chrome 扩展**）：
-  1. `tasks/weekly/currency_advisor/edge_choices.py`：新增 `_empty_halo_target(frame)`，在 `read_choice()` 中将稳定的空目标 `HALO` 页识别为只读快照（`page="HALO"`, `choice_kind="主角光环"`, `allowed=()`, `choices=()`, `choice_counts=(("halo_target_empty", 1),)`, `gold=frame.halo_gold`）。不放开 `readonly_capture()` 或 `receipt()` 的 `verified`。
-  2. `tasks/weekly/currency_advisor/executor.py`：新增 `_halo_hero_unselected_unchanged(before, state)` 并接入 `_auto_no_effect_unchanged()` / `_auto_no_effect_trigger()`——**仅在 `recover` 模式下**（`recovery_stage is not None`），若待恢复动作是 `BOARD/主角人选` 的 `pick` 且连续 3 帧停留在同节点、同金币的空目标 `HALO` 页，则自动核销为 **`no_effect`**（`trigger="halo_hero_unselected_unchanged"`）并清锁；随后 `resume` 的 `adapter.prepare()` 会自动点击「返回备战界面」并重跑 `主角人选`（同时触发 `966ba535` 的实机 `(50, 49)` `HALO_TARGET` 校验）。
-  3. `tests/test_tasks/test_advisor_edge.py`：新增 `test_recover_marks_empty_halo_target_no_effect_after_hero_pick_reconnect`（覆盖恢复模式 `no_effect` 清锁、金币不符/缺标记保锁、实机观察不自动判 `no_effect`）。
+  1. `tasks/weekly/currency_wars_ui.py`：`Frame.card_stars()` 在 `soft_blue` 之前优先尝试高光青白星核掩码 `(b > 228) & (g > 202) & (b - r > 20)`，既保留高亮度隔离星间蓝晕，又完整收齐 3 枚青白星核（全量扫描 12-25～12-26 的 69 张截图共 540 个含星卡位：仅修复 `tx327` 两帧 `F1` 的 `1→3`，零误报）。
+  2. `tests/test_tasks/test_advisor_edge_perception.py`：新增 `test_card_stars_separates_three_bright_cyan_halo_stars_with_dim_glow_bridge`。
 - **离线验证**：
-  - 全量 pytest：`2145 passed in 44.58s`（`0 failed`）。
-  - 实机原图 + 真实 SQLite 临时副本离线回放（未改真实账本）：
-    - `R9h` 空目标原图（`error_2026-12-26_00-54-21_414961.png`）：`read_choice()` 返回 `page="HALO", allowed=(), choices=(), choice_counts=(("halo_target_empty", 1),), gold=40`；`recover()` 直接返回 **`"no_effect"`**、`pending=None`、`tx317.status="no_effect"`、`interrupted_swap=None`。
-    - `R9g` 已有目标原图（`error_2026-12-26_00-34-38_799450.png`）：无回归，`recover()` 仍返回 **`"verified"`**、`pending=None`、`tx317.after["halo_target"]=="F2"`。
+  - 全量 pytest：`2146 passed in 44.73s`（`0 failed`）。
+  - 实机原图（`error_2026-12-26_01-38-15_919344.png`、`error_2026-12-26_01-40-07_451700.png`）+ 真实 SQLite 临时副本离线回放（未改真实账本）：
+    - 两张原图 `F1` 均为 `stars=3, gear=2`；
+    - `recover()` 直接返回 **`"verified"`**，`pending=None`、`tx327.status="verified"`、`after_F1=("托帕&账账", 3, 2)`、`interrupted_swap=None`。
 - **执行 Agent 下一步操作指引（重要）**：
   1. 拉取最新 `main`（**无需重载 Chrome 扩展**）；
-  2. 确认 Edge 停在原 `1-9 HALO` 存档（若空闲超时断开，仅经「继续进度」重连回 `1-9`，**切勿开新局或手动拖拽/选择角色或光环**）；
-  3. 先运行 `recover`：
-     - 若中央目标位为空（「尚未选择主角角色和光环」）：预期返回 **`no_effect` / exit 0**（`pending=[]`，`interrupted_swap=false`）；
-     - 若中央目标位仍显示 `银狼LV.999`：预期返回 **`verified` / exit 0**（`pending=[]`，`interrupted_swap=false`，`halo_target="F2"`）。
-  4. 随后直接运行 `resume`（沿用 `M7A_ADVISOR_GOALS`）：若在空目标 `HALO` 页，`adapter.prepare()` 会自动点「返回备战界面」→ 扫描 `F1..F4` → 重新选主角（实机验证 `966ba535` 的 `(50, 49)` `HALO_TARGET` 匹配）→ 选光环 → 继续推进 `v4-live-02` 至 `3-7` 结算。
+  2. 确认 Edge 停在原 `1-9 BOARD` 存档（若空闲超时断开，仅经「继续进度」重连回 `1-9`，**切勿开新局或手动操作装备**）；
+  3. 先运行 `recover`：**预期直接核销 `tx327` 为 `verified`（exit 0，`pending=[]`，`interrupted_swap=false`，`F1 stars=3, gear=2`）**；
+  4. 随后直接运行 `resume`（沿用 `M7A_ADVISOR_GOALS`），继续推进 `v4-live-02` 至 `3-7` 结算。
 
 ## v4-live-01 整局通关闭环（3-7 胜利），准备新一轮全流程测试
 

@@ -714,3 +714,17 @@ def test_equipment_count_recognizes_warm_champagne_border_with_stack_badge():
     # 低对比度纯色内部不应误判为装备。
     draw.rectangle((left + 3, top + 3, right - 3, bottom - 3), fill=(120, 120, 125))
     assert Frame(image, ()).card_equipment(Slot("front", 0, (x, y), True)) == 0
+
+
+def test_card_stars_separates_three_bright_cyan_halo_stars_with_dim_glow_bridge():
+    image = Image.new("RGB", (1920, 1080), (45, 55, 85))
+    draw = ImageDraw.Draw(image)
+    x, y = 745, 405
+    # 模拟星间较暗蓝晕连接第 1、2 颗星（b<228，会在 soft_blue 下将两颗星粘连丢弃）。
+    draw.rectangle((725, 441, 742, 446), fill=(160, 195, 212))
+    for i, cx in enumerate((725, 742, 759)):
+        outer = (222, 248, 254) if i == 1 else (185, 225, 245)
+        core = (222, 248, 254) if i == 1 else (218, 246, 252)
+        draw.ellipse((cx - 5, 438, cx + 5, 448), fill=outer)
+        draw.ellipse((cx - 3, 440, cx + 3, 446), fill=core)
+    assert Frame(image, ()).card_stars(Slot("front", 0, (x, y), True), separate_glow=True) == 3

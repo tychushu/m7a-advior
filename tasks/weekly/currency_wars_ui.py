@@ -1245,14 +1245,15 @@ class Frame:
         gold_line = valid_line(gold)
         blue_line = valid_line(blue)
         if gold_line is None and (blue_line is None or len(blue_line) == 1):
-            # 2 星蓝标中心偏白、外缘偏暗时，原严格蓝阈值可能漏掉其中 1 枚或全部星标；
-            # 无金星冲突时以柔和蓝星核心复核，仅在原无候选或找到更多且居中的蓝星时采用。
-            soft_blue = (b > 200) & (g > 170) & (b - r > 35)
-            soft_line = valid_line(soft_blue)
-            if soft_line and (blue_line is None or (
-                    len(soft_line) > len(blue_line)
-                    and abs((soft_line[0][0] + soft_line[-1][0]) / 2 - radius) <= 13)):
-                blue_line = soft_line
+            # 高光主角蓝星（3★ 青白星核）先用高亮度+宽色差隔离星间蓝晕；未成排时再以柔和蓝星核心复核暗边 2★ 蓝星。
+            for alt in ((b > 228) & (g > 202) & (b - r > 20), (b > 200) & (g > 170) & (b - r > 35)):
+                alt_line = valid_line(alt)
+                if alt_line and (blue_line is None or (
+                        len(alt_line) > len(blue_line)
+                        and abs((alt_line[0][0] + alt_line[-1][0]) / 2 - radius) <= 13)):
+                    blue_line = alt_line
+                    if len(blue_line) >= 2:
+                        break
         groups = [stars for stars in (gold_line, blue_line) if stars]
         if len(groups) == 1:
             return len(groups[0])
