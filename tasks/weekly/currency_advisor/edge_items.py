@@ -305,8 +305,10 @@ def receipt(op, before, after):
             or prior.get("portrait") and current.portrait and current.portrait != prior["portrait"]
             or prior["gear"] is None or current.gear is None):
         return "unknown"
-    if not (op.code == "use" and args[0] == "投影仪") and current.stars != prior["stars"]:
-        return "unknown"
+    if current.stars != prior["stars"]:
+        same_portrait = bool(prior.get("portrait") and current.portrait and current.portrait == prior["portrait"])
+        if not ((op.code == "use" and args[0] == "投影仪") or (op.code in ("eq", "craft") and same_portrait)):
+            return "unknown"
     if op.code == "eq":
         expected_gear = 3 if args[0] in FULL_LOADOUT_ITEMS and prior["gear"] == 0 else prior["gear"] + 1
         if current.gear == expected_gear and old - new == Counter({args[0]: 1}) and not (new - old):

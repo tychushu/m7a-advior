@@ -3290,3 +3290,102 @@ def test_recover_marks_empty_halo_target_no_effect_after_hero_pick_reconnect(tmp
     # 实机派发观察（recovery_stage=None）不自动将空目标位判为 no_effect。
     status, _ = _observe(FakeBackend(snap), Op("pick", 2), before, lambda: None, Wait(0, 0, 4), recovery_stage=None)
     assert status == "unknown"
+
+
+def test_live_item_receipt_uses_detail_panel_fallback_once_and_never_in_recover():
+    from dataclasses import replace
+    from tasks.weekly.currency_advisor import edge_items
+    from tasks.weekly.currency_advisor.executor import Wait, _observe
+    from tasks.weekly.currency_advisor.protocol import Op
+    from tasks.weekly.currency_advisor.snapshot import Piece, Snapshot
+
+    prior_piece = Piece("F1", "托帕&账账", 3, 2, "FR", equipment=("反重力皮靴", "战场进化手册"), cost=1, portrait="aa" * 32)
+    before = Snapshot(
+        stage="1-9", gold=46, hp=86, level=6, exp=(10, 40), capacity=(6, 6),
+        occupied=(), shop=None, refresh_cost=None, pieces=(prior_piece,),
+        empty=("B8",), inventory=("光能电池", "幸运星"),
+        recipes=(("光能电池", "幸运星", "冷笑话引擎"),),
+        page="BOARD", allowed=("craft",),
+    ).facts()
+    consumed_blind = Snapshot(
+        stage="1-9", gold=46, hp=86, level=6, exp=(10, 40), capacity=(6, 6),
+        occupied=(), shop=None, refresh_cost=None,
+        pieces=(replace(prior_piece, gear=None, equipment=()),),
+        empty=("B8",), inventory=(), recipes=(), page="BOARD", allowed=(),
+    )
+    inspected_ok = replace(
+        consumed_blind,
+        pieces=(replace(prior_piece, gear=3, equipment=("反重力皮靴", "战场进化手册", "冷笑话引擎")),),
+    )
+
+    class FallbackBackend:
+        def __init__(self):
+            self.calls = 0
+
+        def read(self):
+            return consumed_blind
+
+        def verify(self, op, obs_before, obs_after):
+            return edge_items.receipt(op, obs_before, obs_after)
+
+        def inspect_item_receipt(self, op, obs_before, check):
+            self.calls += 1
+            return inspected_ok
+
+    op = Op("craft", ("光能电池", "幸运星", "F1"))
+    live = FallbackBackend()
+    status, got = _observe(live, op, before, lambda: None, Wait(0, 0, 5), recovery_stage=None)
+    assert status == "verified" and live.calls == 1 and got == inspected_ok
+
+    # 只读恢复模式绝不触发详情点击回退。
+    rec = FallbackBackend()
+    status_rec, _ = _observe(rec, op, before, lambda: None, Wait(0, 0, 5), recovery_stage="1-9")
+    assert status_rec == "unknown" and rec.calls == 0
+
+
+def test_roster_note_move_preserves_entries_and_updates_move_sets():
+    from tasks.weekly.currency_advisor.adapter import EdgeBackend
+    from tasks.weekly.currency_advisor.protocol import Op
+    from tasks.weekly.currency_advisor.snapshot import Piece
+
+    f1 = Piece("F1", "托帕&账账", 1, 0, "FR", cost=1, portrait="aa" * 32)
+    backend = EdgeBackend(device=None, capture_frame=lambda: None)
+    backend.roster.entries = {"F1": (f1, object())}
+    backend.commit_verified(Op("mv", ("F1", "B2")))
+    assert set(backend.roster.entries) == {"F1"}
+    assert backend.roster.vacated == {"F1"} and backend.roster.placed == {"B2"}
+    backend.commit_verified(Op("mv", ("B2", "F1")))
+    assert backend.roster.vacated == set() and backend.roster.placed == set()
+
+
+def test_generic_bench_overlay_move_receipt_accepts_dance_and_rejects_tampered():
+    from dataclasses import replace
+    from tasks.weekly.currency_advisor import edge_board
+    from tasks.weekly.currency_advisor.protocol import Op
+    from tasks.weekly.currency_advisor.snapshot import Piece, Snapshot
+
+    before = {
+        "page": "BOARD",
+        "stage": "2-3",
+        "gold": 25,
+        "level": 6,
+        "exp": [12, 40],
+        "capacity": [5, 6],
+        "occupied": [["bench", 3, 1, 0], ["bench", 4, 2, 0]],
+        "empty": ["F2", "B1", "B2", "B5"],
+        "pieces": [{"slot": "B3", "name": "黑塔", "stars": 1, "gear": 0, "roles": "FR"}],
+    }
+    after = Snapshot(
+        "2-3", 25, 80, 6, (12, 40), None, (("bench", 4, 2, 0),), None, None,
+        empty=("B1", "B2", "B3", "B5"), page="DANCE",
+        choices=("选项A", "选项B"), choice_kind="共舞", allowed=("pick",),
+    )
+    op = Op("mv", ("B3", "F2"))
+    assert edge_board.receipt(op, before, after) == "verified"
+
+    bad_bench = replace(after, occupied=(("bench", 3, 1, 0), ("bench", 4, 2, 0)), empty=("B1", "B2", "B5"))
+    assert edge_board.receipt(op, before, bad_bench) == "unknown"
+    assert edge_board.bench_overlay_move_issue(op, before, bad_bench)[0] == "overlay_bench"
+
+    bad_gold = replace(after, gold=24)
+    assert edge_board.bench_overlay_move_issue(op, before, bad_gold)[0] == "overlay_resources"

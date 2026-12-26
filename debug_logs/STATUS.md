@@ -2,6 +2,33 @@
 
 实机 Agent 请从 `main` 拉取下列修复后继续 `v4-live-02`。日志包与上传要求见 [日志索引](README.md)。开发 Agent 仅保留当前待实机闭环的记录；已解决的历史记录（`R4`–`R9a`）已清理，需要追溯可查看 git 历史。
 
+## R9l 7a0f85be 实机验证（tx327/tx328 verified）+ P0/P1 根因架构优化与 tx329 修复
+
+- 日志包为 `R9l_7a0f85be_v4-live-02recovertx327verified清锁_resume推进tx328verified_craft冷笑话引擎tx329装备数3误读None保留锁_20261226_0252.zip`，实测 `7a0f85be`（`v4-live-02/72b1b231f25e4d3ea8ae21cb8f80cbb5`）。
+- **已实机验证项**（已清理同锁旧包 `R9k_*.zip`）：
+  - `7a0f85be` 居中青白 3★ 星核优先采纳生效：`recover` 直接核销 `tx327` 为 `verified` 并清锁；
+  - `resume` 正常推进并核销 `tx328` 为 `verified`。
+- **新阻塞根因（`02-48-27` `tx329` `craft ["光能电池", "幸运星", "F1"]` → `冷笑话引擎`）**：
+  - 实机画面 `F1`（`托帕&账账 3★`）已穿戴 3 件装备（左 `反重力皮靴` 带 `"0"` 层数角标、中 `战场进化手册`、右 `冷笑话引擎`），背包已扣料；
+  - `card_stars(F1)=3` 正常，但左侧 `反重力皮靴` 暖香槟边框左下 `"0"` 角标将左边覆盖率压至 `0.79`（其余三边 `[0.94, 1.0, 1.0]`），低于原四边均 `>= 0.85` 阈值，导致 `card_equipment(F1)` 返回 `None` 并保留锁。
+- **本次一并落地的 P0 + P1 根因优化**（仅修改 `March7thAssistant` Python，**无需重载 Chrome 扩展**）：
+  1. **P0 — 暖香槟边框单边容错**（`tasks/weekly/currency_advisor/edge_perception.py`）：`_silver_equipment_boxes()` 中仅对 `warm` 轮廓放宽第 4 边覆盖率至 `edge_cov[0] >= 0.70 and edge_cov[1] >= 0.85`（其余三边仍须 `>= 0.85`）。全量扫描 12-25～12-26 全部 72 张截图 816 个占用卡位：仅修复 `02-48-27` `F1`（`None → 3`），**零 `None` 残留，零误报**。
+  2. **P0 — 在线 `eq`/`craft` 只读详情面板回退**（`ports.py`、`edge_board.py`、`adapter.py`、`executor.py`）：新增 `ItemReceiptCheck` 协议与 `inspect_slot_equipment()` / `EdgeBackend.inspect_item_receipt()`。仅在在线执行（`recovery_stage is None`）且连续 3 帧确认同节点 `BOARD` 背包已按预期扣料、但被动 `gear` 仍不可读时，只读打开并关闭一次目标详情面板核对真实件数与名称；纯只读 `recover()` 严禁产生任何点击。
+  3. **P1 — `eq`/`craft` 星级闪烁解耦与同回合移动跟踪**（`edge_items.py`、`edge_board.py`、`adapter.py`）：
+     - `edge_items.receipt()` 在 `eq`/`craft` 的姓名、肖像哈希、背包扣料及 `gear` 增量均匹配时，忽略光环动画引起的瞬时 `stars` 抖动（工具操作及缺失/不匹配肖像仍严格拒绝）；
+     - `Roster` 新增 `vacated` / `placed` / `moved_from` 跟踪并由 `EdgeBackend.commit_verified(mv)` 更新，在不改变 `entries` 键的前提下避免同回合连续同名卡移动冲突（兼容 `swap` 两步重读复核）。
+  4. **P1 — 通用备席事件叠层 `mv` 回执整合**（`edge_board.py`、`adapter.py`、`executor.py`）：将 `DRAGON_BOND`、`SVAROG_MODIFICATION`、`RANGER`、`HACK` 重复的备席校验收拢至统一 `BENCH_OVERLAY_SPECS` / `BENCH_OVERLAY_PAGES` / `bench_overlay_move_issue()`，并一并覆盖 `DANCE`、`DRAGON_CLEANSE`、`HALO_MENTOR` 等遮挡前台的部署叠层。
+  5. **回归测试**：新增 `test_equipment_count_warm_border_relaxes_single_edge_for_stack_badge`、`test_eq_and_craft_receipt_decouple_transient_stars_flicker_with_portrait`、`test_live_item_receipt_uses_detail_panel_fallback_once_and_never_in_recover`、`test_roster_note_move_preserves_entries_and_updates_move_sets`、`test_generic_bench_overlay_move_receipt_accepts_dance_and_rejects_tampered`。
+- **离线验证**：
+  - 全量 pytest：`2152 passed` + 修复导入后单项 `test_live_item_receipt_uses_detail_panel_fallback_once_and_never_in_recover` `1 passed`（共 **2153 passed, 0 failed**）。
+  - 72 张实机截图 / 816 占用卡位回归：`02-48-27 F1 = (3, 3)`，`remaining_none = []`。
+  - 实机原图 `error_2026-12-26_02-48-27_246877.png` + 真实 SQLite 临时副本（`/private/var/...`，未改动真实账本）离线 `recover()` 回放：返回 **`verified`**，`pending_after=None`，`tx329.status="verified"`，`F1=("托帕&账账", 3, 3)`。
+- **执行 Agent 下一步操作指引（R9m）**：
+  1. 拉取最新 `main`（**无需重载 Chrome 扩展**）；
+  2. 确认 Edge 停在原 `1-9 BOARD` 存档（若空闲超时断开，仅经「继续进度」重连回 `1-9`，**切勿开新局或手动操作装备**）；
+  3. 先运行 `recover`：**预期直接核销 `tx329` 为 `verified`（exit 0，`pending=[]`，`interrupted_swap=false`，`F1 stars=3, gear=3`）**；
+  4. 随后直接运行 `resume`（沿用 `M7A_ADVISOR_GOALS`），继续推进 `v4-live-02` 至 `3-7` 结算；若再次遇到非预期阻塞请保留现场并打包上传 `R9m_*.zip`。
+
 ## R9k 443080f5 实机验证（F1 gear=2 修复生效），放开高光青白 3★ 星核在偏心 2★ 蓝星时的优先采纳
 
 - 日志包为 `R9k_443080f5_v4-live-02重连1-9BOARD_recovertx327仍unknown_装备数已读2但新帧星数3误读2保留锁_20261226_0229.zip`，实测 `443080f5`（`v4-live-02/72b1b231f25e4d3ea8ae21cb8f80cbb5`）。

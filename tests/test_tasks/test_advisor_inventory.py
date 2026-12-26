@@ -78,3 +78,71 @@ def test_privileged_dice_template_does_not_collide_with_regular_dice():
     index = ui.ITEMS.index("随便骰子")
     regular_dice = atlas[:40, index * 40:(index + 1) * 40]
     assert ui.equipment_name(regular_dice, a820=True) == "随便骰子"
+
+
+def test_eq_and_craft_receipt_decouple_transient_stars_flicker_with_portrait():
+    before = dict(
+        stage="1-9",
+        page="BOARD",
+        inventory=["光能电池", "幸运星"],
+        recipes=[["光能电池", "幸运星", "冷笑话引擎"]],
+        tools=[],
+        pieces=[dict(slot="F1", name="托帕&账账", stars=3, gear=2, portrait="ab" * 32)],
+    )
+    eq_after = NS(
+        stage="1-9",
+        page="BOARD",
+        inventory=("幸运星",),
+        tools=(),
+        recipes=(),
+        pieces=(NS(slot="F1", name="托帕&账账", stars=2, gear=3, portrait="ab" * 32),),
+    )
+    craft_after = NS(
+        stage="1-9",
+        page="BOARD",
+        inventory=(),
+        tools=(),
+        recipes=(),
+        pieces=(NS(slot="F1", name="托帕&账账", stars=2, gear=3, portrait="ab" * 32),),
+    )
+    assert edge_items.receipt(Op("eq", ("光能电池", "F1")), before, eq_after) == "verified"
+    assert edge_items.receipt(Op("craft", ("光能电池", "幸运星", "F1")), before, craft_after) == "verified"
+
+    # 肖像不一致或缺失时仍须保持 unknown。
+    bad_portrait = NS(
+        stage="1-9",
+        page="BOARD",
+        inventory=(),
+        tools=(),
+        recipes=(),
+        pieces=(NS(slot="F1", name="托帕&账账", stars=2, gear=3, portrait="cd" * 32),),
+    )
+    no_portrait = NS(
+        stage="1-9",
+        page="BOARD",
+        inventory=(),
+        tools=(),
+        recipes=(),
+        pieces=(NS(slot="F1", name="托帕&账账", stars=2, gear=3, portrait=""),),
+    )
+    assert edge_items.receipt(Op("craft", ("光能电池", "幸运星", "F1")), before, bad_portrait) == "unknown"
+    assert edge_items.receipt(Op("craft", ("光能电池", "幸运星", "F1")), before, no_portrait) == "unknown"
+
+    # 工具（如拆装扳手）仍严格要求星级一致。
+    wrench_before = dict(
+        stage="1-9",
+        page="BOARD",
+        inventory=["拆装扳手"],
+        tools=[["拆装扳手", 1]],
+        tool_details=[["拆装扳手", "拆装扳手"]],
+        pieces=[dict(slot="F1", name="托帕&账账", stars=3, gear=1, portrait="ab" * 32)],
+    )
+    wrench_after = NS(
+        stage="1-9",
+        page="BOARD",
+        inventory=("折叠小刀",),
+        tools=(),
+        tool_details=(),
+        pieces=(NS(slot="F1", name="托帕&账账", stars=2, gear=0, portrait="ab" * 32),),
+    )
+    assert edge_items.receipt(Op("use", ("拆装扳手", "F1")), wrench_before, wrench_after) == "unknown"

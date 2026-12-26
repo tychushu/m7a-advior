@@ -134,10 +134,13 @@ def _silver_equipment_boxes(strip):
         if any(abs((lo + hi) / 2 - cx) <= 8 for lo, hi in seen):
             continue
         box_mask = warm[y:y + h, x:x + w] > 0
-        edges_closed = (box_mask[:3, 4:-4].any(axis=0).mean() >= 0.85
-                        and box_mask[-3:, 4:-4].any(axis=0).mean() >= 0.85
-                        and box_mask[4:-4, :3].any(axis=1).mean() >= 0.85
-                        and box_mask[4:-4, -3:].any(axis=1).mean() >= 0.85)
+        edge_cov = sorted((
+            float(box_mask[:3, 4:-4].any(axis=0).mean()),
+            float(box_mask[-3:, 4:-4].any(axis=0).mean()),
+            float(box_mask[4:-4, :3].any(axis=1).mean()),
+            float(box_mask[4:-4, -3:].any(axis=1).mean()),
+        ))
+        edges_closed = edge_cov[0] >= 0.70 and edge_cov[1] >= 0.85
         inner = strip[y + 4:y + h - 4, x + 4:x + w - 4]
         if (edges_closed and inner.std(axis=(0, 1)).max() >= 35
                 and np.ptp(inner, axis=2).max() >= 80

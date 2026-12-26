@@ -6,8 +6,8 @@ from time import monotonic, sleep
 
 from . import AdvisorError, InvalidPlan, StalePlan, UnstableFrame
 from .planner import History, mergeable, price, validate
-from .ports import (Backend, Check, EquipmentCheck, GardenRestoration, InvestmentCheck, Journal, MultiView,
-                    RailRestoration, Restoration, Selection)
+from .ports import (Backend, Check, EquipmentCheck, GardenRestoration, InvestmentCheck, ItemReceiptCheck,
+                    Journal, MultiView, RailRestoration, Restoration, Selection)
 from .protocol import Advice, Op
 from .snapshot import Snapshot
 from .telemetry import silent
@@ -172,11 +172,33 @@ def _xp_diagnostic(before, state):
     return "xp_snapshot_unchanged" if state.facts() == before else "xp_values_unchanged"
 
 
+def _item_inventory_consumed(op: Op, before: dict, state: Snapshot | None) -> bool:
+    """eq/craft 在同节点 BOARD 下背包已按预期扣料且目标格非空时为真。"""
+    if state is None or op.code not in ("eq", "craft"):
+        return False
+    if before.get("page") != "BOARD" or state.page != "BOARD":
+        return False
+    if not before.get("stage") or state.stage != before["stage"]:
+        return False
+    slot = op.arg[-1]
+    if slot in state.empty:
+        return False
+    old = Counter(x for x in before["inventory"] if x not in dict(before.get("tools", ())))
+    new = Counter(x for x in state.inventory if x not in dict(state.tools))
+    if op.code == "eq":
+        return old - new == Counter({op.arg[0]: 1}) and not (new - old)
+    parts = op.arg[:-1]
+    product = next((name for a, b, name in before["recipes"] if sorted((a, b)) == sorted(parts)), None)
+    return bool(product) and new == old - Counter(parts)
+
+
 def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=None, recovery_stage=None, panel=None):
     """两次连续一致的业务回执才落定。动画、旧帧或单次 OCR 漏读均不算成功。"""
     start = monotonic()
     previous = current = None
     unchanged_auto = 0
+    item_consumed_streak = 0
+    item_inspected = False
 
     def progress(status, state=None):
         if recovery_stage is None:
@@ -211,28 +233,17 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
                 fields["page"] = state.page
                 if state.page == "GARDEN" and slot.startswith("F"):
                     fields["trigger"] = "garden_hidden"
+            from .edge_board import BENCH_OVERLAY_PAGES, bench_overlay_move_issue
             if state.page == "RAIL_SHOP" and status == "unknown":
                 from .edge_board import rail_move_issue
                 if issue := rail_move_issue(op, before, state):
                     fields.update(trigger=issue[0], slot=issue[1], page=state.page)
-            if state.page == "DRAGON_BOND" and status == "unknown":
-                from .edge_board import dragon_bond_move_issue
-                if issue := dragon_bond_move_issue(op, before, state):
-                    fields.update(trigger=issue[0], slot=issue[1], page=state.page)
-            if state.page == "SVAROG_MODIFICATION" and status == "unknown":
-                from .edge_board import svarog_move_issue
-                if issue := svarog_move_issue(op, before, state):
-                    fields.update(trigger=issue[0], slot=issue[1], page=state.page)
-            if state.page == "RANGER" and status == "unknown":
-                from .edge_board import ranger_move_issue
-                if issue := ranger_move_issue(op, before, state):
-                    fields.update(trigger=issue[0], slot=issue[1], page=state.page)
-            if state.page == "HACK" and status == "unknown":
-                from .edge_board import hack_move_issue
-                if issue := hack_move_issue(op, before, state):
-                    fields.update(trigger=issue[0], slot=issue[1], page=state.page)
-            if status == "candidate" and state.page in ("DRAGON_BOND", "SVAROG_MODIFICATION", "RANGER", "HACK"):
-                fields.update(trigger="overlay_verified", page=state.page)
+            if state.page in BENCH_OVERLAY_PAGES:
+                if status == "unknown":
+                    if issue := bench_overlay_move_issue(op, before, state):
+                        fields.update(trigger=issue[0], slot=issue[1], page=state.page)
+                elif status == "candidate":
+                    fields.update(trigger="overlay_verified", page=state.page)
         emit("recover_poll", tx=tx, op=op.code, polls=index + 1, status=status,
              elapsed_ms=round((monotonic() - start) * 1000), **fields)
 
@@ -246,6 +257,7 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
             progress("unstable")
             previous = None
             unchanged_auto = 0
+            item_consumed_streak = 0
             continue
         check()
         observed = before | {"_selection": evidence} if isinstance(evidence, Selection) else before
@@ -271,6 +283,22 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
                 return "no_effect", current
         else:
             unchanged_auto = 0
+        if (recovery_stage is None and not item_inspected and outcome == "unknown"
+                and isinstance(game, ItemReceiptCheck) and _item_inventory_consumed(op, before, current)):
+            item_consumed_streak += 1
+            needed_polls = min(3, wait.polls)
+            if item_consumed_streak >= needed_polls:
+                item_inspected = True
+                inspected = game.inspect_item_receipt(op, before, check)
+                if inspected is not None:
+                    checked = game.verify(op, observed, inspected)
+                    if checked == "verified" and inspected.facts() != before:
+                        emit("receipt", op=op.code, tx=tx, status="verified", polls=index + 1,
+                             page=inspected.page, stage=inspected.stage,
+                             elapsed_ms=round((monotonic() - start) * 1000), trigger="detail_panel_verified")
+                        return "verified", inspected
+        else:
+            item_consumed_streak = 0
         progress("candidate" if outcome != "unknown" else "unknown", current)
         if outcome in ("verified", "no_effect", "partial") and previous == (outcome, current):
             # 现场转场由本轮派发前后连续观察确认。重启后不能把另一个可辨认节点算作本次回执。
@@ -413,11 +441,12 @@ def recover(game: Backend, journal: Journal, match: str, check: Check, wait=Wait
     check()
     state = game.read()
     check()
-    if state.page in ("RAIL_SHOP", "DRAGON_BOND", "SVAROG_MODIFICATION", "RANGER", "HACK"):
+    from .edge_board import BENCH_OVERLAY_PAGES, BENCH_OVERLAY_SPECS
+    if state.page == "RAIL_SHOP" or state.page in BENCH_OVERLAY_PAGES:
         # 不从遮挡区推算人数。只接受已连续核实的第二步原始回执，且当前可见区仍完全一致。
         if state.page == "RAIL_SHOP":
             second = _back_swap_second(journal, swap)
-        elif state.page in ("DRAGON_BOND", "HACK"):
+        elif BENCH_OVERLAY_SPECS[state.page][2] == ("F",):
             second = _front_swap_second(journal, swap)
         else:
             second = _front_swap_second(journal, swap) or _back_swap_second(journal, swap)
@@ -713,7 +742,8 @@ class Executor:
                 state, spent = step.state, spent + step.spent
                 if single_step or step.status != "verified":
                     return Result(step.status, state, spent)
-                if op.code in ("mv", "swap") and state.page in ("RAIL_SHOP", "DRAGON_BOND", "SVAROG_MODIFICATION", "RANGER", "HACK"):
+                from .edge_board import BENCH_OVERLAY_PAGES
+                if op.code in ("mv", "swap") and (state.page == "RAIL_SHOP" or state.page in BENCH_OVERLAY_PAGES):
                     # 不在叠层上继续原备战计划。交还整局调度重新观察页面。
                     return Result("replan", state, spent)
                 if op.code in ("pick", "fight", "skip", "reroll"):

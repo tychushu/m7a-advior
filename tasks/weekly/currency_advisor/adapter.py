@@ -105,14 +105,8 @@ def _visible(frame, roster=None):
     if choice is not None:
         if frame.page == ui.Page.RAIL_SHOP and roster:
             return roster.rail_view(frame, choice)
-        if frame.page == ui.Page.DRAGON_BOND and roster:
-            return roster.dragon_bond_view(frame, choice)
-        if frame.page == ui.Page.SVAROG_MODIFICATION and roster:
-            return roster.svarog_view(frame, choice)
-        if frame.page == ui.Page.RANGER and roster:
-            return roster.ranger_view(frame, choice)
-        if frame.page == ui.Page.HACK and roster:
-            return roster.hack_view(frame, choice)
+        if frame.page.name in edge_board.BENCH_OVERLAY_PAGES and roster:
+            return roster.bench_overlay_view(frame, choice)
         if frame.page == ui.Page.HALO:
             target = roster.halo_target(frame) if roster else ""
             allowed = tuple(a for a in choice.allowed if a != "pick" or target)
@@ -494,6 +488,64 @@ class EdgeBackend(BoundBackend):
     def commit_verified(self, op):
         if op.code == "s":
             self.roster.evict(f"B{op.arg}")
+        elif op.code == "mv":
+            self.roster.note_move(*op.arg)
+
+    def inspect_item_receipt(self, op, before, check):
+        if self.device is None or op.code not in ("eq", "craft") or before.get("page") != "BOARD":
+            return None
+        slot_key = op.arg[-1]
+        prior = next((p for p in before["pieces"] if p["slot"] == slot_key), None)
+        if not prior or prior["gear"] is None:
+            return None
+        from ..currency_wars_equipment import FULL_LOADOUT_ITEMS
+
+        if op.code == "eq":
+            item = op.arg[0]
+            expected_gear = 3 if item in FULL_LOADOUT_ITEMS and prior["gear"] == 0 else prior["gear"] + 1
+        else:
+            parts = op.arg[:-1]
+            product = next((name for a, b, name in before["recipes"] if sorted((a, b)) == sorted(parts)), None)
+            if not product:
+                return None
+            expected_gear = 3 if product in FULL_LOADOUT_ITEMS and prior["gear"] == 0 else prior["gear"] + 1
+        io = Interaction(self.device, self.reader.capture, self.roster, check, emit=self.emit)
+        try:
+            frame = io.frame()
+            if frame.page != ui.Page.BOARD or frame.stage != before["stage"]:
+                return None
+            gear, equipment, closed = edge_board.inspect_slot_equipment(io, frame, slot_key, prior["name"])
+            if gear is None or gear != expected_gear or closed is None:
+                return None
+            state = self.reader.decode(closed)
+        except (AdvisorError, UnstableFrame, ViewChanged):
+            return None
+        if state.page != "BOARD" or state.stage != before["stage"] or slot_key in state.empty:
+            return None
+        pieces = list(state.pieces)
+        current_idx = next((i for i, p in enumerate(pieces) if p.slot == slot_key), None)
+        if current_idx is not None:
+            current = pieces[current_idx]
+            if (current.name != prior["name"]
+                    or (prior.get("portrait") and current.portrait and current.portrait != prior["portrait"])):
+                return None
+            updated = replace(current, gear=gear, equipment=equipment)
+            pieces[current_idx] = updated
+        else:
+            if slot_key not in self.roster.entries:
+                return None
+            slot = edge_board.available(closed).get(slot_key)
+            if (slot is None or not slot.occupied
+                    or not edge_board._matches(closed, slot, *self.roster.entries[slot_key])
+                    or self.roster.entries[slot_key][0].name != prior["name"]):
+                return None
+            updated = replace(self.roster.entries[slot_key][0], slot=slot_key,
+                              stars=prior["stars"], gear=gear, sale=None, equipment=equipment)
+            pieces.append(updated)
+        if slot_key in self.roster.entries:
+            old_unit, old_mark = self.roster.entries[slot_key]
+            self.roster.entries[slot_key] = (replace(old_unit, gear=gear, equipment=equipment, sale=None), old_mark)
+        return replace(state, pieces=tuple(pieces))
 
     def restore_garden(self, target):
         self._garden_target = target

@@ -758,3 +758,26 @@ def test_card_stars_promotes_centered_three_bright_cyan_stars_over_offcenter_two
         color = (222, 248, 254) if i == 0 else (185, 225, 245)
         draw.ellipse((cx - 5, 438, cx + 5, 448), fill=color)
     assert Frame(image, ()).card_stars(Slot("front", 0, (x, y), True), separate_glow=True) == 3
+
+
+def test_equipment_count_warm_border_relaxes_single_edge_for_stack_badge():
+    image = Image.new("RGB", (1920, 1080), (68, 50, 145))
+    draw = ImageDraw.Draw(image)
+    x, y = 745, 405
+    center = x + (x - 960) * 0.04
+    for i, cx in enumerate((round(center - 41.5), round(center), round(center + 41.5))):
+        left, top, right, bottom = cx - 19, y + 60, cx + 19, y + 96
+        draw.rectangle((left, top, right, bottom), fill=(65, 45, 55), outline=(180, 165, 160), width=2)
+        draw.rectangle((left, top, right, top + 2), fill=(242, 213, 159))
+        draw.rectangle((left + 8, top + 8, right - 8, bottom - 8), fill=(175, 65, 95))
+        draw.ellipse((left + 12, top + 12, right - 12, bottom - 12), fill=(235, 225, 215))
+        if i == 0:
+            # 模拟左下角「0」角标遮挡约 21% 左边（覆盖率 ~0.79，其余三边 >= 0.90）。
+            draw.rectangle((left, bottom - 10, left + 3, bottom - 4), fill=(68, 50, 145))
+    assert Frame(image, ()).card_equipment(Slot("front", 0, (x, y), True)) == 3
+
+    # 同一框有两条边跌破 0.85 或任一边跌破 0.70 时应拒绝。
+    cx = round(center - 41.5)
+    left, top, right, bottom = cx - 19, y + 60, cx + 19, y + 96
+    draw.rectangle((left, bottom - 14, left + 3, bottom - 4), fill=(68, 50, 145))
+    assert Frame(image, ()).card_equipment(Slot("front", 0, (x, y), True)) != 3

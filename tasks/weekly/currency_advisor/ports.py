@@ -75,6 +75,13 @@ class EquipmentCheck(Protocol):
 
 
 @runtime_checkable
+class ItemReceiptCheck(Protocol):
+    def inspect_item_receipt(self, op: Op, before: dict, check: Check) -> Snapshot | None:
+        """仅在线执行模式下，背包已核实扣料但被动装备角标不可读时，只读查看一次详情面板核对真实件数。"""
+        ...
+
+
+@runtime_checkable
 class GardenRestoration(Protocol):
     def restore_garden(self, target: str) -> None:
         """仅在奇兽花园已经收起时观察被遮挡的上场位置，不产生输入。"""
