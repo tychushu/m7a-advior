@@ -2038,10 +2038,29 @@ class Frame:
     def supply_cards(self, centers=None) -> tuple[tuple[Label, str, bool], ...]:
         cards = []
         for x in centers or self.supply_layout or SUPPLY_CENTERS:
-            names = [label.text for label in self.texts((x - 129, 545, x + 129, 586))
+            area = (x - 129, 545, x + 129, 586)
+            names = [label.text for label in self.texts(area)
                      if re.fullmatch(EMPLOYEE_NAME, label.text)]
             equipment = [label.text for label in self.texts((x - 137, 674, x + 137, 724))
                          if re.fullmatch(EMPLOYEE_NAME, label.text)]
+            if not names:
+                raw = self.texts(area)
+                should_reread = (
+                    (len(raw) == 1 and not re.search(r"[\d+]", raw[0].text))
+                    or (not raw and len(equipment) == 1)
+                )
+                if should_reread:
+                    reread = self.read_local((x - 129, 536, x + 129, 598))
+                    if reread:
+                        if self.a820:
+                            reread = _employee_name(reread)
+                        if re.fullmatch(EMPLOYEE_NAME, reread):
+                            fragment = (
+                                re.sub(r"[^\u3400-\u9fffA-Za-z·.]", "", raw[0].text)
+                                if len(raw) == 1 else ""
+                            )
+                            if not fragment or fragment in reread:
+                                names = [reread]
             if len(names) != 1 or len(equipment) > 1:
                 continue
             if self.a820:

@@ -349,6 +349,21 @@ def main() -> int:
                 f"other={other_568!r}, neg={neg_568!r}",
             )
 
+    if _has_shot("error_2026-12-27_06-31-56_357279.png"):
+        from tasks.weekly.currency_advisor import edge_choices as _ec
+
+        fr_sup = _load_frame("error_2026-12-27_06-31-56_357279.png")
+        st_sup = _ec.read_choice(fr_sup)
+        check(
+            "R11_1-5_supply_yaoguang_reread",
+            st_sup.stage == "1-5"
+            and st_sup.choice_kind == "补给阶段"
+            and len(st_sup.choices) == 5
+            and st_sup.choices[0] == "爻光 / 以太钻头"
+            and "pick" in st_sup.allowed,
+            f"stage={st_sup.stage}, choices={st_sup.choices}",
+        )
+
     # 11. Per-poll latency benchmark: 3-frame EdgeReader vs 1-frame ReceiptReader
     reader_3x = EdgeReader(lambda: _load_frame("error_2026-12-26_04-37-41_439988.png"))
     backend_1x = EdgeBackend(None, lambda: _load_frame("error_2026-12-26_04-37-41_439988.png"))

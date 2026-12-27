@@ -148,7 +148,13 @@ def read_choice(frame):
                                 frame.squad_health, None, None, None, None, None, None,
                                 choices=(), rerolls=(), page="HALO", allowed=(),
                                 choice_kind="主角光环", choice_counts=(("halo_target_empty", 1),))
-            raise UnstableFrame("未能确认当前节点的全部选项")
+            if frame.choice == "补给阶段":
+                layout = frame.supply_layout
+                diag = (f"supply_cards_{len(frame.supply_cards(layout))}_of_{len(layout)}"
+                        if layout else "supply_layout_unknown")
+            else:
+                diag = f"choice_options_{frame.page.name.lower()}"
+            raise UnstableFrame("未能确认当前节点的全部选项", diagnosis=diag)
         refresh = _refresh(frame)
         kind = "主角光环" if frame.page == ui.Page.HALO else frame.choice
         counts = [(f"reroll:{key}", value[0]) for key, value in refresh.items()]
@@ -157,7 +163,7 @@ def read_choice(frame):
         if kind == "补给阶段":
             selection = frame.supply_selection()
             if selection is None:
-                raise UnstableFrame("未能确认补给选中数量")
+                raise UnstableFrame("未能确认补给选中数量", diagnosis="supply_selection_unknown")
             counts.append(("selected", selection[0]))
             counts.append(("required", selection[1]))
         allowed = ["pick"] if options else []

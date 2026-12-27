@@ -1,5 +1,18 @@
 # 实机联调处理记录
 
+## R11 v4-live-04 1-5 补给阶段「爻光→光」修复（已离线回放通过，待续跑）
+
+- 现状：`v4-live-04/e7abd5511a5144aebbdbeb75ef3cfa75` 已完成 `tx643–667`（1-1 至 1-4 四连胜，24/25 `verified`，1 笔 `rejected(illegal_move)`，`pending=[]`，无锁），停在 `1-5` 补给阶段；顾问会话 `/app/604964714461eec0` 就绪，无需重载扩展。
+- 根因（`error_2026-12-27_06-31-56_357279.png`）：整帧缩放 OCR 将首卡「爻光」漏读为单字「光」（未过 `EMPLOYEE_NAME`），导致 `supply_cards()` 只返回 `4/5` 张卡，`_options()` 为空，`edge_choices.read_choice()` 抛出 `UnstableFrame(diagnosis="unclassified")` 并连续 6 次 `replan` 退出。
+- 修复（仅 Python，**无需重载 Chrome 扩展**）：
+  1. `tasks/weekly/currency_wars_ui.py`：`Frame.supply_cards()` 在某张卡无合法角色名且满足单条非数字/符号残留或装备已确认无名时，补读原生分辨率标题区 `read_local((x - 129, 536, x + 129, 598))`；仅在通过 `EMPLOYEE_NAME` 且与原残留碎片不冲突（`fragment in reread`）时采纳。
+  2. `tasks/weekly/currency_advisor/edge_choices.py`：`read_choice()` 细分 `UnstableFrame.diagnosis`（`supply_cards_<n>_of_<m>`、`supply_layout_unknown`、`supply_selection_unknown`、`choice_options_<page>`），不再一律报 `unclassified`。
+  3. 回归与回放：`tests/test_tasks/test_advisor_replay_corpus.py` 新增正/负单测；`scripts/replay_r9_corpus.py` 收录 `R11_1-5_supply_yaoguang_reread` 实图验证。
+- 离线验证：
+  - 全量 pytest：**`2239 passed in 47.67s`**（`0 failed`）。
+  - `scripts/replay_r9_corpus.py`：**`23/23 passed`**（`stage=1-5`, `choices=('爻光 / 以太钻头', '星期日 / 折叠小刀', '白露 / 幸运星', '飞霄 / 量产型装甲', '海瑟音 / 光能电池')`）。
+- 续跑指引：拉取最新 `main` 后，保持原存档、原账本 `v4-live-04/e7abd5511a5144aebbdbeb75ef3cfa75` 与原会话 `/app/604964714461eec0`（无需重载扩展），在 `1-5 补给阶段`、`pending=[]` 现场直接 `resume`。
+
 ## R10 v4-live-03 早期导航阻塞补修（离线验证）
 
 - 截至本轮检查，最新运行仍为 050744-fa1f，账本止于 tx629。尚无 523cf3dd 后的实机日志。续跑按下节核对原局和两锁，不重放已有交易。

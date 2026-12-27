@@ -799,3 +799,52 @@ def test_advisor_metrics_readonly_summary(tmp_path):
     assert agg["blocks"] == 3
     assert agg["blocks_per_100_tx"] == 60.0
     assert "Match m1" in advisor_metrics.format_report(db_path, summary)
+
+
+def test_supply_cards_local_reread_recovers_rare_char_and_rejects_conflicts():
+    import numpy as np
+    from PIL import Image
+    from tasks.weekly import currency_wars_ui as ui
+    from tasks.weekly.currency_advisor import UnstableFrame, edge_choices
+
+    centers = ui.SUPPLY_CENTERS
+    names = ["光", "星期日", "白露", "飞霄", "海瑟音"]
+    gears = ["以太钻头", "折叠小刀", "幸运星", "量产型装甲", "光能电池"]
+
+    def make_supply_frame(card0_name, local_reply):
+        labels = [
+            ui.Label("补给阶段", (960, 140)),
+            ui.Label("1-5", (360, 62)),
+            ui.Label("已选择0/1", (1660, 916)),
+        ]
+        for x, n, g in zip(centers, [card0_name, *names[1:]], gears):
+            labels.append(ui.Label(n, (x - 80, 566)))
+            labels.append(ui.Label(g, (x, 698)))
+        img = Image.fromarray(np.zeros((1080, 1920, 3), dtype=np.uint8))
+        fr = ui.Frame(img, tuple(labels))
+        fr.a820 = True
+        fr.read_local = lambda area, **_kw: local_reply if area[0] < centers[1] - 129 else None
+        return fr
+
+    # Positive: '光' corroborated by local reread '爻光' -> 5/5 cards
+    fr_ok = make_supply_frame("光", "爻光")
+    cards_ok = fr_ok.supply_cards(centers)
+    assert len(cards_ok) == 5 and cards_ok[0][0].text == "爻光"
+    snap_ok = edge_choices.read_choice(fr_ok)
+    assert snap_ok.choice_kind == "补给阶段"
+    assert len(snap_ok.choices) == 5 and snap_ok.choices[0] == "爻光 / 以太钻头"
+
+    # Negative 1: conflicting local reread ('光' not in '白露') -> rejected, explicit diag
+    fr_conflict = make_supply_frame("光", "白露")
+    assert len(fr_conflict.supply_cards(centers)) == 4
+    with pytest.raises(UnstableFrame) as exc_info:
+        edge_choices.read_choice(fr_conflict)
+    assert exc_info.value.diagnosis == "supply_cards_4_of_5"
+
+    # Negative 2: still single char -> rejected
+    fr_short = make_supply_frame("光", "光")
+    assert len(fr_short.supply_cards(centers)) == 4
+
+    # Negative 3: digit noise -> rejected without trusting reread
+    fr_digit = make_supply_frame("12", "爻光")
+    assert len(fr_digit.supply_cards(centers)) == 4
