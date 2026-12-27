@@ -124,11 +124,14 @@ class EdgeMatch(cw.CurrencyWars):
         if frame is not self.frame or frame.page != page:
             raise cw.CurrencyWarsActionUnready("未确认备战棋盘，取消拖动")
         device = self._input()
-        # 仅对最新画面中能反查到同一枚奖励球的横扫启用，普通拖动照旧。
-        if page == Page.BOARD and isinstance(device, adapter.EdgeInput) and device.slow_parked():
+        # 插值拖动在 CDP 返回较慢时可能直接跳过球心。让球心成为必经事件，
+        # 仍只按下一次；慢速模式使用原有三点路径。
+        if page == Page.BOARD and isinstance(device, adapter.EdgeInput):
             for orb in frame.reward_orbs():
                 if ui.reward_sweep_points(*orb) == (start, end):
-                    return self._dispatch_input(device.drag, start, end, self.lease.check, via=orb,
+                    self.emit("navigation", op="reward_sweep", stage=frame.stage, status="target",
+                              src_x=orb[0], src_y=orb[1])
+                    return self._dispatch_input(device.drag, start, end, self.lease.check, via=orb, waypoints=(orb,),
                                                 mark_sent=mark_sent, before_input=before_drag)
         return self._dispatch_input(device.drag, start, end, self.lease.check,
                                     mark_sent=mark_sent, before_input=before_drag)
@@ -277,7 +280,12 @@ class EdgeMatch(cw.CurrencyWars):
             return True
         if frame.reward_orbs() or frame.stage == "1-1" and frame.capacity and not frame.capacity[0]:
             before = frame
-            frame = self._gather(frame, track_bench=True)
+            try:
+                frame = self._gather(frame, track_bench=True)
+            except cw.CurrencyWarsReceiptTimeout:
+                self.emit("navigation", op="reward_sweep", stage=before.stage, status="timeout",
+                          page=self.frame.page.name, trigger="unconfirmed_collection")
+                raise
             self.rewards.observe(before, frame)
             if frame.page != Page.BOARD:
                 self._next = frame

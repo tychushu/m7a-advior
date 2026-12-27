@@ -113,8 +113,9 @@ def test_edge_reward_sweep_uses_one_bounded_drag(monkeypatch, case):
 
     def dispatch(command, event):
         assert command == "Input.dispatchMouseEvent"
-        if slow_events and event["type"] == "mouseMoved":
+        if event["type"] == "mouseMoved":
             moves.append((event["x"], event["y"], event["buttons"]))
+        if slow_events and event["type"] == "mouseMoved":
             clock.sleep(5.01 if case == "slow_events" else 7)
         elif not events:
             # 实机移开指针约需 5 秒。命令返回前可能已经过了动作或整局时限。
@@ -166,6 +167,8 @@ def test_edge_reward_sweep_uses_one_bounded_drag(monkeypatch, case):
             assert events == ([] if case == "late_frame" else ["mouseMoved"])
         return
     assert events.count("mousePressed") == events.count("mouseReleased") == 1
+    if case != "slow_events_timeout":
+        assert (1320, 280, 1) in moves
 
 
 @pytest.mark.parametrize("cost", [4, 5])

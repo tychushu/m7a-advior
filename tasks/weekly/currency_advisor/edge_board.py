@@ -200,24 +200,63 @@ def _sale_offer(detail, name):
     return button, price, "empty_slots" if recheck else ""
 
 
-def _detail(io, frame, slot):
+def _detail(io, frame, slot, *, scanning=False):
     stage = frame.stage
     mark = frame.slot_mark(slot.point)
     key = position(slot)
+
+    def same_target(f):
+        return (f.page == frame.page and f.stage == stage and f.gold == frame.gold
+                and f.capacity == frame.capacity and available(f).get(key) == slot
+                and f.slot_portrait_matches(slot.point, mark))
+
     for _ in range(2):
         fresh = io.frame()
-        if (fresh.page == frame.page and fresh.stage == stage and fresh.gold == frame.gold
-                and fresh.capacity == frame.capacity and available(fresh).get(key) == slot
-                and fresh.slot_portrait_matches(slot.point, mark)):
+        if same_target(fresh):
             break
     else:
         raise ViewChanged("打开详情前目标或棋盘已变化")
     io.emit("navigation", op="detail_open", slot=key, stage=stage, page=fresh.page.name, status="click")
+    # 仅普通棋盘扫描场上角色可补一次查看。备席可能是箱子，交易与恢复也不走此路径。
+    retry = (scanning and frame.page == ui.Page.BOARD and slot.zone in ("front", "back")
+             and frame.gold is not None and frame.capacity is not None and not frame.halo_preview())
+    previous_digest = None
+    polls = 0
+
+    def recheck(f):
+        nonlocal retry, polls, previous_digest
+        if not retry:
+            return
+        polls += 1
+        try:
+            unchanged = (f.page == ui.Page.BOARD and not f.halo_preview() and same_target(f)
+                         and f.card_stars(slot, separate_glow=True) == frame.card_stars(slot, separate_glow=True)
+                         and f.card_equipment(slot) == frame.card_equipment(slot))
+        except UnstableFrame:
+            unchanged = False
+        if not unchanged:
+            retry = False
+            return
+        if polls < 3:
+            return
+        from .receipt_reader import _frame_digest
+        digest = _frame_digest(f)
+        if polls == 3:
+            previous_digest = digest
+            return
+        retry = False
+        if previous_digest and digest and previous_digest != digest:
+            io.check()
+            io.emit("navigation", op="detail_open", slot=key, stage=stage, page=f.page.name,
+                    status="retry", trigger="unchanged_target", polls=polls)
+            io.inspect(slot.point)
+
     io.inspect(slot.point)
     opened = io.wait(
         lambda f: (f.stage in (None, stage) and detail_page(f) in (ui.Page.DETAIL, ui.Page.PARTNER_DETAIL))
         or f.page == ui.Page.CHOICE,
         message=f"未确认打开角色详情（{key}）", op="detail_open", slot=key,
+        **({"on_poll": recheck} if retry else {}),
     )
     if detail_page(opened) not in (ui.Page.DETAIL, ui.Page.PARTNER_DETAIL):
         raise ViewChanged(f"打开角色详情（{key}）时切入选项页")
@@ -365,7 +404,7 @@ class Roster:
                 continue
             scanned += 1
             cost = frame.card_cost(slot)
-            detail = _detail(io, frame, slot)
+            detail = _detail(io, frame, slot, scanning=True)
             precheck = None
             try:
                 if detail_page(detail) != ui.Page.DETAIL or detail.employee_deployment_locked():

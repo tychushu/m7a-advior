@@ -2803,6 +2803,40 @@ def test_matches_bench_as_front_recovers_front_to_bench_move_from_signature():
     assert eb._matches(frame, slot, wrong, None) is False
 
 
+@pytest.mark.parametrize("case", ["dropped", "twice", "late", "frozen", "different", "bench", "transaction"])
+def test_scan_detail_recovers_only_unchanged_live_field(game, case):
+    from copy import copy
+    from tasks.weekly.currency_advisor import edge_board
+    from tasks.weekly.currency_advisor.adapter import Interaction
+
+    screen, _ = game
+    slot = screen.slots()[1 if case == "bench" else 0]
+    clicks = []
+    polls = 0
+
+    def capture():
+        nonlocal polls
+        fresh = copy(screen)
+        if clicks:
+            polls += 1
+        if (case == "late" and polls >= 4) or (case == "dropped" and len(clicks) == 2):
+            fresh.page = ui.Page.DETAIL
+        if case == "different" and polls == 3:
+            fresh.gold += 1
+        if case != "frozen":
+            fresh.image = SimpleNamespace(size=(1920, 1080), tobytes=lambda: str(polls).encode())
+        return fresh
+
+    screen.click = lambda point, check: clicks.append(point)
+    io = Interaction(screen, capture, None, lambda: None)
+    if case in ("dropped", "late"):
+        assert edge_board._detail(io, screen, slot, scanning=True).page == ui.Page.DETAIL
+    else:
+        with pytest.raises(AdvisorError, match="未确认打开"):
+            edge_board._detail(io, screen, slot, scanning=case != "transaction")
+    assert clicks == [slot.point] * (2 if case in ("dropped", "twice") else 1)
+
+
 def test_detail_open_raises_view_changed_when_bench_box_opens_choice():
     from tasks.weekly.currency_advisor import ViewChanged, edge_board as eb
 
