@@ -254,8 +254,7 @@ class MatchFlow:
             if page == "BOARD" and self.driver.prepare_board(visit_shop=bool(view.stage and s.shop != view.stage)):
                 continue
             key = view.stage or s.stage or view.title
-            counts[key] = counts.get(key, 0) + 1
-            if counts[key] > self.node_plans:
+            if counts.get(key, 0) >= self.node_plans:
                 raise AdvisorError("当前节点已达决策次数上限，已停止继续操作")
             try:
                 budget = BOARD_PLAN_SECONDS if page == "BOARD" else 120
@@ -264,7 +263,6 @@ class MatchFlow:
                 result = runtime.step(timeout=self._time(budget), expected_view=(page, view.stage))
             except BoardRewardsPending:
                 # 尚未请求顾问，不占节点决策次数，也不重置同一会话的上下文。
-                counts[key] -= 1
                 reward_returns += 1
                 runtime.session.emit("navigation", op="reward_check", status="pending", stage=view.stage)
                 if reward_returns > 2:
@@ -290,6 +288,11 @@ class MatchFlow:
                                      diagnosis=exc.diagnosis)
                 runtime.refresh()
                 continue
+            finally:
+                # 只计算已进入 decide 的计划，包含回复后才失效的计划。
+                # 读盘失败仍受独立的同页无进展、切页和整局时限保护。
+                if runtime.decision_started:
+                    counts[key] = counts.get(key, 0) + 1
             blocked_view = None
             changes = reward_returns = 0
             if result.status in ("verified", "partial") or (result.status in ("no_effect", "rolled_back", "replan") and result.spent > 0):

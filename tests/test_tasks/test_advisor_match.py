@@ -866,6 +866,24 @@ def test_reconcile_opens_collapsed_shop_for_pending_shop_action(db, case):
 
 
 @pytest.mark.parametrize("after_decision", [False, True])
+def test_node_limit_counts_decisions_not_failed_observations(db, after_decision):
+    from tasks.weekly.currency_advisor import UnstableFrame
+
+    game = Game()
+    game.view = View("SHOP", "2-2")
+    flow = game.flow(db, "resume", node_plans=1)
+    runtime = flow.make_runtime(flow.state.match)
+    runtime.session.context["goal"] = {"mode": "normal"}
+    stable = game.read()
+    jitter = UnstableFrame("读数不稳定", diagnosis="changed_shop_shop_version")
+    game.read = Mock(side_effect=[stable, jitter, jitter] if after_decision else [jitter, jitter, stable, stable])
+    with pytest.raises(AdvisorError, match="次数上限"):
+        flow._play(runtime)
+    assert len(game.requests) == 1
+    assert not game.actions
+
+
+@pytest.mark.parametrize("after_decision", [False, True])
 def test_flow_metrics_group_stalls_without_creating_transactions(db, after_decision):
     from scripts import advisor_metrics
     from tasks.weekly.currency_advisor import UnstableFrame

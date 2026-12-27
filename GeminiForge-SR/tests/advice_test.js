@@ -30,6 +30,20 @@ test("accepts valid V4 single-key op payloads, fenced JSON, empty ops and image 
   assert.deepStrictEqual(pick(["prose", JSON.stringify(makeV4([]))], 7, all).ops, []);
 });
 
+test("normalizes only one refresh before validating the entire response", () => {
+  const shorthand = makeV4([{b: 2}, {rf: 1}]);
+  const expected = makeV4([{b: 2}, {rf: [1]}]);
+  assert.deepStrictEqual(parseAdviceV4(JSON.stringify(shorthand), 7, all), expected);
+  assert.deepStrictEqual(check(shorthand, 7, all), expected);
+  assert.strictEqual(shorthand.ops[1].rf, 1);
+  assert.strictEqual(check(shorthand, 8, all), null);
+  assert.strictEqual(check(shorthand, 7, ["b"]), null);
+  for (const rf of [true, "1", 0, 2, -1, 1.5, 31, null])
+    assert.strictEqual(check(makeV4([{rf}]), 7, all), null);
+  for (const ops of [[{rf: 1, b: 2}], [{rf: 1}, {fight: true}], [{rf: 1}, {rf: 1}]])
+    assert.strictEqual(check(makeV4(ops), 7, all), null);
+});
+
 test("rejects legacy V1/V2/V3, old string-op V4, turn mismatch, disallowed ops and bad shape", () => {
   assert.strictEqual(parseAdviceV4(JSON.stringify(makeV4([{ b: 1 }])), 8, all), null);
   for (const bad of [

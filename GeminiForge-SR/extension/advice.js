@@ -79,6 +79,13 @@
   function checkV4(obj, wantTurn, allowed) {
     if (!isPlainObject(obj)) return null;
     const t = Number.isSafeInteger(wantTurn) ? wantTurn : obj.t;
+    // Only the unambiguous single refresh shorthand. Preserve every other field
+    // and run the entire canonical reply through the usual validator.
+    if (Array.isArray(obj.ops) && obj.ops.length <= 32 &&
+        obj.ops.some(op => isPlainObject(op) && op.rf === 1)) {
+      obj = {...obj, ops: obj.ops.map(op =>
+        isPlainObject(op) && op.rf === 1 ? {...op, rf: [1]} : op)};
+    }
     return validateAdvice(obj, t, allowed) ? obj : null;
   }
 

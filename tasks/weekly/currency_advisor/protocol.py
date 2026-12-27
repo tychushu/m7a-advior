@@ -97,6 +97,10 @@ def request(snapshot: Snapshot, *, turn: int, epoch: int, timeout: float, scene:
             hint = "eq_condition_refused 表示游戏提示当前装备不符合穿戴条件。同目标状态未变勿重试，多名目标被拒时优先保留该装备。"
             if len((prefix + hint + observation + data).encode("utf-16-le")) <= 2 * 4000:
                 prefix += hint
+        if snapshot.shop is not None and "rf" in fields.get("allowed", ()):
+            hint = '单次刷新用{"rf":[1]}。'
+            if len((prefix + hint + observation + data).encode("utf-16-le")) <= 2 * 4000:
+                prefix += hint
         suppressed_pairs = []
         for entry in fields.get("receipts") or ():
             if (isinstance(entry, (list, tuple)) and len(entry) >= 4

@@ -1,5 +1,11 @@
 # 实机联调处理记录
 
+## R11 v4-live-04 2-2 SHOP 排英 / 绯英、单次刷新简写（离线通过，待实机）
+
+- df47d313 的 083809-955a 日志中，第四列排英 17 次、绯英 15 次。按 08-38-41 原图与日志序列重建 30 个三帧窗口，统一为第四列绯英 2 金，保留价格、列号、星级及后缀校验。读盘失败不再消耗节点决策数，进入 decide 后的失败仍计数，无进展保护保留。
+- 原 Notebook 可沿用。Python 在开放刷新且商店可见时补充单次刷新示例。GeminiForge-SR 扩展 1.3.5 将单次简写 `{"rf":1}` 转为 `{"rf":[1]}` 再完整校验。需同步仓库扩展到实际部署目录并重载、重新连接原顾问页后才有此兼容能力。不要在有在途请求时重载。1.3.4 仍可使用 Python 侧修复。
+- 最近记录至 tx721，先核对现场、原账本和两锁，无锁且同局时 resume。无需重放出售或刷新。记录已发生的会话人工纠正，账本 manual 只统计已登记核销。
+
 ## R11 v4-live-04 1-6 BENCH_FULL `changed_bench_marks` / `changed_xp_cost_allowed` 修复（已离线回放通过，待续跑）
 
 - 现状：`57471db1` 已实机通过 `1-5` 补给阶段（`tx668 verified`）及 `tx669` 购买经验（`verified`）；在 `1-6 BENCH_FULL` 连续 10 次 `replan: unstable_frame`（`changed_bench_marks` / `changed_xp_cost_allowed` / `changed_xp_cost_allowed_bench_marks`）后退出。`pending=[]`，无锁，原会话 `/app/604964714461eec0` 保持连接。
