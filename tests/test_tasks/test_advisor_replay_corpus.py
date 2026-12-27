@@ -848,3 +848,42 @@ def test_supply_cards_local_reread_recovers_rare_char_and_rejects_conflicts():
     # Negative 3: digit noise -> rejected without trusting reread
     fr_digit = make_supply_frame("12", "爻光")
     assert len(fr_digit.supply_cards(centers)) == 4
+
+
+def test_bench_full_snapshot_ignores_bench_marks_jitter_while_preserving_facts():
+    import numpy as np
+    from PIL import Image
+    from tasks.weekly.currency_advisor import UnstableFrame
+    from tasks.weekly.currency_advisor.adapter import EdgeReader
+
+    base = Snapshot(
+        "1-6", 15, 68, 5, (2, 20), (4, 5), (), None, None,
+        xp_cost=4, page="BENCH_FULL", allowed=("s", "xp"),
+        bench_marks=(("B1", "aa" * 32), ("B2", "bb" * 32)),
+    )
+    jittered = replace(base, bench_marks=(("B1", "ab" * 32), ("B2", "bb" * 32)))
+    assert base == jittered
+    assert base.facts()["bench_marks"] == [["B1", "aa" * 32], ["B2", "bb" * 32]]
+    assert "bench_marks" not in base.public_facts()
+    assert base != replace(base, xp_cost=None, allowed=("s",))
+
+    frames = [
+        SimpleNamespace(image=Image.fromarray(np.full((10, 10, 3), i, dtype=np.uint8)))
+        for i in range(3)
+    ]
+    states = [base, jittered, base]
+    idx = [0]
+
+    def decode(_frame):
+        st = states[idx[0]]
+        idx[0] += 1
+        return st
+
+    reader = EdgeReader(capture_frame=lambda: frames[idx[0]], decode=decode)
+    assert reader() == base
+
+    idx[0] = 0
+    states = [base, replace(base, xp_cost=None, allowed=("s",)), base]
+    with pytest.raises(UnstableFrame) as exc_info:
+        reader()
+    assert "xp_cost" in exc_info.value.diagnosis

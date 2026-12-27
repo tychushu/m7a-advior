@@ -68,7 +68,7 @@ class Snapshot:
     move_refused: bool = False
     investment_results: tuple[str, ...] = ()
     uncollected_columns: tuple[int, ...] = ()
-    bench_marks: tuple[tuple[str, str], ...] = ()  # 仅溢出回执使用
+    bench_marks: tuple[tuple[str, str], ...] = field(default=(), compare=False)  # 仅溢出回执使用
     # 只供恢复日志定位整排核对失败的卡位，不参与盘面比较、账本或顾问协议。
     rail_issue: tuple[str, str] | None = field(default=None, compare=False, repr=False)
 

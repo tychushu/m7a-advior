@@ -1,6 +1,21 @@
 # 实机联调处理记录
 
-## R11 v4-live-04 1-5 补给阶段「爻光→光」修复（已离线回放通过，待续跑）
+## R11 v4-live-04 1-6 BENCH_FULL `changed_bench_marks` / `changed_xp_cost_allowed` 修复（已离线回放通过，待续跑）
+
+- 现状：`57471db1` 已实机通过 `1-5` 补给阶段（`tx668 verified`）及 `tx669` 购买经验（`verified`）；在 `1-6 BENCH_FULL` 连续 10 次 `replan: unstable_frame`（`changed_bench_marks` / `changed_xp_cost_allowed` / `changed_xp_cost_allowed_bench_marks`）后退出。`pending=[]`，无锁，原会话 `/app/604964714461eec0` 保持连接。
+- 根因（`error_2026-12-27_07-00-52_079785.png`）：
+  1. `Snapshot.bench_marks` 存有 9 张备战席肖像的 256-bit 感知哈希（仅用于溢出回执 `>48-bit` 汉明距离判别），却误参与 `EdgeReader` 的全量等值比较（`compare=True`）；云视频压缩与溢出边框闪动导致 1–2 bit 抖动，反复触发 `changed_bench_marks` 与全量 9 格重扫。
+  2. `BOARD_XP_COST = (303, 972, 342, 1008)` 在 `BENCH_FULL` 画面略微裁切数字 `'4'` 下缘/左缘，导致 `experience_cost` 在 `4` 与 `None` 间抖动并翻转 `"xp"` 权限。
+- 修复（仅 Python，**无需重载 Chrome 扩展**）：
+  1. `tasks/weekly/currency_advisor/snapshot.py`：`bench_marks` 设为 `field(default=(), compare=False)`（`facts()` 仍完整落盘供溢出回执核对，`public_facts()` 仍剔除）。
+  2. `tasks/weekly/currency_wars_ui.py`：`BOARD_XP_COST` 放宽为 `(298, 970, 350, 1020)`，经 5 张 `BOARD` 与 `07-00-52` `BENCH_FULL` 原图验证均稳定读出 `'4'`。
+  3. 回归与回放：`tests/test_tasks/test_advisor_replay_corpus.py` 新增 `test_bench_full_snapshot_ignores_bench_marks_jitter_while_preserving_facts`；`scripts/replay_r9_corpus.py` 新增 `R11_1-6_bench_full_xp_cost_and_stable`。
+- 离线验证：
+  - 全量 pytest：**`2240 passed in 45.96s`**（`0 failed`）。
+  - `scripts/replay_r9_corpus.py`：**`24/24 passed`**（`page=BENCH_FULL, xp_cost=4, allowed=('xp',)`）。
+- 续跑指引：拉取最新 `main` 后，保持原存档、原账本 `v4-live-04/e7abd5511a5144aebbdbeb75ef3cfa75` 与原会话 `/app/604964714461eec0`（`pending=[]`，无需重载扩展），直接在 `1-6 BENCH_FULL` 运行 `resume`。
+
+## R11 v4-live-04 1-5 补给阶段「爻光→光」修复（已实机通过 tx668）
 
 - 现状：`v4-live-04/e7abd5511a5144aebbdbeb75ef3cfa75` 已完成 `tx643–667`（1-1 至 1-4 四连胜，24/25 `verified`，1 笔 `rejected(illegal_move)`，`pending=[]`，无锁），停在 `1-5` 补给阶段；顾问会话 `/app/604964714461eec0` 就绪，无需重载扩展。
 - 根因（`error_2026-12-27_06-31-56_357279.png`）：整帧缩放 OCR 将首卡「爻光」漏读为单字「光」（未过 `EMPLOYEE_NAME`），导致 `supply_cards()` 只返回 `4/5` 张卡，`_options()` 为空，`edge_choices.read_choice()` 抛出 `UnstableFrame(diagnosis="unclassified")` 并连续 6 次 `replan` 退出。

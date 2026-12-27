@@ -364,6 +364,22 @@ def main() -> int:
             f"stage={st_sup.stage}, choices={st_sup.choices}",
         )
 
+    if _has_shot("error_2026-12-27_07-00-52_079785.png"):
+        fr_bf = _load_frame("error_2026-12-27_07-00-52_079785.png")
+        st_bf = adapter.read_visible(fr_bf)
+        check(
+            "R11_1-6_bench_full_xp_cost_and_stable",
+            fr_bf.page == ui.Page.BENCH_FULL
+            and fr_bf.stage == "1-6"
+            and fr_bf.gold == 15
+            and fr_bf.level == 5
+            and fr_bf.experience == (2, 20)
+            and fr_bf.experience_cost == 4
+            and st_bf.xp_cost == 4
+            and "xp" in st_bf.allowed,
+            f"page={fr_bf.page.name}, xp_cost={st_bf.xp_cost}, allowed={st_bf.allowed}",
+        )
+
     # 11. Per-poll latency benchmark: 3-frame EdgeReader vs 1-frame ReceiptReader
     reader_3x = EdgeReader(lambda: _load_frame("error_2026-12-26_04-37-41_439988.png"))
     backend_1x = EdgeBackend(None, lambda: _load_frame("error_2026-12-26_04-37-41_439988.png"))
