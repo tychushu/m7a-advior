@@ -79,12 +79,16 @@
   function checkV4(obj, wantTurn, allowed) {
     if (!isPlainObject(obj)) return null;
     const t = Number.isSafeInteger(wantTurn) ? wantTurn : obj.t;
-    // Only the unambiguous single refresh shorthand. Preserve every other field
-    // and run the entire canonical reply through the usual validator.
-    if (Array.isArray(obj.ops) && obj.ops.length <= 32 &&
-        obj.ops.some(op => isPlainObject(op) && op.rf === 1)) {
-      obj = {...obj, ops: obj.ops.map(op =>
-        isPlainObject(op) && op.rf === 1 ? {...op, rf: [1]} : op)};
+    // Normalize only observed numeric shorthands, then validate the whole plan.
+    if (Array.isArray(obj.ops) && obj.ops.length <= 32) {
+      obj = {...obj, ops: obj.ops.map((op, index) => {
+        if (!isPlainObject(op)) return op;
+        const keys = Object.keys(op);
+        if (keys.length !== 1 || op[keys[0]] !== 1) return op;
+        if (keys[0] === "rf") return {rf: [1]};
+        if (keys[0] === "fight" && index === obj.ops.length - 1) return {fight: true};
+        return op;
+      })};
     }
     return validateAdvice(obj, t, allowed) ? obj : null;
   }

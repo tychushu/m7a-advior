@@ -62,7 +62,7 @@ def request(snapshot: Snapshot, *, turn: int, epoch: int, timeout: float, scene:
         if scene == "opening_goal":
             rule = "按目标给出预算，ops 为空。"
         elif scene == "prep_plan" and "fight" in fields.get("allowed", ()):
-            rule = "只用 allowed，一次排完确定动作，准备就绪则末尾显式 fight。"
+            rule = '只用 allowed，一次排完确定动作，准备就绪则末尾显式 fight 用{"fight":true}。'
         scope = "增量，null 清除" if fields.get("delta") else "全量，清空旧观测"
         if scene == "prep_plan":
             # 单条请求也说明游戏任务与输出格式，线上 scene 字段保持不变。

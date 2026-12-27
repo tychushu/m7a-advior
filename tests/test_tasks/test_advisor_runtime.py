@@ -665,6 +665,7 @@ def test_prep_prompt_identifies_game_and_json_without_more_context(delta):
     header, data = req["prompt"].splitlines()
     assert "货币战争备战 t=51" in header and "仅回JSON：t,ms,rg,ops" in header
     assert "显式 fight" in header and ("增量" in header) == delta
+    assert '{"fight":true}' in header
     assert '"rf"' not in header
     refresh = request(board(page="SHOP"), turn=51, epoch=1, timeout=60, state={**facts, "allowed": ["rf"]})
     assert '{"rf":[1]}' in refresh["prompt"].splitlines()[0]

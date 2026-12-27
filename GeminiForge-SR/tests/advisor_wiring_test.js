@@ -316,6 +316,10 @@ test("content.js parseAdvice validates M7A V4 payloads with allowed, image reque
   };
   const node = makeMessageNode(JSON.stringify(reply));
   const got = parseAdvice(node, "prep_plan", { protocol: "v4", turn: 7, allowed: ["xp", "mv", "rf"] });
+  const numericFight = makeMessageNode(JSON.stringify({...reply, ops: [{fight: 1}]}));
+  assert.deepStrictEqual(parseAdvice(numericFight, "prep_plan", {turn: 7, allowed: ["fight"]}),
+    {...reply, ops: [{fight: true}]});
+  assert.strictEqual(parseAdvice(numericFight, "prep_plan", {turn: 7, allowed: ["rf"]}), null);
   assert.deepStrictEqual(got, reply, "v4 reply must parse via validateAdvice");
   assert.strictEqual(parseAdvice(node, "prep_plan", { protocol: "v4", turn: 8, allowed: ["xp", "mv", "rf"] }), null,
     "mismatched turn must be dropped");

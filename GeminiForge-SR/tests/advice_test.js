@@ -44,6 +44,20 @@ test("normalizes only one refresh before validating the entire response", () => 
     assert.strictEqual(check(makeV4(ops), 7, all), null);
 });
 
+test("only numeric one on a final allowed fight becomes true", () => {
+  const raw = makeV4([{xp: 7}, {fight: 1}]);
+  assert.deepStrictEqual(check(raw, 7, all), makeV4([{xp: 7}, {fight: true}]));
+  assert.strictEqual(raw.ops[1].fight, 1);
+  assert.strictEqual(validateAdvice(raw, 7, all), false);
+  assert.strictEqual(check(raw, 7, ["xp"]), null);
+  assert.strictEqual(check(raw, 8, all), null);
+  for (const fight of [0, -1, 2, "1", "true", false, null, [1]])
+    assert.strictEqual(check(makeV4([{fight}]), 7, all), null);
+  for (const ops of [[{fight: 1, b: 1}], [{rf: 1}, {fight: 1}], [{fight: 1}, {b: 2}],
+                     [{skip: 1}], [{fight: true}, {fight: 1}]])
+    assert.strictEqual(check(makeV4(ops), 7, all), null);
+});
+
 test("rejects legacy V1/V2/V3, old string-op V4, turn mismatch, disallowed ops and bad shape", () => {
   assert.strictEqual(parseAdviceV4(JSON.stringify(makeV4([{ b: 1 }])), 8, all), null);
   for (const bad of [
