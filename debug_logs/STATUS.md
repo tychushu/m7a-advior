@@ -1,5 +1,20 @@
 # 实机联调处理记录
 
+## R12 防缺编出战、合卡/升级后 `replan` 与高难止血上下文修复（已离线通过，待新局 `v4-live-05` 验证）
+
+- 基于 `v4-live-03`（2-1 战败）与 `v4-live-04`（2-2 战败）复盘（两局账本均 `blocks/100tx=0.00`，但多次在备席有可部署角色时缺编出战且 `enemy_rank=72` 下 `hp<=40` 切 `victory` 过晚），本次完成 Python 侧修复（扩展请按下方说明同步并核对 build `1.3.6`）：
+  1. **防缺编 `fight` 预检守卫**（`planner.py`）：`History.read()` 收集同节点已被 `illegal_move` 拒绝的 `(name, zone)` 写入 `illegal_zones`；`validate()` 在 `used < limit` 且 `"mv" in state.allowed` 且存在合法非同名、区域匹配、未被 `illegal_zones` 拒绝的备席→场上空位移动时，抛出 `InvalidPlan("fight", ...)` 触发 1-shot 修正。
+  2. **升级 / 合卡升星后自动 `replan`**（`executor.py`）：`Executor.run()` 在 `b` 购买触发合卡升星且后续仍含 `fight` 时发射 `trigger="unit_merged"` 并返回 `replan`；在 `xp` 达成目标等级且后续含 `fight`、无 `mv`/`swap`、人口有余量或上限提升时发射 `trigger="capacity_increased"` 并返回 `replan`（保留 `[xp, mv, fight]` 连续执行）。
+  3. **高难 `enemy_rank >= 70` 提前切换 `victory`**（`session.py`）：新增 `_victory_hp_cutoff()`；`enemy_rank >= 70` 时第一位面 `hp <= 65`、第二/三位面 `hp <= 75` 即切为 `{"priority": "victory"}` 并隐藏 `uncollected_columns`；无 `enemy_rank` 或 `< 70` 时保持原 `hp <= 40` 阈值不变。
+  4. **补齐羁绊、战损与首领战提示**（`edge_perception.py`、`context.py`、`controller.py`、`protocol.py`）：`TRAIT_OCR_ALIASES` 新增 `"星间旅" -> "星间旅人"` 并将 `"幻月游戏·*"` 归并为 `"幻月游戏"`；`board_context()` 跨节点计算 `hp_delta`（已加入 `Runtime.remember()` 白名单）；`protocol.request()` 在 `prep_plan` 不新增 JSON 字段、严格满足 4000 UTF-16 限制下按条件追加首领战、缺编、重掉血（`delta <= -20` 或 `hp <= 40`）提示。
+- **离线验证**：
+  - 已有回归 `2245 passed` + 新增 4 组单测 `test_advisor_replay_corpus.py` `21/21 passed`（合计 `2249 passed`）。
+  - `scripts/replay_r9_corpus.py`：**`25/25 passed`**（含 `R11_1-6_board_traits_normalized`: `('星间旅人', '幻月游戏', '奇兽花园', '追击', '开拓银轨', '击破', '黄金大饭店')`；`ReceiptReader` 较 3 帧 `EdgeReader` **2.96× 加速**）。
+- **下一轮实机指引（新局 `v4-live-05`）**：
+  1. 执行 `git pull` 拉取最新 `main`；若尚未同步扩展，同步并重载扩展至 build `1.3.6`（本次 Python 修复本身不改线协议）。
+  2. 旧局 `v4-live-04` 已在 `2-2` 战败结算（无待决交易），不续跑、不重放 `tx730`；按新局 `v4-live-05` 启动（建议配合用户手动补充进 Gemini 知识库的策略条目）。
+  3. 重点观察：是否消除 `used < limit` 缺编出战、日志 `unit_merged` / `capacity_increased` 重规划、高难 `enemy_rank >= 70` 下 `victory` 提前生效、以及 `board_traits` 与 `hp_delta` 首领战提示。
+
 ## R11 v4-live-04 已在 2-2 战败结算，停止沿用下方续跑指引
 
 - 据实机交接，90506589 配合扩展 1.3.5 已通过商店识别，tx722–730 已核销，原局无待决交易。出战格式曾由人工纠正一次，该干预不属于账本人工核销。

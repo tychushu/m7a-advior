@@ -909,7 +909,8 @@ class Executor:
         if not plan.ops or (plan.ops[0].code == "skip" and not getattr(self.game, "dispatch_skip", False)):
             return Result("skipped", before)
         state, spent, executed = physical or before, 0, 0
-        for op, targets in zip(plan.ops, expected, strict=True):
+        for idx, (op, targets) in enumerate(zip(plan.ops, expected, strict=True)):
+            remaining_ops = plan.ops[idx + 1:]
             if state.stage != before.stage:
                 raise StalePlan("节点已变化")
             if isinstance(self.game, MultiView):
@@ -952,6 +953,7 @@ class Executor:
                 if executed > 0 and self.remaining is not None and self.remaining() < reserve:
                     self.emit("replan", op=op.code, stage=state.stage, page=state.page, trigger="lease_budget")
                     return Result("replan", state, spent)
+                prev_state = state
                 try:
                     step = fn(op, state, turn, plan.spend_limit - spent, plan.reserve)
                 except LeaseTimeout:
@@ -970,6 +972,20 @@ class Executor:
                 if op.code in ("b", "rf") and not state.allowed:
                     # 局部回执快照不含完整可操作权限，交还整局调度重新取全量决策快照。
                     return Result("replan", state, spent)
+                if op.code == "b" and any(o.code == "fight" for o in remaining_ops):
+                    bought_card = next((c for c in (prev_state.shop or ()) if c.column == op.arg), None)
+                    merged = (
+                        (bought_card is not None and mergeable(prev_state.pieces, bought_card))
+                        or any(
+                            p.stars > old.stars
+                            for p in state.pieces
+                            for old in prev_state.pieces
+                            if (p.slot, p.name) == (old.slot, old.name)
+                        )
+                    )
+                    if merged:
+                        self.emit("replan", op="b", stage=state.stage, page=state.page, trigger="unit_merged")
+                        return Result("replan", state, spent)
                 if op.code in ("pick", "fight", "skip", "reroll"):
                     return Result("verified", state, spent)
                 if state.stage != before.stage or before.page == "BENCH_FULL":
@@ -981,6 +997,12 @@ class Executor:
                                    if (p.slot, p.name) == (old.slot, old.name))):
                         return Result("replan", state, spent)
                 if op.code == "xp" and state.level is not None and state.level >= op.arg:
+                    if (any(o.code == "fight" for o in remaining_ops)
+                            and not any(o.code in ("mv", "swap") for o in remaining_ops)
+                            and (not state.capacity or state.capacity[0] < state.capacity[1]
+                                 or (before.capacity and state.capacity[1] > before.capacity[1]))):
+                        self.emit("replan", op="xp", stage=state.stage, page=state.page, trigger="capacity_increased")
+                        return Result("replan", state, spent)
                     break
             else:
                 if op.code in ("xp", "rf"):

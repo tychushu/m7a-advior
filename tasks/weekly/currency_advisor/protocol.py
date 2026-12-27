@@ -117,6 +117,23 @@ def request(snapshot: Snapshot, *, turn: int, epoch: int, timeout: float, scene:
             suppressed_hint = f"暂禁配方：{'、'.join(suppressed_pairs)}（拖拽阶段未生效，背包变化前勿重复派发）。"
             if len((prefix + suppressed_hint + observation + data).encode("utf-16-le")) <= 2 * 4000:
                 prefix += suppressed_hint
+        if scene == "prep_plan":
+            extra_hints = []
+            if snapshot.stage in ("1-9", "2-7", "3-7"):
+                extra_hints.append("当前为首领战，务必满编出战并优先合成可用装备。")
+            if ("fight" in fields.get("allowed", ())
+                    and snapshot.capacity and snapshot.capacity[0] < snapshot.capacity[1]
+                    and any(p.slot.startswith("B") for p in snapshot.pieces)):
+                extra_hints.append(
+                    f"当前上场人数未满({snapshot.capacity[0]}/{snapshot.capacity[1]})，备席有角色，勿缺编出战。"
+                )
+            hp_delta = (fields.get("context") or {}).get("hp_delta")
+            if ((isinstance(hp_delta, dict) and isinstance(hp_delta.get("delta"), int) and hp_delta["delta"] <= -20)
+                    or (isinstance(snapshot.hp, int) and snapshot.hp <= 40)):
+                extra_hints.append("近期掉血较重，优先止血提战力与合成装备，避免继续囤金。")
+            for hint in extra_hints:
+                if len((prefix + hint + observation + data).encode("utf-16-le")) <= 2 * 4000:
+                    prefix += hint
         prompt = prefix + observation + data
     if len(prompt) > 4000:
         raise AdvisorError("盘面超出提示长度限制")

@@ -83,7 +83,7 @@ OFFICIAL_S2_TRAITS = frozenset({
 })
 
 
-TRAIT_OCR_ALIASES = {"云上五晓": "云上五骁"}
+TRAIT_OCR_ALIASES = {"云上五晓": "云上五骁", "星间旅": "星间旅人"}
 
 
 def trait_terms(frame, area, known=()):
@@ -92,7 +92,10 @@ def trait_terms(frame, area, known=()):
     known = set(known)
     result = []
     for label in labels:
-        text = TRAIT_OCR_ALIASES.get(label.text, label.text)
+        raw = label.text.strip()
+        text = TRAIT_OCR_ALIASES.get(raw, raw)
+        if text.startswith("幻月游戏·"):
+            text = "幻月游戏"
         match = re.fullmatch(r"羁绊[：:]\s*([\u3400-\u9fff·]{2,12})", text)
         name = match[1] if match else text if text in known else None
         if name and name not in result:

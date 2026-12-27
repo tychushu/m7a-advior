@@ -379,6 +379,11 @@ def main() -> int:
             and "xp" in st_bf.allowed,
             f"page={fr_bf.page.name}, xp_cost={st_bf.xp_cost}, allowed={st_bf.allowed}",
         )
+        check(
+            "R11_1-6_board_traits_normalized",
+            "幻月游戏" in fr_bf.board_traits or "星间旅人" in fr_bf.board_traits,
+            f"traits={fr_bf.board_traits}",
+        )
 
     # 11. Per-poll latency benchmark: 3-frame EdgeReader vs 1-frame ReceiptReader
     reader_3x = EdgeReader(lambda: _load_frame("error_2026-12-26_04-37-41_439988.png"))

@@ -73,11 +73,18 @@ class Session:
     def refresh(self):
         self._refresh = True
 
+    def _victory_hp_cutoff(self, snapshot) -> int:
+        rank = ((self.context.get("effects") or {}).get("rank") or {}).get("enemy_rank")
+        if isinstance(rank, int) and rank >= 70:
+            stage = snapshot.stage or ""
+            return 75 if stage.startswith(("2-", "3-")) else 65
+        return 40
+
     def _context(self, snapshot):
         context = deepcopy(self.context)
         if self.objectives:
             context.setdefault("objectives", deepcopy(self.objectives))
-        if "objectives" in context and snapshot.hp is not None and snapshot.hp <= 40:
+        if "objectives" in context and snapshot.hp is not None and snapshot.hp <= self._victory_hp_cutoff(snapshot):
             context["objectives"] = {"priority": "victory"}
             if "investments" in context:
                 context["investments"] = [choice_annotations(s, snapshot.hp) for s in context["investments"]]
@@ -144,7 +151,7 @@ class Session:
 
     def _compose(self, snapshot, reason, scene):
         facts = snapshot.public_facts()
-        if (snapshot.hp or 0) <= 40:
+        if (snapshot.hp or 0) <= self._victory_hp_cutoff(snapshot):
             facts.pop("uncollected_columns", None)
         stage = snapshot.stage or ""
         plane = stage.partition("-")[0]

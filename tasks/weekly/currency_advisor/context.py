@@ -21,6 +21,9 @@ def board_context(state, context, purchases, confirmed=()):
     if old is not None and not isinstance(old, dict):
         return {}  # 保留调用方提供的自定义摘要
     updates = {"summary": current}
+    if (old and old.get("stage") and old["stage"] != state.stage
+            and isinstance(old.get("hp"), int) and isinstance(state.hp, int)):
+        updates["hp_delta"] = {"from": old["stage"], "to": state.stage, "delta": state.hp - old["hp"]}
     if old and "high" in old:
         added = Counter(current["high"]) - Counter(old["high"])
         excluded = set(purchases) | {name for name, _ in confirmed}

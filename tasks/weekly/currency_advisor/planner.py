@@ -54,6 +54,7 @@ class History:
     unfinished: set[tuple[str, str]] = field(default_factory=set)
     blocked_crafts: dict[tuple[str, str], BlockedCraft] = field(default_factory=dict)
     refused_equips: set[tuple] = field(default_factory=set)
+    illegal_zones: set[tuple[str, str]] = field(default_factory=set)
 
     def equip_refused(self, stage, item, target):
         return (stage, item, target.slot, target.name, target.stars, target.gear,
@@ -78,6 +79,12 @@ class History:
     def read(cls, records):
         result = cls()
         for record in records:
+            if (record.status in ("rejected", "no_effect") and record.reason == "illegal_move"
+                    and "mv" in record.action):
+                src, dst = record.action["mv"]
+                for p in record.before.get("pieces", ()):
+                    if p["slot"] == src and p.get("name"):
+                        result.illegal_zones.add((p["name"], dst[0]))
             if (record.status == "no_effect" and "eq" in record.action
                     and record.reason == "eq_condition_refused"):
                 item, slot = record.action["eq"]
@@ -118,6 +125,21 @@ class History:
 
 def mergeable(pieces, card):
     return card.stars < 3 and sum(p.name == card.name and p.stars == card.stars for p in pieces) >= 2
+
+
+def _deployable_bench_move(units, empty: set[str], illegal_zones: set[tuple[str, str]]) -> tuple[str, str, str] | None:
+    field_names = {u.name for s, u in units.items() if not s.startswith("B") and u.name}
+    field_empty = sorted(s for s in empty if s[0] in ("F", "R"))
+    if not field_empty:
+        return None
+    for slot in sorted(s for s in units if s.startswith("B")):
+        unit = units[slot]
+        if not unit.name or not unit.roles or unit.name in field_names:
+            continue
+        for dst in field_empty:
+            if dst[0] in unit.roles and (unit.name, dst[0]) not in illegal_zones:
+                return slot, unit.name, dst
+    return None
 
 
 def price(op: Op, state: Snapshot) -> int:
@@ -310,6 +332,16 @@ def validate(plan: Advice, state: Snapshot, history: History) -> list[dict]:
             raise InvalidPlan(code, "选项已变化")
         elif code == "reroll" and arg not in state.rerolls:
             raise InvalidPlan(code, "该方向不能免费重选")
-        elif code == "fight" and (used is None or used > limit or not any(x.startswith("F") for x in units)):
-            raise InvalidPlan(code, "无法确认合法出战阵容")
+        elif code == "fight":
+            if used is None or used > limit or not any(x.startswith("F") for x in units):
+                raise InvalidPlan(code, "无法确认合法出战阵容")
+            if used < limit and "mv" in state.allowed:
+                candidate = _deployable_bench_move(units, empty, history.illegal_zones)
+                if candidate is not None:
+                    slot, name, dst = candidate
+                    raise InvalidPlan(
+                        code,
+                        f"当前上场人数未满（{used}/{limit}），备席仍有可部署角色（如 {slot} {name}→{dst}），请先 mv 上场再出战",
+                        op,
+                    )
     return expected

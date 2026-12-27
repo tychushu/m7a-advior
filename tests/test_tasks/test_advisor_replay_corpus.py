@@ -887,3 +887,232 @@ def test_bench_full_snapshot_ignores_bench_marks_jitter_while_preserving_facts()
     with pytest.raises(UnstableFrame) as exc_info:
         reader()
     assert "xp_cost" in exc_info.value.diagnosis
+
+
+def test_fight_rejected_when_under_capacity_with_deployable_bench_unit():
+    from tasks.weekly.currency_advisor import InvalidPlan
+    from tasks.weekly.currency_advisor.planner import History, validate
+    from tasks.weekly.currency_advisor.protocol import parse_decision
+
+    def make_state(**kw):
+        default_pieces = (
+            Piece("F1", "甲", 1, 0, "F"),
+            Piece("F2", "乙", 1, 0, "F"),
+            Piece("F3", "丙", 1, 0, "F"),
+            Piece("R1", "丁", 1, 0, "R"),
+            Piece("B1", "戊", 1, 0, "F"),
+        )
+        return Snapshot(
+            "1-6", 12, 70, 5, (0, 20), (4, 5), (),
+            None, None,
+            pieces=kw.pop("pieces", default_pieces),
+            empty=("F4", "B2"),
+            xp_cost=4,
+            allowed=("mv", "xp", "fight"),
+            **kw,
+        )
+
+    state = make_state()
+    with pytest.raises(InvalidPlan, match="人数未满"):
+        validate(parse_decision({"t": 1, "ms": 0, "rg": 0, "ops": [{"fight": True}]}, state, 1), state, History())
+    with pytest.raises(InvalidPlan, match="人数未满"):
+        validate(parse_decision({"t": 1, "ms": 4, "rg": 0, "ops": [{"xp": 6}, {"fight": True}]}, state, 1), state, History())
+
+    # 负样本 1: 备席只有同名重复卡
+    dup_state = make_state(pieces=(
+        Piece("F1", "甲", 1, 0, "F"),
+        Piece("F2", "乙", 1, 0, "F"),
+        Piece("F3", "丙", 1, 0, "F"),
+        Piece("R1", "丁", 1, 0, "R"),
+        Piece("B1", "甲", 1, 0, "F"),
+    ))
+    validate(parse_decision({"t": 1, "ms": 0, "rg": 0, "ops": [{"fight": True}]}, dup_state, 1), dup_state, History())
+
+    # 负样本 2: 备席角色仅 roles="R" 而场上空位只有 F4
+    role_state = make_state(pieces=(
+        Piece("F1", "甲", 1, 0, "F"),
+        Piece("F2", "乙", 1, 0, "F"),
+        Piece("F3", "丙", 1, 0, "F"),
+        Piece("R1", "丁", 1, 0, "R"),
+        Piece("B1", "戊", 1, 0, "R"),
+    ))
+    validate(parse_decision({"t": 1, "ms": 0, "rg": 0, "ops": [{"fight": True}]}, role_state, 1), role_state, History())
+
+    # 负样本 3: 同节点该角色往 F 区域已被拒过 illegal_move
+    rejected = SimpleNamespace(
+        status="rejected", reason="illegal_move", action={"mv": ["B1", "F4"]},
+        before={"pieces": [{"slot": "B1", "name": "戊"}]}, after=None, turn=1,
+    )
+    hist_blocked = History.read([rejected])
+    assert ("戊", "F") in hist_blocked.illegal_zones
+    validate(parse_decision({"t": 2, "ms": 0, "rg": 0, "ops": [{"fight": True}]}, state, 2), state, hist_blocked)
+
+    # 负样本 4: 满编 mv 后出战允许
+    validate(
+        parse_decision({"t": 1, "ms": 0, "rg": 0, "ops": [{"mv": ["B1", "F4"]}, {"fight": True}]}, state, 1),
+        state, History(),
+    )
+
+
+def test_executor_replans_after_xp_levelup_or_merge_before_fight(tmp_path):
+    from unittest.mock import Mock
+    from tasks.weekly.currency_advisor.executor import Executor
+    from tasks.weekly.currency_advisor.ledger import Ledger
+    from tasks.weekly.currency_advisor.protocol import parse_decision
+    from tasks.weekly.currency_advisor.snapshot import Card
+
+    # 1) xp 升级完成后若剩余动作直接为 fight（无 mv/swap），触发 replan 且不派发 fight
+    xp_before = Snapshot(
+        "1-6", 12, 70, 5, (16, 20), (5, 5), (),
+        None, None,
+        pieces=(Piece("F1", "甲", 1, 0, "F"), Piece("B1", "乙", 1, 0, "F")),
+        empty=("B2",),
+        xp_cost=4,
+        allowed=("xp", "mv", "fight"),
+    )
+    xp_after = replace(xp_before, gold=8, level=6, exp=(0, 40), capacity=(5, 6), empty=("F2", "B2"))
+
+    class XpGame:
+        def __init__(self):
+            self.state = xp_before
+            self.ops = []
+
+        def read(self):
+            return self.state
+
+        def dispatch(self, op, before, check):
+            self.ops.append(op.code)
+            if op.code == "xp":
+                self.state = xp_after
+
+        def verify(self, op, before, after):
+            return "verified" if op.code == "xp" and after.level == 6 else "unknown"
+
+    # 2) 购买触发 2★ 合卡后若剩余动作含 fight，触发 replan 且不派发 fight
+    merge_before = Snapshot(
+        "1-6", 12, 70, 5, (0, 20), (5, 5), (),
+        (Card(1, "忘归人", 2, 1),), 2,
+        pieces=(
+            Piece("F1", "甲", 1, 0, "F"),
+            Piece("B1", "忘归人", 1, 0, "R"),
+            Piece("B2", "忘归人", 1, 0, "R"),
+        ),
+        empty=("B3",),
+        shop_version="sv1",
+        allowed=("b", "fight"),
+    )
+    merge_after = replace(
+        merge_before, gold=10, shop=(), sold_out=(1,),
+        pieces=(Piece("F1", "甲", 1, 0, "F"), Piece("B1", "忘归人", 2, 0, "R")),
+        empty=("B2", "B3"),
+    )
+
+    class MergeGame:
+        def __init__(self):
+            self.state = merge_before
+            self.ops = []
+
+        def read(self):
+            return self.state
+
+        def dispatch(self, op, before, check):
+            self.ops.append(op.code)
+            if op.code == "b":
+                self.state = merge_after
+
+        def verify(self, op, before, after):
+            return "verified" if op.code == "b" and after.gold == 10 else "unknown"
+
+    with Ledger(tmp_path / "l_replan", "scope") as db:
+        emit_xp = Mock()
+        xp_game = XpGame()
+        xp_plan = parse_decision({"t": 1, "ms": 4, "rg": 0, "ops": [{"xp": 6}, {"fight": True}]}, xp_before, 1)
+        res_xp = Executor(xp_game, db, "m_xp", lambda: None, wait=Wait(0, 0, 3), emit=emit_xp).run(xp_plan, xp_before, 1)
+        assert res_xp.status == "replan"
+        assert xp_game.ops == ["xp"]
+        assert any(c.kwargs.get("trigger") == "capacity_increased" for c in emit_xp.call_args_list)
+
+        emit_m = Mock()
+        m_game = MergeGame()
+        m_plan = parse_decision({"t": 2, "ms": 2, "rg": 0, "ops": [{"b": 1}, {"fight": True}]}, merge_before, 2)
+        res_m = Executor(m_game, db, "m_merge", lambda: None, wait=Wait(0, 0, 3), emit=emit_m).run(m_plan, merge_before, 2)
+        assert res_m.status == "replan"
+        assert m_game.ops == ["b"]
+        assert any(c.kwargs.get("trigger") == "unit_merged" for c in emit_m.call_args_list)
+
+
+def test_high_rank_victory_cutoff_and_default_compatibility():
+    from tasks.weekly.currency_advisor.provider import LocalAdvisor
+    from tasks.weekly.currency_advisor.session import Session
+
+    base_goals = {"priority": "collection", "locked_synergies": ["幻月游戏"]}
+
+    # 高难 enemy_rank=72: 1-x 65 切 victory, 66 保留; 2-1 75 切 victory
+    s_high = Session(LocalAdvisor(lambda _q: {}), next_turn=lambda: 1, epoch=1, objectives=base_goals)
+    s_high.context = {"effects": {"rank": {"enemy_rank": 72}}}
+    snap_16_65 = Snapshot("1-6", 10, 65, 5, (0, 20), (5, 5), (), None, None, page="BOARD")
+    snap_16_66 = replace(snap_16_65, hp=66)
+    snap_21_75 = replace(snap_16_65, stage="2-1", hp=75)
+    assert s_high._context(snap_16_65)["objectives"] == {"priority": "victory"}
+    assert s_high._context(snap_16_66)["objectives"] == base_goals
+    assert s_high._context(snap_21_75)["objectives"] == {"priority": "victory"}
+
+    # 默认无 enemy_rank: 严格保持 hp <= 40 阈值
+    s_default = Session(LocalAdvisor(lambda _q: {}), next_turn=lambda: 1, epoch=1, objectives=base_goals)
+    snap_40 = replace(snap_16_65, hp=40)
+    snap_41 = replace(snap_16_65, hp=41)
+    assert s_default._context(snap_40)["objectives"] == {"priority": "victory"}
+    assert s_default._context(snap_41)["objectives"] == base_goals
+
+
+def test_board_traits_aliases_and_hp_delta_and_boss_hints(tmp_path):
+    from tasks.weekly import currency_wars_ui as ui
+    from tasks.weekly.currency_advisor.context import board_context
+    from tasks.weekly.currency_advisor.controller import Runtime
+    from tasks.weekly.currency_advisor.edge_perception import OFFICIAL_S2_TRAITS, trait_terms
+    from tasks.weekly.currency_advisor.ledger import Ledger
+    from tasks.weekly.currency_advisor.protocol import request
+    from tasks.weekly.currency_advisor.provider import LocalAdvisor
+
+    fake_frame = SimpleNamespace(
+        texts=lambda _area: [
+            ui.Label("幻月游戏·愿力", (100, 240)),
+            ui.Label("幻月游戏·唱名", (100, 310)),
+            ui.Label("星间旅", (100, 380)),
+            ui.Label("云上五晓", (100, 450)),
+        ]
+    )
+    assert trait_terms(fake_frame, (0, 0, 300, 800), OFFICIAL_S2_TRAITS) == ("幻月游戏", "星间旅人", "云上五骁")
+
+    prev_ctx = {"summary": {"stage": "1-9", "level": 6, "hp": 66, "gold": 12, "high": {}, "traits": []}}
+    cur_state = Snapshot(
+        "2-1", 18, 40, 6, (0, 40), (5, 6),
+        (("front", 0, 1, 0), ("bench", 0, 1, 0)), None, None,
+        pieces=(Piece("F1", "甲", 1, 0, "F"), Piece("B1", "乙", 1, 0, "F")),
+        page="BOARD", allowed=("mv", "fight"),
+    )
+    updates = board_context(cur_state, prev_ctx, set())
+    assert updates["hp_delta"] == {"from": "1-9", "to": "2-1", "delta": -26}
+
+    class DummyControl:
+        control_epoch = 1
+        def checkpoint(self): pass
+        def check_stop(self): pass
+        def is_paused(self): return False
+
+    with Ledger(tmp_path / "l_ctx", "scope") as db:
+        rt = Runtime(SimpleNamespace(read=lambda: cur_state), LocalAdvisor(lambda _q: {}), DummyControl(), db, "m_ctx", wait=Wait(0, 0, 3))
+        rt.remember(hp_delta=updates["hp_delta"])
+        assert rt.session.context["hp_delta"] == updates["hp_delta"]
+
+    boss_state = replace(cur_state, stage="1-9")
+    req = request(
+        boss_state, turn=10, epoch=1, timeout=30, scene="prep_plan",
+        state={**boss_state.public_facts(), "context": {"hp_delta": updates["hp_delta"]}},
+    )
+    lines = req["prompt"].splitlines()
+    assert len(lines) == 2
+    assert "当前为首领战" in lines[0]
+    assert "当前上场人数未满(5/6)" in lines[0]
+    assert "近期掉血较重" in lines[0]
+    assert len(req["prompt"].encode("utf-16-le")) <= 2 * 4000
