@@ -171,3 +171,32 @@ def test_coffee_back_is_explicit_and_returns_to_menu():
     io = TeaIO([TeaFrame(chat, (chat, heal))])
     edge_tea.send(Op("pick", 3), edge_tea.read(frame), frame, io)
     assert io.clicks == [(1174, 809)]
+
+
+def test_r10_dialogue_ignores_ellipsis_header_and_fragment_noise_but_requires_new_body():
+    from PIL import Image
+    from tasks.weekly.currency_advisor.adapter import EdgeReader
+    from tasks.weekly.currency_advisor.edge_perception import Frame
+
+    def dialogue(header, punctuation, *body):
+        f = Frame(Image.new("RGB", (1920, 1080)), (
+            label("1-8", 862, 64), label(header, 994, 80), label("返回备战界面", 1790, 66),
+            label(f"这，要不{punctuation}先告诉我这杯咖啡的成分吧？", 1467, 456),
+            label("也跟着亮起来了。", 1388, 600), *body, label("点击空白处继续", 1492, 922)))
+        f.read_local = lambda *a, **kw: None
+        return f
+
+    line = label("就是生命值也跟着暗了一点。", 1524, 706)
+    first = dialogue("1819", "..", line)
+    noisy = dialogue("19", "...", label("。", 1418, 515), line)
+    state = EdgeReader(iter((first, noisy, first)).__next__)()
+    op = Op("pick", 1)
+    assert state.shop_version
+    assert edge_tea.receipt(op, state.facts(), edge_tea.read(noisy)) == "unknown"
+    earlier = edge_tea.read(dialogue("1819", "…"))
+    assert edge_tea.receipt(op, earlier.facts(), state) == "verified"
+    assert edge_tea.receipt(op, dict(earlier.facts(), shop_version="f" * 64), state) == "unknown"
+    from tasks.weekly.currency_advisor.observation import receipt_projection
+    assert receipt_projection(op, {}, earlier) != receipt_projection(op, {}, state)
+    assert dialogue("19", ".", label("获得1.5金币", 1300, 706)).tea_signature() != (
+        dialogue("19", ".", label("获得15金币", 1300, 706)).tea_signature())

@@ -863,3 +863,32 @@ def test_reconcile_opens_collapsed_shop_for_pending_shop_action(db, case):
         with pytest.raises(AdvisorError, match="未决动作"):
             flow._reconcile(runtime)
         assert opened == [] and runtime.recover.call_count == 1
+
+
+@pytest.mark.parametrize("after_decision", [False, True])
+def test_flow_metrics_group_stalls_without_creating_transactions(db, after_decision):
+    from scripts import advisor_metrics
+    from tasks.weekly.currency_advisor import UnstableFrame
+
+    game = Game()
+    game.view = View("TEA", "1-8")
+    flow = game.flow(db, "resume")
+    runtime = flow.make_runtime(flow.state.match)
+    runtime.session.context["goal"] = {"mode": "normal"}
+    if after_decision:
+        runtime.session.decide = Mock(side_effect=UnstableFrame("响应后变化"))
+        game.read = lambda: Snapshot("1-8", 19, 18, None, None, None, None, None, None,
+                                     page="TEA", choices=("继续",), allowed=("pick",))
+    else:
+        game.read = Mock(side_effect=UnstableFrame("抖动", diagnosis="changed_shop_version"))
+    for attempt in (1, 2):
+        with pytest.raises(AdvisorError, match="连续多次没有进展"):
+            flow._play(runtime)
+        path = db.path / "ledger.sqlite3"
+        metrics = advisor_metrics.load_flow_metrics(path)
+        assert metrics["matches"][flow.state.match] == metrics["aggregate"] == {
+            "runs": attempt, "predecision_blocks": 0 if after_decision else attempt,
+            "no_progress_exits": attempt}
+        assert advisor_metrics.load_ledger_readonly(path) == []
+        report = advisor_metrics.format_report(path, {**advisor_metrics.summarize_records([]), "flow": metrics})
+        assert f"no_progress_exits={attempt}" in report and "blocks/100tx=0.00" in report

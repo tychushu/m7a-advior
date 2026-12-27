@@ -172,6 +172,11 @@ class Ledger:
         return self._next_counter("turn")
 
     @_safe_errors
+    def count_flow(self, match: str, event: str) -> None:
+        """流程事件独立计数，不能创建虚拟交易或消耗顾问回合号。"""
+        self._next_counter(f"flow:{event}:{match}")
+
+    @_safe_errors
     def next_epoch(self) -> int:
         """人工接管或暂停时使此前控制请求失效。"""
         return self._next_counter("control_epoch")

@@ -71,6 +71,7 @@ class Runtime:
         self.session.save_effects = lambda effects: self.remember(effects=effects)
         self._lock = Lock()
         self._generation = control.control_epoch
+        self.decision_started = False
         self._last = None
 
     def _lease(self, timeout):
@@ -173,6 +174,7 @@ class Runtime:
             self._lock.release()
 
     def _step(self, scene, timeout, reason, *, expected=None, lease=None, seen=None, expected_view=None):
+        self.decision_started = False
         lease = lease or self._lease(timeout)
         lease.check()
         if self.journal.pending() or self.journal.interrupted_swap():
@@ -288,6 +290,7 @@ class Runtime:
         # 长对话中的备战计划与事件选项可能超过 60 秒。在宿主 120 秒上限内使用 90 秒，不重发请求。
         socket_long = (not self.session.single_step and isinstance(self.session.advisor, SocketAdvisor)
                        and scene_for(advised_state, scene) in ("prep_plan", "choice_pick"))
+        self.decision_started = True
         turn, plan = self.session.decide(advised_state, lease, scene=scene, reason=reason, validate=preflight,
                                          timeout=90 if socket_long else 45)
         lease.check()

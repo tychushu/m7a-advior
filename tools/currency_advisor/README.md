@@ -1,5 +1,13 @@
 # 货币战争 V4 接入与二次开发
 
+## 流程阻塞统计
+
+从仓库根目录运行 `python scripts/advisor_metrics.py`，加 `--json` 可读取独立的 `flow.matches` 和 `flow.aggregate`。以下计数仅覆盖升级后进入整局调度的运行，含尚无交易的对局。历史运行不回填，未采集时显示 N/A 或 null。
+
+- `runs` 为进入整局页面循环的次数，续跑再次计数。
+- `predecision_blocks` 为调用本步顾问决策前，因 UnstableFrame 进入重规划的连续事件数。同一页面连续六次不稳只计一次。恢复后再次发生另计，决策后的画面变化不计入。
+- `no_progress_exits` 为触发「连续多次没有进展」保护并退出的次数。一次停机可同时计入上述两项，不相加，不改变交易级 `blocks/100tx`。
+
 启用 `M7A_GEMINI_ADVISOR=1` 且设置 `M7A_ADVISOR_MODE=execute` 时，单局 `currencywars`、循环 `currencywarsloop` 及日常周常调用进入整局模式。**借用已有 Edge 请使用下方模块入口。** 它只连接现有窗口，退出时不执行完成后操作。原版 `main.py` 单局和循环会在 V4 接手前启动游戏，不能保证现场不变。直接从原版独立任务进入 V4 时，若已设完成后操作，会在 V4 执行前拒绝接管。周常保留原任务链的启停规则。关闭开关时原任务仍走原版流程。
 
 | 入口能力 | 当前支持 |

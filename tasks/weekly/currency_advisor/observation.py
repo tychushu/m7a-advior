@@ -236,5 +236,7 @@ def receipt_projection(op: Op, before: dict, obs: Snapshot | PartialObservation)
                 _piece_key(state, src), _piece_key(state, dst))
 
     # pick / reroll / skip / fight
+    if code == "pick" and state.page == "TEA":
+        return (*base, state.gold, state.choices, state.choice_counts, state.shop_version)
     return (*base, state.gold, state.choice_kind, state.choices, state.choice_counts,
             state.rerolls, state.halo_target, state.allowed, state.investment_results)

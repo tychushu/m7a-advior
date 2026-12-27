@@ -786,6 +786,7 @@ def test_advisor_metrics_readonly_summary(tmp_path):
     con.commit()
     con.close()
 
+    assert advisor_metrics.load_flow_metrics(db_path)["aggregate"] is None
     rows = advisor_metrics.load_ledger_readonly(db_path)
     summary = advisor_metrics.summarize_records(rows)
     agg = summary["aggregate"]

@@ -7,6 +7,8 @@ from . import AdvisorError, UnstableFrame
 from .executor import NotSent
 from .snapshot import Snapshot
 
+_DIALOGUE_VERSION = "tea2:"
+
 
 def _controls(frame):
     if frame.page != ui.Page.TEA:
@@ -35,7 +37,7 @@ def read(frame):
     if mode == "continue":
         text = frame.tea_signature()
         if text:
-            signature = sha256(repr(text).encode()).hexdigest()
+            signature = _DIALOGUE_VERSION + sha256(repr(text).encode()).hexdigest()
     gold, hp = frame.tea_resources() if mode == "coffee" else (frame.gold, frame.squad_health)
     return Snapshot(frame.stage or "choice/茶歇", gold, hp,
                     None, None, None, None, None, None,
@@ -71,8 +73,10 @@ def receipt(op, before, after):
         return "verified"
     if old_mode != "menu" and list(after.choices) != before.get("choices"):
         return "verified"
-    if (old_mode == "continue" and before.get("shop_version") and after.shop_version
-            and before["shop_version"] != after.shop_version):
+    # 恢复旧版本交易时，摘要算法变化本身不能证明已经翻页。
+    previous = before.get("shop_version") or ""
+    if (old_mode == "continue" and previous.startswith(_DIALOGUE_VERSION)
+            and after.shop_version.startswith(_DIALOGUE_VERSION) and previous != after.shop_version):
         return "verified"
     return "unknown"
 

@@ -98,6 +98,23 @@ def discover_ledgers() -> list[Path]:
     return sorted((ROOT / "userdata/currency_advisor").glob("*/ledger.sqlite3"))
 
 
+def load_flow_metrics(db_path: Path) -> dict:
+    """独立于交易统计，包含首笔交易前停机的对局。旧账本不推定为零。"""
+    con = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)
+    matches = {}
+    empty = dict(runs=0, predecision_blocks=0, no_progress_exits=0)
+    try:
+        if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='counters'").fetchone():
+            for name, value in con.execute("SELECT name,value FROM counters WHERE name GLOB 'flow:*:*'"):
+                _, event, match = name.split(":", 2)
+                if event in empty:
+                    matches.setdefault(match, empty.copy())[event] = value
+    finally:
+        con.close()
+    aggregate = {k: sum(row[k] for row in matches.values()) for k in empty} if matches else None
+    return {"matches": matches, "aggregate": aggregate}
+
+
 def format_report(db_path: Path, summary: dict) -> str:
     lines = [f"Ledger: {db_path}"]
     for match, stats in summary["matches"].items():
@@ -128,6 +145,14 @@ def format_report(db_path: Path, summary: dict) -> str:
         f"partial={agg['partial']} no_effect={agg['no_effect']} "
         f"rejected={agg['rejected']} pending={agg['pending']}"
     )
+    flow = summary.get("flow", {})
+    lines.append("\nFlow (instrumented runs only, separate from blocks/100tx)")
+    if not flow.get("aggregate"):
+        lines.append("  N/A (no instrumented runs)")
+    else:
+        for match, row in [*flow["matches"].items(), ("Aggregate", flow["aggregate"])]:
+            lines.append(f"  {match} runs={row['runs']} predecision_blocks={row['predecision_blocks']} "
+                         f"no_progress_exits={row['no_progress_exits']}")
     return "\n".join(lines)
 
 
@@ -146,6 +171,7 @@ def main() -> int:
     for db_path in targets:
         rows = load_ledger_readonly(db_path)
         summary = summarize_records(rows)
+        summary["flow"] = load_flow_metrics(db_path)
         output.append({"db": str(db_path), **summary})
         if not args.json:
             print(format_report(db_path, summary))

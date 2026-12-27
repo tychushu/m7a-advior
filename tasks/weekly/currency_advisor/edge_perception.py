@@ -373,8 +373,12 @@ class Frame(ui.Frame):
         return super().tea_button()
 
     def tea_signature(self):
-        # 右侧头像会被间歇读成数字。只对正文取签名，保留正文中的金额及生命值。
-        return tuple(label.text for label in self.texts((1120, 175, 1770, 855)))
+        # 排除头像和顶部资源。按阅读顺序合并正文，忽略分框、换行和省略号抖动。
+        # 数字、小数点和正负号仍参与判定，避免把不同奖励视作相同对白。
+        labels = sorted(self.texts((1120, 175, 1770, 855)), key=lambda t: t.point[::-1])
+        text = "".join(re.sub(r"\.{2,}|(?<!\d)\.|\.(?!\d)|[。…\s]", "", label.text)
+                       for label in labels)
+        return (text,) if text else ()
 
     def tea_resources(self):
         def digits(area, limit):

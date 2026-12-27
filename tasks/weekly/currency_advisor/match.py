@@ -173,6 +173,17 @@ class MatchFlow:
 
     def _play(self, runtime):
         s = self.state
+
+        def count_flow(event):
+            record = getattr(self.db, "count_flow", None)
+            if record:
+                try:
+                    record(s.match, event)
+                except AdvisorError:
+                    self.report("流程指标写入失败，本次统计可能不完整")
+
+        count_flow("runs")
+        blocked_view = None
         counts = {}
         reward_returns = 0
         changes = 0
@@ -183,6 +194,8 @@ class MatchFlow:
             view = self.driver.observe()
             self.lease.check()
             page = view.page
+            if view != blocked_view:
+                blocked_view = None
             stalls = stalls + 1 if previous == view else 0
             previous = view
             if page in ("NODE_RESULT", "MATCH_RESULT"):
@@ -193,6 +206,7 @@ class MatchFlow:
             else:
                 settlement = None
             if stalls >= 6:
+                count_flow("no_progress_exits")
                 raise AdvisorError(f"{page} 连续多次没有进展，已保留断点")
 
             if page in SETTLED_PAGES and s.outcome is not None:
@@ -257,6 +271,7 @@ class MatchFlow:
                     raise AdvisorError("多次收起商店后仍检测到晶矿，已停止切页并保留棋盘")
                 continue
             except ViewChanged:
+                blocked_view = None
                 runtime.session.emit("replan", page=page, stage=view.stage, trigger="view_changed")
                 changes += 1
                 if changes > 2:
@@ -266,10 +281,16 @@ class MatchFlow:
             except UnstableFrame as exc:
                 if self.db.pending() or self.db.interrupted_swap():
                     raise
+                if runtime.decision_started:
+                    blocked_view = None
+                elif blocked_view is None:
+                    count_flow("predecision_blocks")
+                    blocked_view = view
                 runtime.session.emit("replan", page=page, stage=view.stage, trigger="unstable_frame",
                                      diagnosis=exc.diagnosis)
                 runtime.refresh()
                 continue
+            blocked_view = None
             changes = reward_returns = 0
             if result.status in ("verified", "partial") or (result.status in ("no_effect", "rolled_back", "replan") and result.spent > 0):
                 previous = None
