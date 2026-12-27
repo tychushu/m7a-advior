@@ -297,6 +297,7 @@ def _equipment_icon_patterns():
              ("痛觉阻断芯片", "s2_pain_block_chip.png"),
              ("信心注入器", "s2_live_confidence_injector.png"),
              ("追逐星辰", "s2_star_chaser.png"), (PRIVILEGED_PROPELLER, "s2_privileged_propeller.png"),
+             ("反卫星狙击枪", "s2_live_ant_satellite.png"),
              ("掩体生成枪", "s2_live_cover_generator.png"), ("战场进化手册", "s2_live_combat_manual.png"),
              ("奇兽花园星徽", "s2_live_garden_emblem.png"), ("生命之环", "s2_live_life_ring.png"),
              ("小小巨人星徽", "s2_live_giant_emblem.png"),
@@ -1470,7 +1471,7 @@ class Frame:
         return None
 
     def duplicate_deployment(self) -> bool:
-        return self.has("无法上阵同名角色", "同名角色无法上阵", area=(580, 215, 1345, 455), contains=True)
+        return self.has("无法上阵同名角色", "同名角色无法上阵", area=(500, 150, 1420, 480), contains=True)
 
     def disassembly_tool(self) -> Point | None:
         area = (1540, 111, 1890, 206)

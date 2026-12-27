@@ -173,3 +173,10 @@ def test_eq_and_craft_receipt_decouple_transient_stars_flicker_with_portrait():
         pieces=(NS(slot="F1", name="托帕&账账", stars=2, gear=0, portrait="ab" * 32),),
     )
     assert edge_items.receipt(Op("use", ("拆装扳手", "F1")), wrench_before, wrench_after) == "unknown"
+
+
+def test_r9x_live_rifle_matches_exact_product_not_unknown():
+    from tasks.weekly import currency_wars_ui as ui
+
+    icon = ui.template("screen/currency_wars/s2_live_ant_satellite.png")
+    assert ui.equipment_name(icon, a820=True) == "反卫星狙击枪"

@@ -3626,3 +3626,20 @@ def test_shop_buy_special_crate_verifies_item_choice_overlay():
     assert economic_receipt(Op("b", 1), before, after) == "unknown"
     assert economic_receipt(Op("b", 5), before, replace(after, gold=36)) == "unknown"
     assert economic_receipt(Op("b", 5), before, replace(after, choices=())) == "unknown"
+
+
+@pytest.mark.parametrize("scores,expected", [((0.96, 0.72), "甲"), ((0.89, 0.88), None),
+                                               ((0.82, 0.70), None), ((0.99, float("nan")), None)])
+def test_r9x_portrait_tiebreak_requires_distinct_live_match(scores, expected):
+    from tasks.weekly.currency_advisor.edge_board import Roster
+    from tasks.weekly.currency_advisor.snapshot import Piece
+
+    roster = Roster()
+    roster.stage = "1-2"
+    roster.entries = {slot: (Piece(slot, name, 1, 0), index)
+                      for index, (slot, name) in enumerate((("B1", "甲"), ("B2", "乙")))}
+    frame = SimpleNamespace(stage=roster.stage, page=ui.Page.BOARD, card_stars=lambda *a, **kw: 1,
+                            card_equipment=lambda slot: 0, slot_portrait_matches=lambda *a: True,
+                            slot_portrait_score=lambda point, mark: scores[mark])
+    match = roster.identify(frame, ui.Slot("front", 0, CELLS["F1"], True))
+    assert (match.name if match else None) == expected

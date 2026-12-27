@@ -116,7 +116,10 @@ def _visible(frame, roster=None):
         return choice
     state = Snapshot.from_frame(frame, allow_empty_shop=True)
     hp = state.hp
-    if hp is None or hp < 10:
+    if frame.page == ui.Page.SHOP or frame.shop_open:
+        # 商店面板遮住右上角卡面生命值，该区域读数是卡片内容，不能当作生命值参与盘面比较。
+        hp = None
+    elif hp is None or hp < 10:
         left, top, right, bottom = ui.BOARD_HP
         hp = verify_hp(hp, frame.number((left - 35, top, right, bottom), 150, local=True))
     state = replace(state, hp=hp, page=frame.page.name)

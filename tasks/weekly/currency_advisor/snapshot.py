@@ -150,7 +150,8 @@ class Snapshot:
         if frame.gold is None:
             raise UnstableFrame("未能确认金币余额，已跳过只读分析")
         marked = getattr(frame, "uncollected_shop_columns", ()) if shop else ()
-        return cls(frame.stage, frame.gold, frame.squad_health, frame.level, frame.experience,
+        hp = None if frame.page == Page.SHOP or frame.shop_open else frame.squad_health
+        return cls(frame.stage, frame.gold, hp, frame.level, frame.experience,
                    frame.capacity, occupied, shop, frame.shop_refresh_price if shop is not None else None,
                    uncollected_columns=tuple(c.column for c in shop or () if c.column in marked),
                    enemy_affixes=getattr(frame, "enemy_affixes", ()))

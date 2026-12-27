@@ -597,6 +597,22 @@ class Roster:
             cost = frame.card_cost(slot)
             if cost is not None:
                 matches = [u for u in matches if u.cost is None or u.cost == cost]
+        if len({u.name for u in matches}) > 1 and hasattr(frame, "slot_portrait_score"):
+            # 相似肖像可能让低门槛匹配顺带命中相邻格；只有最高分明显、足以区分
+            # 不同角色时才采用，否则保留原来的歧义拒绝。
+            scored = []
+            for unit, mark in self.entries.values():
+                if unit not in matches:
+                    continue
+                if mark is None:
+                    return None
+                score = float(frame.slot_portrait_score(slot.point, mark))
+                if not np.isfinite(score):
+                    return None
+                scored.append((score, unit))
+            scored.sort(key=lambda item: item[0], reverse=True)
+            if len(scored) >= 2 and scored[0][0] >= 0.85 and scored[0][0] - scored[1][0] >= 0.12:
+                matches = [scored[0][1]]
         if len({u.name for u in matches}) > 1:
             return None
         gear = frame.card_equipment(slot)

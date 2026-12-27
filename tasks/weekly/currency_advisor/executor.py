@@ -1,7 +1,7 @@
 """执行与对账共享同一回执判据。只有派发入口可以发出输入。"""
 
 from collections import Counter
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 from time import monotonic, sleep
 
 from . import AdvisorError, DispatchTimeout, InvalidPlan, LeaseTimeout, StalePlan, UnstableFrame, ViewChanged
@@ -573,10 +573,17 @@ class Executor:
         try:
             fresh = read_before_input(self.game, self.check, self.wait)
             if fresh != before:
-                if (op.code == "eq" and fresh.page == before.page == "BOARD"
-                        and fresh.stage == before.stage and not self.journal.interrupted_swap()):
-                    # 上一笔回执只核对相关字段。全盘复读发生变化时丢弃余下计划，未派发本笔。
-                    raise ViewChanged("穿戴前同节点棋盘已变化，需重新规划")
+                changed = [f.name for f in fields(before) if f.compare
+                           and getattr(before, f.name) != getattr(fresh, f.name)]
+                self.emit("preflight_changed", op=op.code, tx=tx, page=fresh.page, stage=fresh.stage,
+                          diagnosis="changed_" + "_".join(changed))
+                # 只交还同节点、尚未派发的计划。延迟出现的事件需由主循环重新观察和决策。
+                if (before.page == "BOARD" and before.stage and fresh.stage == before.stage
+                        and not self.journal.interrupted_swap()
+                        and ((op.code in ("eq", "craft", "fight") and fresh.page == "BOARD")
+                             or (op.code == "fight" and fresh.page == "HACK"
+                                 and fresh.choices and "pick" in fresh.allowed))):
+                    raise ViewChanged("输入前同节点画面变化，需重新规划")
                 if op.code == "mv" and op.arg[1] in {p.slot for p in fresh.pieces}:
                     raise InvalidPlan("mv", "target_occupied", op)
                 raise StalePlan("输入前盘面已变化")

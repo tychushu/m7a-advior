@@ -211,6 +211,9 @@ def validate(plan: Advice, state: Snapshot, history: History) -> list[dict]:
             unit = units.get(src)
             if not unit or not unit.name or (dst[0] != "B" and dst[0] not in unit.roles):
                 raise InvalidPlan(code, "illegal_move", op)
+            if src.startswith("B") and not dst.startswith("B") and any(
+                    u.name == unit.name and s != dst and not s.startswith("B") for s, u in units.items()):
+                raise InvalidPlan(code, "同名角色不可上阵", op)
             if code == "swap":
                 if (not used or "mv" not in state.allowed or src[0] != "B" or dst[0] == "B" or dst not in units or not units[dst].name
                         or not any(s.startswith("B") for s in empty)):

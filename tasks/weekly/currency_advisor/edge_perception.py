@@ -230,6 +230,27 @@ def _mixed_equipment_pair(strip, center, gold_center):
                                  and abs(abs(cx - other_center) - 41.5) <= 5 for cx in colored)
 
 
+def _aligned_equipment_pair(band, center, gold):
+    """金色图案宽度歧义时，复核两个居中图标的外沿和中缝，拒绝邻卡或整片高纹理。"""
+    import cv2
+
+    # 两件框以外若仍有第三件范围内的金边，不能只按中心纹理判两件。
+    distances = np.abs(np.flatnonzero(gold.sum(axis=0) >= 2) - center)
+    if np.any((distances > 47.5) & (distances <= 63)):
+        return False
+    gray = cv2.cvtColor(band.astype(np.uint8), cv2.COLOR_RGB2GRAY).astype(np.float32)
+    vertical = np.abs(cv2.Sobel(gray, cv2.CV_32F, 1, 0))
+    edges = vertical + np.abs(cv2.Sobel(gray, cv2.CV_32F, 0, 1))
+    columns = np.flatnonzero((edges > 60).sum(axis=0) >= 4)
+    strong = np.flatnonzero((vertical > 60).sum(axis=0) >= band.shape[0] * 0.65)
+    for group in np.split(columns, np.flatnonzero(np.diff(columns) > 6) + 1):
+        if not group.size or abs(group[0] - center + 41.5) > 6 or abs(group[-1] - center - 41.5) > 6:
+            continue
+        if all(np.any(np.abs(strong - (center + dx)) <= 5) for dx in (-41.5, 0, 41.5)):
+            return True
+    return False
+
+
 def equipment_count(frame, slot):
     """按金框宽度或卡片正下方的成组装备框读取件数。"""
     x, y = slot.point
@@ -264,6 +285,8 @@ def equipment_count(frame, slot):
             strip = frame.crop((left, y + 53, x + 110, y + 105))
             if priv := _privileged_aligned_count(strip, center):
                 return priv
+            if slot.zone != "bench" and _aligned_equipment_pair(band, center, gold):
+                return 2
             return None
 
     if strip is None:
@@ -294,6 +317,8 @@ def equipment_count(frame, slot):
                 return n
         if priv := _privileged_aligned_count(strip, center):
             return priv
+        if slot.zone != "bench" and _aligned_equipment_pair(band, center, gold):
+            return 2
         return None
     aligned = [n for n in range(1, 4)
                if all(any(abs(cx - (center + (i - (n - 1) / 2) * 41.5)) <= 6 for cx in boxes)

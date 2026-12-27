@@ -117,7 +117,7 @@ def test_extra_choice_uses_visible_card(title):
 
 
 @pytest.mark.parametrize("case", ["ready", "animation", "partial", "different_stage", "other_choice",
-                                  "changed_during_wait", "after_tap"])
+                                  "changed_during_wait", "after_tap", "after_tap_partial"])
 def test_board_shop_preflight_encounter(monkeypatch, case):
     from tasks.weekly.currency_advisor import preparation
 
@@ -138,25 +138,25 @@ def test_board_shop_preflight_encounter(monkeypatch, case):
         first.stage = "1-8"
     if case == "other_choice":
         first.choice = "投资环境"
-    frames = {"ready": [ready], "animation": [first, partial, ready], "after_tap": [board, ready],
-              "changed_during_wait": [first, board]}.get(case, [first])
+    frames = {"ready": [ready], "animation": [first, partial, ready], "after_tap": [board, first, partial, ready, ready],
+              "after_tap_partial": [board, partial], "changed_during_wait": [first, board]}.get(case, [first])
     driver = EdgeMatch(Lease.acquire(PauseController(), 20))
     driver.reset("normal", None, Mock())
     driver.frame = board
     driver._observe = Mock(side_effect=lambda: frames.pop(0) if frames else partial)
     driver._tap = Mock()
     driver.emit = Mock()
-    if case in ("ready", "animation"):
+    if case in ("ready", "animation", "after_tap"):
         assert driver.prepare_board(visit_shop=True)
         view = driver.observe()
         assert (view.page, view.title, view.stage) == ("CHOICE", "遭遇节点", None)
         assert read_choice(ready).choices == ("遭遇其一", "遭遇其三")
-        assert driver.emit.call_args.kwargs["attempts"] == 0
+        assert driver.emit.call_args.kwargs["attempts"] == int(case == "after_tap")
     else:
         with pytest.raises(AdvisorError):
             driver.prepare_board(visit_shop=True)
         assert driver._next is None
-    assert driver._tap.call_count == int(case == "after_tap")
+    assert driver._tap.call_count == int(case.startswith("after_tap"))
     assert driver._observe.call_count <= 8
 
 

@@ -628,7 +628,8 @@ def test_invalidated_during_request(journal):
 
 
 @pytest.mark.parametrize("stage", ["1-2", "1-3"])
-def test_eq_preflight_changed_board_only_replans_same_stage(journal, stage):
+@pytest.mark.parametrize("op", [Op("eq", ("光能电池", "F1")), Op("craft", ("甲", "乙", "F1")), Op("fight", True)])
+def test_preflight_changed_board_only_replans_same_stage(journal, stage, op):
     from tasks.weekly.currency_advisor import ViewChanged
     from tasks.weekly.currency_advisor.executor import Executor
 
@@ -636,7 +637,7 @@ def test_eq_preflight_changed_board_only_replans_same_stage(journal, stage):
     before = game.state
     game.state = replace(before, stage=stage, inventory=("光能电池", "未知成品"))
     with pytest.raises(StalePlan) as error:
-        Executor(game, journal, "match", lambda: None)._step(Op("eq", ("光能电池", "F1")), before, 1, 0, 0)
+        Executor(game, journal, "match", lambda: None)._step(op, before, 1, 0, 0)
     assert isinstance(error.value, ViewChanged) == (stage == before.stage)
     assert not game.inputs and journal.pending() is None
     assert journal.history("match", before.stage)[-1].status == "rejected"
@@ -1370,3 +1371,30 @@ def test_swap_after_focus_replans_without_moving_when_roles_changed(journal):
     assert not game.inputs
     history = journal.history("match", "1-2")
     assert len(history) == 1 and history[0].status == "rejected" and history[0].reason == "illegal_move"
+
+
+@pytest.mark.parametrize("stage,allowed,hand_back", [("1-2", ("pick",), True), ("1-3", ("pick",), False),
+                                                    ("1-2", (), False)])
+def test_fight_preflight_delayed_hack(journal, stage, allowed, hand_back):
+    from tasks.weekly.currency_advisor import ViewChanged
+    from tasks.weekly.currency_advisor.executor import Executor
+
+    game = Game(page="BOARD")
+    before = game.state
+    game.state = replace(before, stage=stage, page="HACK", choices=("芯片", "墨镜"), allowed=allowed)
+    emit = Mock()
+    with pytest.raises(StalePlan) as error:
+        Executor(game, journal, "match", lambda: None, emit=emit)._step(Op("fight", True), before, 1, 0, 0)
+    assert isinstance(error.value, ViewChanged) == hand_back
+    assert not game.inputs and journal.pending() is None
+    assert any("page" in call.kwargs.get("diagnosis", "") for call in emit.call_args_list)
+
+
+def test_duplicate_deployment_checks_remaining_field_after_swap():
+    state = board(page="BOARD", capacity=(1, 2), empty=("B2", "F2"),
+                  pieces=(Piece("F1", "灵砂", 1, 0, "F"), Piece("B1", "灵砂", 2, 0, "F")))
+    def move(code, dst):
+        return parse_decision(dict(t=1, ms=0, rg=0, ops=[{code: ["B1", dst]}]), state, 1)
+    with pytest.raises(InvalidPlan, match="同名"):
+        validate(move("mv", "F2"), state, History())
+    validate(move("swap", "F1"), state, History())

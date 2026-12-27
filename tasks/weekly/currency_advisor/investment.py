@@ -33,7 +33,7 @@ def _outline(before, frame):
     # 两侧各有贯穿卡片主体的新亮边才计入。单个角标、文字或中央动画不算。
     columns = set()
     paired = len(frame.investment_groups) == 2
-    inner, outer = (147, 198) if paired else (175, 239)
+    inner, outer = (147, 198) if paired else (180, 260)
     for i in range(3):
         x, _ = frame.investment_card_point(i)
         edges = []

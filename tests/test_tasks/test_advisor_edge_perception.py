@@ -21,6 +21,7 @@ def labels(*texts):
     (("银狼LV.999+",), "3", 1, None),
     (("飞霄2", "+"), "3", 1, None),
     (("飞霄", "2", "+"), "3", 1, None),
+    (("月七", "2"), "2", 1, ("三月七", 2)),
     (("干冶·刃", "6"), "6", 2, ("千冶·刃", 6)),
     (("银狼LV.999",), "9", 2, ("银狼LV.999", 9)),
     (("飞霄", "3"), "6", 2, None),
@@ -742,6 +743,7 @@ def test_board_traits_normalizes_ocr_alias_and_shop_read_visible_keeps_traits(mo
     monkeypatch.setitem(shop_frame.__dict__, "level", 3)
     state = adapter.read_visible(shop_frame)
     assert state.page == "SHOP" and state.traits == ("云上五骁", "召唤")
+    assert state.hp is None
 
 
 def test_equipment_count_recognizes_warm_champagne_border_with_stack_badge():
@@ -828,3 +830,17 @@ def test_equipment_count_warm_border_relaxes_single_edge_for_stack_badge():
     left, top, right, bottom = cx - 19, y + 60, cx + 19, y + 96
     draw.rectangle((left, bottom - 14, left + 3, bottom - 4), fill=(68, 50, 145))
     assert Frame(image, ()).card_equipment(Slot("front", 0, (x, y), True)) != 3
+
+
+@pytest.mark.parametrize("shift,expected", [(0, True), (12, False)])
+def test_r9x_equipment_pair_needs_centered_seam_and_outer_edges(shift, expected):
+    import numpy as np
+    from tasks.weekly.currency_advisor.edge_perception import _aligned_equipment_pair
+
+    band = np.zeros((34, 220, 3), dtype=np.int16)
+    for x in (69 + shift, 110 + shift):
+        band[:, x:x + 41:3] = (210, 140, 230)
+    gold = np.zeros(band.shape[:2], dtype=bool)
+    assert _aligned_equipment_pair(band, 110, gold) is expected
+    gold[:, 55] = True
+    assert not _aligned_equipment_pair(band, 110, gold)

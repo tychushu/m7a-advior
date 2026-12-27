@@ -54,10 +54,30 @@ def switch_panel(capture, tap, current, *, shop, validate=None, emit=silent, all
         selection = f.supply_selection() if hasattr(f, "supply_selection") else None
         return bool(selection and selection[0] == 0 and selection[1] >= 1)
 
-    def investment_interrupt():
+    def choice_interrupt():
         nonlocal polls, frame
-        if not (allow_encounter and shop and frame.page == ui.Page.CHOICE
-                and frame.choice in ui.INVESTMENT_CHOICES):
+        if not (allow_encounter and shop and frame.page == ui.Page.CHOICE):
+            return False
+        if frame.choice == "遭遇节点":
+            # 进场动画可先显示标题再遮住节点。已点开店时要求两帧相同的完整选项，禁止补点。
+            previous = None
+            for attempt in range(7):
+                if attempt:
+                    sleep(0.20)
+                    polls += 1
+                    frame = capture()
+                if (frame.page != ui.Page.CHOICE or frame.choice != "遭遇节点"
+                        or frame.stage not in (None, stage)):
+                    trace("changed")
+                    raise ViewChanged("等待遭遇选项时页面或节点已改变")
+                levels = tuple(number for number, _ in frame.encounter_levels)
+                if len(levels) == len(ui.ENCOUNTER_CENTERS) and (not attempts or levels == previous):
+                    trace("encounter")
+                    return True
+                previous = levels
+            trace("unconfirmed")
+            raise UnstableFrame("遭遇节点选项未显示完整，停止补点")
+        if frame.choice not in ui.INVESTMENT_CHOICES:
             return False
         from .investment import has_preselection
 
@@ -85,24 +105,8 @@ def switch_panel(capture, tap, current, *, shop, validate=None, emit=silent, all
         raise AdvisorError("开店期间投资选项未稳定、已有预选或节点变化，停止补点")
 
     frame = capture()
-    if investment_interrupt():
+    if choice_interrupt():
         return frame
-    if allow_encounter and shop and frame.page == ui.Page.CHOICE and frame.choice == "遭遇节点":
-        # 进节点时棋盘可能只闪现一帧。遭遇动画先显示标题，卡片出现时节点号已被遮挡。
-        # 尚未点击商店，只等本页加载。已派发输入或执行计划中切页不能走此分支。
-        while (frame.page == ui.Page.CHOICE and frame.choice == "遭遇节点"
-               and frame.stage in (None, stage)):
-            if len(frame.encounter_levels) == len(ui.ENCOUNTER_CENTERS):
-                trace("encounter")
-                return frame
-            if polls >= 6:
-                trace("unconfirmed")
-                raise UnstableFrame("遭遇节点选项未显示完整，未点击商店或选项")
-            sleep(0.20)
-            polls += 1
-            frame = capture()
-        trace("changed")
-        raise ViewChanged("等待遭遇选项时页面或节点已改变，未点击商店")
     if allow_encounter and shop and frame.page == ui.Page.CHOICE and frame.choice == "补给阶段":
         while (frame.page == ui.Page.CHOICE and frame.choice == "补给阶段"
                and frame.stage in (None, stage)):
@@ -128,13 +132,13 @@ def switch_panel(capture, tap, current, *, shop, validate=None, emit=silent, all
         if attempt == 2:
             polls += 1
             frame = capture()
-            if investment_interrupt():
+            if choice_interrupt():
                 return frame
             if stable(frame, target):
                 sleep(0.12)
                 polls += 1
                 frame = capture()
-                if investment_interrupt():
+                if choice_interrupt():
                     return frame
                 if stable(frame, target):
                     trace("verified")
@@ -151,7 +155,7 @@ def switch_panel(capture, tap, current, *, shop, validate=None, emit=silent, all
             sleep(0.20)
             polls += 1
             frame = capture()
-            if investment_interrupt():
+            if choice_interrupt():
                 return frame
             if stable(frame, target):
                 hits += 1

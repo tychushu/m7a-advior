@@ -79,7 +79,7 @@ def _build_partial_shop_snapshot(frame, before: dict, shop_slots: tuple[ShopSlot
     return Snapshot(
         stage=frame.stage,
         gold=frame.gold,
-        hp=frame.squad_health,
+        hp=None,  # 商店遮挡棋盘生命值，与完整快照一致。
         level=frame.level,
         exp=frame.experience,
         capacity=frame.capacity,
