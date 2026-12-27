@@ -627,6 +627,21 @@ def test_invalidated_during_request(journal):
     assert not game.inputs
 
 
+@pytest.mark.parametrize("stage", ["1-2", "1-3"])
+def test_eq_preflight_changed_board_only_replans_same_stage(journal, stage):
+    from tasks.weekly.currency_advisor import ViewChanged
+    from tasks.weekly.currency_advisor.executor import Executor
+
+    game = Game(page="BOARD", inventory=("光能电池",))
+    before = game.state
+    game.state = replace(before, stage=stage, inventory=("光能电池", "未知成品"))
+    with pytest.raises(StalePlan) as error:
+        Executor(game, journal, "match", lambda: None)._step(Op("eq", ("光能电池", "F1")), before, 1, 0, 0)
+    assert isinstance(error.value, ViewChanged) == (stage == before.stage)
+    assert not game.inputs and journal.pending() is None
+    assert journal.history("match", before.stage)[-1].status == "rejected"
+
+
 def test_basic_item_on_equipped_target_is_corrected_before_any_move(journal):
     game = Game(page="BOARD", shop=None, capacity=(1, 2), inventory=("幸运星",), empty=("F2",),
                 pieces=(Piece("F1", "万敌", 1, 1, "F", equipment=("折叠小刀",)), Piece("B5", "大黑塔", 1, 0, "F")))

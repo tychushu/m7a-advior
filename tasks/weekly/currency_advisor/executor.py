@@ -4,9 +4,9 @@ from collections import Counter
 from dataclasses import dataclass, replace
 from time import monotonic, sleep
 
-from . import AdvisorError, DispatchTimeout, InvalidPlan, LeaseTimeout, StalePlan, UnstableFrame
+from . import AdvisorError, DispatchTimeout, InvalidPlan, LeaseTimeout, StalePlan, UnstableFrame, ViewChanged
 from .planner import History, mergeable, price, validate
-from .ports import (Backend, Check, EquipmentCheck, GardenRestoration, InvestmentCheck, ItemReceiptCheck,
+from .ports import (Backend, Check, EquipAttempt, EquipmentCheck, GardenRestoration, InvestmentCheck, ItemReceiptCheck,
                     Journal, MultiView, RailRestoration, ReceiptReader, Restoration, Selection)
 from .protocol import Advice, Op
 from .snapshot import Snapshot
@@ -200,6 +200,7 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
     unchanged_auto = 0
     item_consumed_streak = 0
     item_inspected = False
+    refusal_frames = set()
 
     def progress(status, state=None):
         if recovery_stage is None:
@@ -263,6 +264,7 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
                 current = game.read()
         except UnstableFrame:
             progress("unstable")
+            refusal_frames.clear()
             previous = None
             unchanged_auto = 0
             item_consumed_streak = 0
@@ -285,17 +287,24 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
         if ((op.code in ("xp", "eq", "craft") or (op.code == "pick" and recovery_stage is not None))
                 and outcome == "unknown" and _auto_no_effect_unchanged(op, before, current)):
             unchanged_auto += 1
+            # 短暂提示可能早于稳定窗口消失。只作归因，不代替库存、角色和时间核验。
+            if isinstance(evidence, EquipAttempt) and obs and obs.equipment_refused and obs.frame_digest:
+                refusal_frames.add(obs.frame_digest)
             fast_auto = recovery_stage is not None or dispatch_reconcile
             min_polls = XP_NO_EFFECT_RECOVER_POLLS if fast_auto else XP_NO_EFFECT_LIVE_POLLS
             min_seconds = 0.0 if fast_auto or wait.interval == 0 else XP_NO_EFFECT_LIVE_SECONDS
             if unchanged_auto >= min_polls and monotonic() - start >= min_seconds:
                 trigger = _auto_no_effect_trigger(op, before, current)
+                if isinstance(evidence, EquipAttempt) and len(refusal_frames) >= 2:
+                    evidence.refused = True
+                    trigger = "eq_condition_refused"
                 progress("no_effect", current)
                 emit("receipt", op=op.code, tx=tx, status="no_effect", polls=index + 1, page=current.page,
                      stage=current.stage, elapsed_ms=round((monotonic() - start) * 1000), trigger=trigger, tier=2)
                 return "no_effect", current
         else:
             unchanged_auto = 0
+            refusal_frames.clear()
         if (recovery_stage is None and not item_inspected and outcome == "unknown"
                 and isinstance(game, ItemReceiptCheck) and _item_inventory_consumed(op, before, current)):
             item_consumed_streak += 1
@@ -564,6 +573,10 @@ class Executor:
         try:
             fresh = read_before_input(self.game, self.check, self.wait)
             if fresh != before:
+                if (op.code == "eq" and fresh.page == before.page == "BOARD"
+                        and fresh.stage == before.stage and not self.journal.interrupted_swap()):
+                    # 上一笔回执只核对相关字段。全盘复读发生变化时丢弃余下计划，未派发本笔。
+                    raise ViewChanged("穿戴前同节点棋盘已变化，需重新规划")
                 if op.code == "mv" and op.arg[1] in {p.slot for p in fresh.pieces}:
                     raise InvalidPlan("mv", "target_occupied", op)
                 raise StalePlan("输入前盘面已变化")
@@ -634,6 +647,8 @@ class Executor:
             reason = _auto_no_effect_trigger(op, facts, state)
         if status == "verified" and isinstance(evidence, Selection):
             reason = "selection_confirmed"
+        if status == "no_effect" and isinstance(evidence, EquipAttempt) and evidence.refused:
+            reason = "eq_condition_refused"
         mark(status, state, reason)
         if status == "verified" and hasattr(self.game, "commit_verified"):
             self.game.commit_verified(op)

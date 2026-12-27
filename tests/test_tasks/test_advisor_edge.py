@@ -2643,6 +2643,42 @@ def test_craft_and_eq_recover_auto_close_no_effect_on_unchanged_board(game, op_c
         assert rec["trigger"] == f"{op_code}_values_unchanged"
 
 
+@pytest.mark.parametrize("case", ["refused", "stale", "single", "duplicate"])
+def test_eq_condition_refused_requires_fresh_evidence_and_scoped_history(game, case):
+    from dataclasses import replace
+    from itertools import count
+    from tasks.weekly.currency_advisor.planner import History
+    from tests.test_tasks.test_advisor_runtime import Advisor
+
+    screen, db = game
+    item = "碎星斩舰刀"
+    screen.items = [item]
+    drags = []
+    screen.drag = lambda start, end, check: drags.append((start, end))
+    if case != "duplicate":
+        ids = count()
+        screen.image = SimpleNamespace(size=(1920, 1080), tobytes=lambda: str(next(ids)).encode())
+    flags = iter([case == "stale", True, case != "single", False, False])
+    screen.equipment_refused = lambda: next(flags, False)
+    plan = [{"eq": [item, "F1"]}]
+    advisor = Advisor(plan, plan, [])
+    rt = Runtime(EdgeBackend(screen, lambda: screen), advisor, PauseController(), db, "match", wait=Wait(0, 0, 6))
+    result = rt.step()
+    assert result.status == "no_effect" and db.pending() is None
+    records = db.history("match", screen.stage)
+    assert (records[-1].reason == "eq_condition_refused") == (case == "refused")
+    if case == "refused":
+        history = History.read(records)
+        target = next(p for p in result.state.pieces if p.slot == "F1")
+        assert history.equip_refused(screen.stage, item, target)
+        assert not history.equip_refused(screen.stage, item, replace(target, name="乙"))
+        assert not history.equip_refused(screen.stage, item, replace(target, gear=1))
+        assert not history.equip_refused("1-3", item, target)
+        assert rt.step().status == "skipped"
+        assert "不符合穿戴条件" in advisor.requests[1]["prompt"]
+    assert len(drags) == 1
+
+
 def test_eq_live_dropped_drag_auto_closes_no_effect_without_replay(game):
     from tasks.weekly.currency_advisor.adapter import EdgeBackend
     from tasks.weekly.currency_advisor.controller import Runtime

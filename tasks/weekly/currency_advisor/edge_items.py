@@ -6,6 +6,7 @@ from dataclasses import replace
 from ..currency_wars_equipment import BASIC, FULL_LOADOUT_ITEMS, RECIPES
 from . import AdvisorError, DispatchTimeout
 from .executor import NotSent
+from .ports import EquipAttempt
 from .perception import infer_recipes, reverse_recipes
 from .protocol import TOOLS
 
@@ -241,9 +242,11 @@ def send(op, before, frame, io):
         if args[0] in FULL_LOADOUT_ITEMS and piece.gear:
             raise NotSent("随便骰子需要空装备栏")
         point = _points(frame, args[:-1])[0]
+        attempt = (EquipAttempt() if hasattr(frame, "equipment_refused")
+                   and not frame.equipment_refused() else None)
         io.check()
         io.drag(point, target.point)
-        return
+        return attempt
     parts = args[:-1]
     result = next((name for a, b, name in before.recipes if sorted((a, b)) == sorted(parts)), None)
     if not result:

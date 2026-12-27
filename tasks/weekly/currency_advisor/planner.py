@@ -53,6 +53,11 @@ class History:
     consumed: set[tuple[str, int]] = field(default_factory=set)
     unfinished: set[tuple[str, str]] = field(default_factory=set)
     blocked_crafts: dict[tuple[str, str], BlockedCraft] = field(default_factory=dict)
+    refused_equips: set[tuple] = field(default_factory=set)
+
+    def equip_refused(self, stage, item, target):
+        return (stage, item, target.slot, target.name, target.stars, target.gear,
+                tuple(target.equipment)) in self.refused_equips
 
     def blocked_craft(self, state: Snapshot, parts) -> BlockedCraft | None:
         pair = tuple(sorted(parts))
@@ -73,6 +78,13 @@ class History:
     def read(cls, records):
         result = cls()
         for record in records:
+            if (record.status == "no_effect" and "eq" in record.action
+                    and record.reason == "eq_condition_refused"):
+                item, slot = record.action["eq"]
+                for p in record.before["pieces"]:
+                    if p["slot"] == slot:
+                        result.refused_equips.add((record.before["stage"], item, slot, p["name"],
+                                                   p["stars"], p["gear"], tuple(p.get("equipment", ()))))
             if (substage := _craft_no_effect_substage(record)) is not None:
                 a, b, _pos = record.action["craft"]
                 pair = tuple(sorted((a, b)))
@@ -245,6 +257,8 @@ def validate(plan: Advice, state: Snapshot, history: History) -> list[dict]:
                 raise InvalidPlan(code, "未确认装备目标")
             if "未知成品" in items:
                 raise InvalidPlan(code, "未知成品不可用于 eq/craft/use")
+            if code == "eq" and history.equip_refused(state.stage, items[0], target):
+                raise InvalidPlan(code, f"游戏已拒绝{items[0]}穿戴到{pos}，当前角色状态未变，请调整计划", op)
             if code == "craft":
                 product = recipes.get(tuple(sorted(items)))
                 if not product:

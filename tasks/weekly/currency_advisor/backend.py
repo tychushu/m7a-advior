@@ -4,14 +4,14 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 
 from .executor import NotSent
-from .ports import Check, Outcome, Selection
+from .ports import Check, EquipAttempt, Outcome, Selection
 from .protocol import Op
 from .snapshot import Snapshot
 
 
 @dataclass(frozen=True)
 class Binding:
-    send: Callable[[Op, Snapshot, Check], Selection | None]
+    send: Callable[[Op, Snapshot, Check], Selection | EquipAttempt | None]
     receipt: Callable[[Op, dict, Snapshot], Outcome]
 
 

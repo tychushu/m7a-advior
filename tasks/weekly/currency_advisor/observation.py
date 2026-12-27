@@ -66,6 +66,7 @@ class PartialObservation:
     shop_slots: tuple[ShopSlotState, ...] = ()
     frame_digest: str = ""
     tier: int = 1
+    equipment_refused: bool = False
 
     def is_unknown(self, field_name: str) -> bool:
         return field_name in self.unknown_fields

@@ -93,6 +93,10 @@ def request(snapshot: Snapshot, *, turn: int, epoch: int, timeout: float, scene:
             unknown_hint = "未知成品不可用于 eq/craft/use。"
             if len((prefix + unknown_hint + observation + data).encode("utf-16-le")) <= 2 * 4000:
                 prefix += unknown_hint
+        if any(len(r) >= 4 and r[3] == "eq_condition_refused" for r in fields.get("receipts") or ()):
+            hint = "eq_condition_refused 表示游戏提示当前装备不符合穿戴条件。同目标状态未变勿重试，多名目标被拒时优先保留该装备。"
+            if len((prefix + hint + observation + data).encode("utf-16-le")) <= 2 * 4000:
+                prefix += hint
         suppressed_pairs = []
         for entry in fields.get("receipts") or ():
             if (isinstance(entry, (list, tuple)) and len(entry) >= 4

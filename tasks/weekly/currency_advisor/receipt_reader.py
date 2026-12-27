@@ -129,6 +129,8 @@ def read_partial_frame(frame, op: Op, before: dict, roster=None) -> PartialObser
     return PartialObservation(
         snapshot=state,
         unknown_fields=_unknown_fields_for(state, shop_slots),
+        equipment_refused=(op.code == "eq" and state.page == "BOARD"
+                           and hasattr(frame, "equipment_refused") and frame.equipment_refused()),
         shop_slots=shop_slots,
         frame_digest=digest,
         tier=1,

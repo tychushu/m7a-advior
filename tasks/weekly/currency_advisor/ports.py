@@ -20,6 +20,12 @@ class Selection:
     index: int
 
 
+@dataclass
+class EquipAttempt:
+    """仅在拖拽前没有残留提示时跟踪本笔穿戴拒绝。"""
+    refused: bool = False
+
+
 class Control(Protocol):
     @property
     def control_epoch(self) -> int: ...
@@ -107,7 +113,7 @@ class Backend(Protocol):
         """只读，必须返回新观察。空缺值不得用过期缓存补齐。"""
         ...
 
-    def dispatch(self, op: Op, before: Snapshot, check: Check) -> Selection | None:
+    def dispatch(self, op: Op, before: Snapshot, check: Check) -> Selection | EquipAttempt | None:
         """只派发一次，最后输入边界必须再次调用 check()。返回不代表成功。"""
         ...
 
