@@ -14,6 +14,8 @@ def _controls(frame):
     button = frame.tea_button()
     if not button:
         return "", ()
+    if getattr(frame, "tea_coffee_menu", None):
+        return "coffee", frame.tea_coffee_menu
     menu = frame.tea_menu_actions
     if button in menu:
         return "menu", tuple(sorted(menu, key=lambda label: label.point[0]))
@@ -34,7 +36,8 @@ def read(frame):
         text = frame.tea_signature()
         if text:
             signature = sha256(repr(text).encode()).hexdigest()
-    return Snapshot(frame.stage or "choice/茶歇", frame.gold, frame.squad_health,
+    gold, hp = frame.tea_resources() if mode == "coffee" else (frame.gold, frame.squad_health)
+    return Snapshot(frame.stage or "choice/茶歇", gold, hp,
                     None, None, None, None, None, None,
                     choices=tuple(button.text for button in controls), page="TEA",
                     allowed=("pick",), choice_kind="幕后茶歇", choice_counts=((mode, 1),),
@@ -58,6 +61,12 @@ def receipt(op, before, after):
     new_mode = next(iter(dict(after.choice_counts)), "")
     if not new_mode or not after.choices:
         return "unknown"
+    if old_mode == "coffee":
+        if new_mode == "coffee" or after.choices == ("返回",):
+            return "unknown"
+        if op.arg == 3:
+            return "verified" if new_mode == "menu" else "unknown"
+        return "verified" if new_mode in ("continue", "menu") else "unknown"
     if old_mode != new_mode:
         return "verified"
     if old_mode != "menu" and list(after.choices) != before.get("choices"):
@@ -75,6 +84,10 @@ def send(op, before, frame, io):
     if current != before or not 1 <= op.arg <= len(before.choices):
         raise NotSent("茶歇按钮已变化")
     mode, controls = _controls(frame)
+    coffee = mode == "coffee"
+    coffee_confirm_area = (1630, 450, 1858, 745)
+    if coffee and frame.has("确认", area=coffee_confirm_area):
+        raise NotSent("咖啡菜单已有待确认选项")
     y = controls[op.arg - 1].point[1]
     confirm_area = (1630, y + 30, 1858, y + 113)
     if mode == "confirm" and frame.find("确认", area=confirm_area):
@@ -93,11 +106,19 @@ def send(op, before, frame, io):
             return False
         return receipt(op, before.facts(), state) == "verified"
 
-    if mode != "confirm":
+    if mode != "confirm" and not (coffee and op.arg in (1, 2)):
         io.wait(progressed)
         return
 
     def selected(f):
+        if coffee and f.page == ui.Page.TEA:
+            if f.has("确认", area=coffee_confirm_area):
+                button = f.find("确认", area=coffee_confirm_area)
+                if (not button or button != f.find("确认", area=confirm_area) or f.stage != frame.stage
+                        or tuple(t.text for t in (f.tea_coffee_menu or ())) != before.choices):
+                    raise AdvisorError("咖啡确认行或选项变化，未提交")
+                return True
+            return progressed(f)
         if f.page == ui.Page.TEA and f.find("确认", area=confirm_area):
             return True
         if progressed(f):

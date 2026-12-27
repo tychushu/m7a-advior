@@ -338,6 +338,53 @@ def equipment_count(frame, slot):
 class Frame(ui.Frame):
     """可由 from_ocr 创建；复用原界面定位，避免依赖阵容策略补报价。"""
 
+    @cached_property
+    def tea_coffee_menu(self):
+        """None 表示非咖啡菜单，空元组表示布局残缺，不能退化为只点返回。"""
+        area = (1120, 415, 1610, 740)
+        titles = [l for l in self.texts(area) if re.fullmatch(r"[\u3400-\u9fff]{1,8}咖啡", l.text)]
+        back = self.find("返回", area=(1115, 748, 1860, 870))
+        if not back and len(titles) == 1 and titles[0].text == "圆硬币咖啡":
+            return None
+        if not titles and not (back and self.has("咖啡", area=(1120, 175, 1770, 410), contains=True)):
+            return None
+        if not back or len(titles) != 2:
+            return ()
+        rows = []
+        for title, top, bottom in zip(sorted(titles, key=lambda t: t.point[1]), (420, 585), (479, 645)):
+            y = title.point[1]
+            if not top <= y < bottom:
+                return ()
+            effects = sorted(self.texts((1120, y + 30, 1630, y + 113)), key=lambda t: t.point[0])
+            effect = "".join(t.text for t in effects)
+            if not effect or not re.search(r"[\u3400-\u9fff]", effect):
+                return ()
+            rows.append(ui.Label(f"{title.text}（{effect}）", title.point))
+        return (*rows, back)
+
+    @cached_property
+    def tea_menu_actions(self):
+        coffee = self.tea_coffee_menu
+        return super().tea_menu_actions if coffee is None else coffee
+
+    def tea_button(self):
+        if self.tea_coffee_menu is not None:
+            return next(iter(self.tea_coffee_menu), None)
+        return super().tea_button()
+
+    def tea_signature(self):
+        # 右侧头像会被间歇读成数字。只对正文取签名，保留正文中的金额及生命值。
+        return tuple(label.text for label in self.texts((1120, 175, 1770, 855)))
+
+    def tea_resources(self):
+        def digits(area, limit):
+            value = self.read_local(area, recognition_only=True)
+            if value and re.fullmatch(r"[0-9]{1,3}", value) and int(value) <= limit:
+                return int(value)
+            return None
+
+        return digits((1039, 65, 1093, 102), 999), digits((962, 65, 1020, 102), 150)
+
     def shop_stars(self, x):
         area = (x + 61, 61, x + 181, 125)
         if self.find("三星", "3星", "★★★", area=area):

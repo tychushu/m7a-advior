@@ -30,6 +30,9 @@ class TeaFrame:
     def find(self, text, **kwargs):
         return self.confirm if text == "确认" else None
 
+    def has(self, text, **kwargs):
+        return self.find(text, **kwargs) is not None
+
 
 class TeaIO:
     def __init__(self, frames):
@@ -101,3 +104,70 @@ def test_same_button_can_advance_with_visible_dialogue_change():
     first = TeaFrame(button, signature=("第一段",))
     second = TeaFrame(button, signature=("第二段",))
     assert edge_tea.receipt(Op("pick", 1), edge_tea.read(first).facts(), edge_tea.read(second)) == "verified"
+
+
+def coffee_frame(*extra, omit=()):
+    from PIL import Image
+    from tasks.weekly.currency_advisor.edge_perception import Frame
+
+    labels = (label("1-8", 901, 64), label("返回备战界面", 1790, 66), label("醒香猫语", 960, 164),
+              label("你要来杯咖啡吗？", 1496, 233), label("亮晶晶咖啡", 1214, 450),
+              label("获得随机星徽，失去8生命值。", 1308, 521), label("黑漆漆咖啡", 1214, 614),
+              label("获得轮滑鞋。", 1216, 684), label("返回", 1174, 809))
+    frame = Frame(Image.new("RGB", (1920, 1080)), tuple(t for t in labels if t.text not in omit) + extra)
+    frame.read_local = lambda area, **kw: {(962, 65, 1020, 102): "26", (1039, 65, 1093, 102): "19"}.get(area)
+    return frame
+
+
+def test_coffee_stable_across_avatar_noise_and_preserves_cost():
+    from tasks.weekly.currency_advisor.adapter import EdgeReader
+
+    first, second = coffee_frame(label("00", 1812, 356)), coffee_frame()
+    assert first.tea_signature() == second.tea_signature()
+    assert first.tea_button().point == (1214, 450)
+    state = EdgeReader(iter((first, second, first)).__next__)()
+    assert state.choices == ("亮晶晶咖啡（获得随机星徽，失去8生命值。）", "黑漆漆咖啡（获得轮滑鞋。）", "返回")
+    assert (state.hp, state.gold, state.shop_version) == (26, 19, "")
+    assert edge_tea.receipt(Op("pick", 2), state.facts(), edge_tea.read(second)) == "unknown"
+
+
+@pytest.mark.parametrize("missing", ["亮晶晶咖啡", "黑漆漆咖啡", "获得轮滑鞋。", "返回"])
+def test_incomplete_coffee_never_degrades_to_back(missing):
+    with pytest.raises(UnstableFrame):
+        edge_tea.read(coffee_frame(omit=(missing,)))
+
+
+@pytest.mark.parametrize("index,y", [(1, 450), (2, 614)])
+def test_coffee_confirm_only_own_row_and_require_progress(index, y):
+    frame = coffee_frame()
+    before = edge_tea.read(frame)
+    selected = coffee_frame(label("确认", 1762, y + 72))
+    done = TeaFrame(label("点击空白处继续", 1500, 922))
+    io = TeaIO([selected, done])
+    edge_tea.send(Op("pick", index), before, frame, io)
+    assert io.clicks == [(1214, y), (1762, y + 72)]
+    io = TeaIO([done])
+    edge_tea.send(Op("pick", index), before, frame, io)
+    assert io.clicks == [(1214, y)]
+    io = TeaIO([])
+    with pytest.raises(NotSent):
+        edge_tea.send(Op("pick", index), before, selected, io)
+    assert not io.clicks
+
+
+@pytest.mark.parametrize("extra", [(label("确认", 1762, 522),),
+                                    (label("确认", 1762, 522), label("确认", 1762, 686))])
+def test_coffee_wrong_or_ambiguous_confirmation_stops(extra):
+    frame = coffee_frame()
+    io = TeaIO([coffee_frame(*extra)])
+    with pytest.raises(AdvisorError):
+        edge_tea.send(Op("pick", 2), edge_tea.read(frame), frame, io)
+    assert io.clicks == [(1214, 614)]
+
+
+def test_coffee_back_is_explicit_and_returns_to_menu():
+    chat, heal = label("聊一聊", 386, 837), label("摇一摇", 1534, 838)
+    frame = coffee_frame()
+    io = TeaIO([TeaFrame(chat, (chat, heal))])
+    edge_tea.send(Op("pick", 3), edge_tea.read(frame), frame, io)
+    assert io.clicks == [(1174, 809)]
