@@ -150,7 +150,7 @@ class Screen:
             self.selected = self.key(point)
             self.page = ui.Page.DETAIL
 
-    def drag(self, start, end, check):
+    def drag(self, start, end, check, **kwargs):
         check()
         self.events.append((start, end))
         if self.refuse:

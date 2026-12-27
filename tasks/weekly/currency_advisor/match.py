@@ -284,7 +284,7 @@ class MatchFlow:
                 continue
             if result.status == "partial":
                 self.report("事件已预选，重新核对后再提交" if result.state.choices
-                            else "材料已经合成，保留背包成品并重新规划")
+                            else "已核实部分生效（合成或装备落点变动），将从最新盘面重新规划")
                 continue
             if result.status not in ("verified", "skipped", "replan", "unchanged", "unavailable"):
                 raise AdvisorError(f"节点动作未完成（{result.status}），已停止本局")

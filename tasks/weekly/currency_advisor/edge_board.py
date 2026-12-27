@@ -83,13 +83,17 @@ def _matches(frame, slot, unit, mark):
         current = signature(frame.slot_mark(slot.point))
         if current and (int(current, 16) ^ int(unit.portrait, 16)).bit_count() <= 24:
             return True
-    # 备席与前后台卡面缩放不同。仅对跨区候选作多尺度匹配。
-    if unit.slot.startswith("B") == (slot.zone == "bench"):
+    # 备席与前后台卡面缩放不同，前台与后台之间也有细微差异。仅对跨区候选作多尺度匹配。
+    source_zone = {"F": "front", "R": "back", "B": "bench"}.get(unit.slot[:1])
+    if source_zone is None or source_zone == slot.zone:
         return False
+    field_pair = source_zone != "bench" and slot.zone != "bench"
     x, y = slot.point
     area = frame.crop((x - 46, y - 56, x + 46, y + 40))
     aligned = None
-    if slot.zone == "back":
+    if field_pair:
+        pass
+    elif slot.zone == "back":
         aligned = _back_as_bench(area, x)
     elif slot.zone == "front" and (
         mark is not None
@@ -121,7 +125,10 @@ def _matches(frame, slot, unit, mark):
                     token = signature(aligned[25 + dy:86 + dy, 16 + dx:76 + dx])
                     if token and (int(token, 16) ^ int(unit.portrait, 16)).bit_count() <= 24:
                         return True
-    scales = (1.04, 1.12, 1.20) if unit.slot.startswith("B") else (0.96, 0.89, 0.83)
+    if field_pair:
+        scales = (0.94, 1.0, 1.04, 1.08, 1.12) if source_zone == "front" else (0.90, 0.95, 1.0, 1.05)
+    else:
+        scales = (1.04, 1.12, 1.20) if unit.slot.startswith("B") else (0.96, 0.89, 0.83)
     if mark is not None:
         face = mark[1:47, 6:54]
         return any(cv2.matchTemplate(area, cv2.resize(face, None, fx=r, fy=r),
@@ -600,7 +607,7 @@ class Roster:
         if len({u.name for u in matches}) > 1 and hasattr(frame, "slot_portrait_score"):
             # 相似肖像可能让低门槛匹配顺带命中相邻格；只有最高分明显、足以区分
             # 不同角色时才采用，否则保留原来的歧义拒绝。
-            scored = []
+            by_name: dict[str, tuple[float, list]] = {}
             for unit, mark in self.entries.values():
                 if unit not in matches:
                     continue
@@ -609,10 +616,12 @@ class Roster:
                 score = float(frame.slot_portrait_score(slot.point, mark))
                 if not np.isfinite(score):
                     return None
-                scored.append((score, unit))
-            scored.sort(key=lambda item: item[0], reverse=True)
-            if len(scored) >= 2 and scored[0][0] >= 0.85 and scored[0][0] - scored[1][0] >= 0.12:
-                matches = [scored[0][1]]
+                best, group = by_name.get(unit.name, (-1.0, []))
+                group.append(unit)
+                by_name[unit.name] = (max(best, score), group)
+            ranked = sorted(by_name.values(), key=lambda item: item[0], reverse=True)
+            if len(ranked) >= 2 and ranked[0][0] >= 0.85 and ranked[0][0] - ranked[1][0] >= 0.12:
+                matches = ranked[0][1]
         if len({u.name for u in matches}) > 1:
             return None
         gear = frame.card_equipment(slot)
@@ -928,6 +937,28 @@ def inspect_slot_equipment(io, frame, slot_key, expected_name):
     if closed is None or closed.page != ui.Page.BOARD or closed.stage != stage:
         return None, None, closed
     return gear, equipment, closed
+
+
+def inspect_slot_identity(io, frame, slot_key, expected_name):
+    """在线执行模式下，只读打开目标详情面板核对姓名。始终关闭面板。"""
+    if frame.page != ui.Page.BOARD:
+        return False, None
+    slot = available(frame).get(slot_key)
+    if slot is None or not slot.occupied:
+        return False, None
+    stage = frame.stage
+    detail = _detail(io, frame, slot)
+    matched = False
+    closed = None
+    try:
+        if detail_page(detail) == ui.Page.DETAIL and not detail.employee_deployment_locked():
+            name = detail.employee_name(local=True)
+            matched = bool(name) and normalize_name(name) == expected_name
+    finally:
+        closed = close_detail(io, stage, detail, slot=slot_key)
+    if closed is None or closed.page != ui.Page.BOARD or closed.stage != stage:
+        return False, closed
+    return matched, closed
 
 
 BENCH_OVERLAY_SPECS = {

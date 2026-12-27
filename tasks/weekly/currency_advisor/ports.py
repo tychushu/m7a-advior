@@ -88,6 +88,13 @@ class ItemReceiptCheck(Protocol):
 
 
 @runtime_checkable
+class MoveReceiptCheck(Protocol):
+    def inspect_move_receipt(self, op: Op, before: dict, check: Check) -> Snapshot | None:
+        """仅在线执行模式下，原位已空、目标位已占且容量/星级/装备吻合但肖像被动未匹配时，只读查看一次目标详情核对姓名。"""
+        ...
+
+
+@runtime_checkable
 class ReceiptReader(Protocol):
     def read_receipt(self, op: Op, before: dict):
         """动作回执专用单帧局部读取路径，容忍影响范围外的字段未知，不向顾问暴露。"""

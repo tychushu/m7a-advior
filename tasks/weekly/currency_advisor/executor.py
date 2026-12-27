@@ -6,8 +6,9 @@ from time import monotonic, sleep
 
 from . import AdvisorError, DispatchTimeout, InvalidPlan, LeaseTimeout, StalePlan, UnstableFrame, ViewChanged
 from .planner import History, mergeable, price, validate
+from ..currency_wars_equipment import FULL_LOADOUT_ITEMS
 from .ports import (Backend, Check, EquipAttempt, EquipmentCheck, GardenRestoration, InvestmentCheck, ItemReceiptCheck,
-                    Journal, MultiView, RailRestoration, ReceiptReader, Restoration, Selection)
+                    Journal, MoveReceiptCheck, MultiView, RailRestoration, ReceiptReader, Restoration, Selection)
 from .protocol import Advice, Op
 from .snapshot import Snapshot
 from .telemetry import silent
@@ -192,6 +193,92 @@ def _item_inventory_consumed(op: Op, before: dict, state: Snapshot | None) -> bo
     return bool(product) and new == old - Counter(parts)
 
 
+def _occupancy(rows):
+    prefix = {"front": "F", "back": "R", "bench": "B"}
+    return {prefix.get(zone, "?") + str(index): (stars, gear) for zone, index, stars, gear in rows or ()}
+
+
+def _move_occupancy_matches(op, before, state):
+    """mv 在同节点 BOARD 下逐格占用、星级、装备与容量均吻合，但目标位肖像尚未被识别时为真。"""
+    if state is None or op.code != "mv" or before.get("page") != "BOARD" or state.page != "BOARD":
+        return False
+    if not before.get("stage") or state.stage != before["stage"]:
+        return False
+    src, dst = op.arg
+    old = next((p for p in before["pieces"] if p["slot"] == src), None)
+    if not old or src not in state.empty or dst in state.empty or any(p.slot == dst for p in state.pieces):
+        return False
+    if None in (state.gold, state.level, state.exp, before.get("gold"), before.get("level"), before.get("exp")):
+        return False
+    if (state.gold != before["gold"] or state.level != before["level"]
+            or list(state.exp) != list(before["exp"])):
+        return False
+    capacity = before.get("capacity")
+    delta = int(src[0] == "B") - int(dst[0] == "B")
+    if not capacity or not state.capacity or tuple(state.capacity) != (capacity[0] + delta, capacity[1]):
+        return False
+    prior, now = _occupancy(before.get("occupied")), _occupancy(state.occupied)
+    if prior.get(src) != (old["stars"], old["gear"]) or dst in prior:
+        return False
+    prior[dst] = prior.pop(src)
+    return now == prior
+
+
+def _equipment_elsewhere(op, before, state):
+    """对账专用：扣料与目标槽位均一致，但唯一增加的装备落在另一张卡上。"""
+    if op.code != "eq" or not _item_inventory_consumed(op, before, state):
+        return ""
+    item, slot = op.arg
+    if None in (state.gold, state.level, state.exp, before.get("gold"), before.get("level"), before.get("exp")):
+        return ""
+    if (state.gold != before["gold"] or state.level != before["level"]
+            or list(state.exp) != list(before["exp"])):
+        return ""
+    if (state.bag_space is not None and before.get("bag_space") is not None
+            and state.bag_space != before["bag_space"] + 1):
+        return ""
+    prefix = {"front": "F", "back": "R", "bench": "B"}
+    def occupied(rows):
+        result = {}
+        for zone, index, filled, gear in rows or ():
+            if filled:
+                result[prefix.get(zone, "?") + str(index)] = gear
+        return result
+    prior_occ, now_occ = occupied(before.get("occupied")), occupied(state.occupied)
+    if set(prior_occ) != set(now_occ) or slot not in now_occ or prior_occ[slot] is None or now_occ[slot] is None:
+        return ""
+    if prior_occ[slot] != now_occ[slot]:
+        return ""
+    changed = [(key, prior_occ[key], now_occ[key]) for key in prior_occ
+               if prior_occ[key] != now_occ[key]]
+    if len(changed) != 1 or changed[0][0] == slot:
+        return ""
+    other, before_gear, after_gear = changed[0]
+    if before_gear is None or after_gear is None:
+        return ""
+    prior = {p["slot"]: p for p in before["pieces"]}
+    current = {p.slot: p for p in state.pieces}
+    target_before, target_now = prior.get(slot), current.get(slot)
+    if (not target_before or not target_now or target_now.name != target_before["name"]
+            or target_now.stars != target_before["stars"] or target_now.gear != target_before["gear"]
+            or (target_before.get("portrait") and target_now.portrait
+                and target_now.portrait != target_before["portrait"])):
+        return ""
+    for piece in state.pieces:
+        old = prior.get(piece.slot)
+        if not old or piece.name != old["name"] or piece.stars != old["stars"]:
+            return ""
+        if old.get("portrait") and piece.portrait and piece.portrait != old["portrait"]:
+            return ""
+    # 装备高亮可让该卡暂时无法识别。可见时必须同名，不可见时只依赖逐格占用差异。
+    if other in prior and other in current and current[other].gear != after_gear:
+        return ""
+    if other not in prior and other in current:
+        return ""
+    expected = 3 if item in FULL_LOADOUT_ITEMS and before_gear == 0 else before_gear + 1
+    return other if after_gear == expected else ""
+
+
 def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=None, recovery_stage=None, panel=None,
              dispatch_reconcile=False):
     """两次连续一致的业务回执才落定。动画、旧帧或单次 OCR 漏读均不算成功。"""
@@ -200,6 +287,8 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
     unchanged_auto = 0
     item_consumed_streak = 0
     item_inspected = False
+    move_streak = 0
+    move_inspected = False
     refusal_frames = set()
 
     def progress(status, state=None):
@@ -268,6 +357,7 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
             previous = None
             unchanged_auto = 0
             item_consumed_streak = 0
+            move_streak = 0
             continue
         check()
         observed = before | {"_selection": evidence} if isinstance(evidence, Selection) else before
@@ -282,7 +372,12 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
             outcome = game.verify(op, observed, current)
         if outcome in ("verified", "partial") and current.facts() == before:
             outcome = "unknown"
-        if outcome == "partial" and op.code not in ("craft", "pick"):
+        other_slot = ""
+        if op.code == "eq" and outcome == "unknown" and current is not None:
+            other_slot = _equipment_elsewhere(op, before, current)
+            if other_slot:
+                outcome = "partial"
+        if outcome == "partial" and op.code not in ("craft", "pick", "eq"):
             outcome = "unknown"
         if ((op.code in ("xp", "eq", "craft") or (op.code == "pick" and recovery_stage is not None))
                 and outcome == "unknown" and _auto_no_effect_unchanged(op, before, current)):
@@ -322,12 +417,30 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
                         return "verified", inspected
         else:
             item_consumed_streak = 0
+        if (recovery_stage is None and not move_inspected and outcome == "unknown"
+                and isinstance(game, MoveReceiptCheck) and _move_occupancy_matches(op, before, current)):
+            move_streak += 1
+            if move_streak >= min(3, wait.polls):
+                move_inspected = True
+                inspected = game.inspect_move_receipt(op, before, check)
+                if inspected is not None:
+                    checked = game.verify(op, observed, inspected)
+                    if checked == "verified" and inspected.facts() != before:
+                        emit("receipt", op=op.code, tx=tx, status="verified", polls=index + 1,
+                             page=inspected.page, stage=inspected.stage,
+                             elapsed_ms=round((monotonic() - start) * 1000),
+                             trigger="detail_panel_move_verified", tier=3)
+                        return "verified", inspected
+        else:
+            move_streak = 0
         progress("candidate" if outcome != "unknown" else "unknown", current)
         if obs is not None:
             from .observation import receipt_projection
             key = (outcome, receipt_projection(op, before, obs))
         else:
             key = (outcome, current)
+        if other_slot:
+            key = (*key, other_slot)
         if outcome in ("verified", "no_effect", "partial") and previous == key:
             # 现场转场由本轮派发前后连续观察确认。重启后不能把另一个可辨认节点算作本次回执。
             if recovery_stage is not None and current.stage != recovery_stage:
@@ -335,8 +448,17 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
                 if not transition or (current.stage and not recovery_stage.startswith("choice/")
                                       and not current.stage.startswith("choice/")):
                     outcome = "unknown"
+            extra = {}
+            if op.code == "eq":
+                slot = op.arg[1]
+                target = next((p for p in current.pieces if p.slot == slot), None)
+                extra = dict(slot=slot, gear_before=next((p["gear"] for p in before["pieces"] if p["slot"] == slot), None),
+                             gear_now=target.gear if target else None,
+                             item_delta=current.inventory.count(op.arg[0]) - before["inventory"].count(op.arg[0]))
+                if outcome == "partial":
+                    extra["trigger"] = "eq_other_slot"
             emit("receipt", op=op.code, tx=tx, status=outcome, polls=index + 1, page=current.page,
-                 stage=current.stage, elapsed_ms=round((monotonic() - start) * 1000), tier=2)
+                 stage=current.stage, elapsed_ms=round((monotonic() - start) * 1000), **extra, tier=2)
             return outcome, current
         previous = key
     fields = {"trigger": _xp_diagnostic(before, current)} if op.code == "xp" else {}
@@ -368,6 +490,9 @@ def _recover_one(game: Backend, journal: Journal, match: str, check: Check, wait
         reason = "recover"
         if outcome == "no_effect" and record.reason.startswith("dispatch:"):
             reason = "recover:" + record.reason[len("dispatch:"):]
+        elif op.code == "eq" and outcome == "partial":
+            other = _equipment_elsewhere(op, record.before, current)
+            reason = f"recover:eq_other_slot:{other}" if other else "recover:eq_other_slot"
         journal.transition(record.id, outcome, after=current.facts(), reason=reason)
     return outcome
 
@@ -656,6 +781,9 @@ class Executor:
             reason = "selection_confirmed"
         if status == "no_effect" and isinstance(evidence, EquipAttempt) and evidence.refused:
             reason = "eq_condition_refused"
+        if op.code == "eq" and status == "partial":
+            other = _equipment_elsewhere(op, facts, state)
+            reason = f"eq_other_slot:{other}" if other else "eq_other_slot"
         mark(status, state, reason)
         if status == "verified" and hasattr(self.game, "commit_verified"):
             self.game.commit_verified(op)

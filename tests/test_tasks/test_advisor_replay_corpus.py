@@ -510,3 +510,291 @@ def test_r9t_runtime_filters_suppressed_craft_and_feeds_back_to_gemini(tmp_path)
             state={**seen["snapshot"].public_facts(), "receipts": list(seen["receipts"])},
         )
         assert "暂禁配方：光能电池+折叠小刀" in msg["prompt"]
+
+
+def test_equipment_elsewhere_positive_and_negative_cases(tmp_path):
+    from tasks.weekly.currency_advisor.executor import Executor, _equipment_elsewhere, _recover_one
+    from tasks.weekly.currency_advisor.ledger import Ledger
+
+    f1 = Piece("F1", "万敌", 1, 0, "F", portrait="11" * 32)
+    f2 = Piece("F2", "火花", 1, 0, "F", portrait="22" * 32)
+    f3 = Piece("F3", "海瑟音", 1, 0, "F", portrait="33" * 32)
+    before = Snapshot(
+        "1-3", 18, 84, 4, (0, 6), (4, 4),
+        (("front", 1, 1, 0), ("front", 2, 1, 0), ("front", 3, 1, 0)), None, None,
+        pieces=(f1, f2, f3),
+        inventory=("红钻", "折叠小刀", "冶金炉"),
+        tools=(("冶金炉", 2),),
+        bag_space=9, page="BOARD", allowed=("eq",),
+    )
+    after = replace(
+        before,
+        occupied=(("front", 1, 1, 0), ("front", 2, 1, 0), ("front", 3, 1, 1)),
+        pieces=(f1, f2),  # F3 temporarily unreadable due to equip glow
+        inventory=("折叠小刀", "冶金炉"),
+        bag_space=10,
+    )
+    op = Op("eq", ("红钻", "F1"))
+    assert _equipment_elsewhere(op, before.facts(), after) == "F3"
+
+    # Negatives (including exp=None crash guard!)
+    assert _equipment_elsewhere(op, before.facts(), replace(after, exp=None)) == ""
+    assert _equipment_elsewhere(op, before.facts(), replace(after, gold=17)) == ""
+    assert _equipment_elsewhere(op, before.facts(), replace(after, bag_space=9)) == ""
+    assert _equipment_elsewhere(op, before.facts(), replace(
+        after, occupied=(("front", 1, 1, 1), ("front", 2, 1, 0), ("front", 3, 1, 1))
+    )) == ""
+    assert _equipment_elsewhere(op, before.facts(), replace(
+        after, occupied=(("front", 1, 1, 0), ("front", 2, 1, 1), ("front", 3, 1, 1))
+    )) == ""
+    assert _equipment_elsewhere(op, before.facts(), replace(
+        after, pieces=(replace(f1, portrait="99" * 32), f2)
+    )) == ""
+    assert _equipment_elsewhere(op, before.facts(), replace(
+        after, inventory=("红钻", "折叠小刀", "冶金炉")
+    )) == ""
+
+    # Recover sets reason="recover:eq_other_slot:F3"
+    with Ledger(tmp_path / "eq_rec", "scope") as db:
+        tx = db.plan("m1", "1-3", 10, op.wire(), before.facts())
+        db.transition(tx, "attempted")
+        db.transition(tx, "unknown", reason="observation")
+
+        class Game:
+            def read(self):
+                return after
+
+            def verify(self, _op, _b, _a):
+                return "unknown"
+
+        assert _recover_one(Game(), db, "m1", lambda: None, Wait(0, 0, 5)) == "partial"
+        assert db.history("m1", "1-3")[-1].reason == "recover:eq_other_slot:F3"
+
+    # Live execution converges to partial with reason="eq_other_slot:F3"
+    with Ledger(tmp_path / "eq_live", "scope") as db:
+        class LiveGame:
+            def __init__(self):
+                self.sent = False
+
+            def read(self):
+                return after if self.sent else before
+
+            def dispatch(self, _op, _b, _c):
+                self.sent = True
+                return None
+
+            def verify(self, _op, _b, _a):
+                return "unknown"
+
+        res = Executor(LiveGame(), db, "m1", lambda: None, wait=Wait(0, 0, 5))._step(op, before, 11, 0, 0)
+        assert res.status == "partial"
+        assert db.history("m1", "1-3")[-1].reason == "eq_other_slot:F3"
+
+
+def test_roster_identify_disambiguates_same_name_multi_copy():
+    import numpy as np
+    from tasks.weekly import currency_wars_ui as ui
+    from tasks.weekly.currency_advisor.edge_board import Roster
+
+    roster = Roster()
+    roster.stage = "2-1"
+    m_sw1 = np.full((61, 60, 3), 10, dtype=np.uint8)
+    m_sw2 = np.full((61, 60, 3), 20, dtype=np.uint8)
+    m_ls = np.full((61, 60, 3), 30, dtype=np.uint8)
+    u_sw1 = Piece("B1", "银狼LV.999", 1, 0, "FR", cost=3, portrait="aa" * 32)
+    u_sw2 = Piece("B2", "银狼LV.999", 1, 0, "FR", cost=3, portrait="bb" * 32)
+    u_ls = Piece("B3", "灵砂", 1, 0, "FR", cost=3, portrait="cc" * 32)
+    roster.entries = {"B1": (u_sw1, m_sw1), "B2": (u_sw2, m_sw2), "B3": (u_ls, m_ls)}
+
+    slot = ui.Slot("front", 0, (745, 405), True)
+    slot_b1 = ui.Slot("bench", 0, (420, 880), False)
+    slot_b2 = ui.Slot("bench", 1, (540, 880), True)
+    slot_b3 = ui.Slot("bench", 2, (660, 880), True)
+
+    def make_frame(ls_score):
+        def score_fn(_pt, mark):
+            val = int(mark[0, 0, 0])
+            return 0.94 if val in (10, 20) else ls_score
+
+        return SimpleNamespace(
+            stage="2-1",
+            page=ui.Page.BOARD,
+            shop_open=False,
+            preparation_banner=False,
+            locked_bench_slots=(),
+            slots=lambda: (slot, slot_b1, slot_b2, slot_b3),
+            field_count_matches=lambda s: True,
+            card_stars=lambda s, separate_glow=True: 1,
+            card_equipment=lambda s: 0,
+            card_cost=lambda s: 3,
+            slot_portrait_matches=lambda pt, mark: True,
+            slot_portrait_score=score_fn,
+        )
+
+    # Two same-name copies scoring 0.94 vs other name 0.78 -> picks 银狼LV.999
+    picked = roster.identify(make_frame(0.78), slot)
+    assert picked is not None and picked.name == "银狼LV.999"
+    # Negative: other name too close (0.86, gap 0.08 < 0.12) -> None
+    assert roster.identify(make_frame(0.86), slot) is None
+
+
+def test_matches_cross_zone_front_back_live_and_negative():
+    import numpy as np
+    from tasks.weekly import currency_wars_ui as ui
+    from tasks.weekly.currency_advisor.edge_board import _matches
+
+    # Non-uniform textured portrait mark (61x60x3) with distinct inner face (46x48)
+    rng = np.random.default_rng(7)
+    base_mark = rng.integers(30, 220, size=(61, 60, 3), dtype=np.uint8)
+    # Place exact face inside a 96x92 canvas
+    canvas = np.zeros((96, 92, 3), dtype=np.uint8)
+    canvas[25:71, 22:70] = base_mark[1:47, 6:54]
+    noise_canvas = rng.integers(0, 255, size=(96, 92, 3), dtype=np.uint8)
+
+    unit_f4 = Piece("F4", "瓦尔特", 1, 0, "FR", cost=1, portrait="aa" * 32)
+    slot_r1 = ui.Slot("back", 0, (605, 667), True)
+    fr_match = SimpleNamespace(
+        page=ui.Page.BOARD,
+        slot_portrait_matches=lambda pt, mark: False,
+        crop=lambda area: canvas,
+    )
+    fr_miss = SimpleNamespace(
+        page=ui.Page.BOARD,
+        slot_portrait_matches=lambda pt, mark: False,
+        crop=lambda area: noise_canvas,
+    )
+    assert _matches(fr_match, slot_r1, unit_f4, base_mark) is True
+    assert _matches(fr_miss, slot_r1, unit_f4, base_mark) is False
+
+
+def test_equip_waypoints_and_timed_drag_preserve_duration(monkeypatch):
+    from unittest.mock import Mock
+    from tasks.weekly.currency_advisor import edge_input as cdp_input
+    from tasks.weekly.currency_advisor.edge_items import _equip_waypoints
+
+    # Front & back long drags get corridor waypoints; F4 / bench / craft stay None.
+    assert _equip_waypoints((1844, 248), (745, 405)) == ((1500, 240), (745, 240))
+    assert _equip_waypoints((1844, 248), (605, 667)) == ((1500, 545), (605, 545))
+    assert _equip_waypoints((1844, 248), (1170, 405)) is None
+    assert _equip_waypoints((1844, 248), (745, 850)) is None
+    assert _equip_waypoints((1844, 248), (1844, 325)) is None
+
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr(cdp_input, "time", SimpleNamespace(
+        monotonic=lambda: clock.now,
+        sleep=lambda s: setattr(clock, "now", clock.now + s),
+    ))
+    monkeypatch.setattr(cdp_input.pause_ctl, "check_stop", lambda: None)
+    events = []
+    game = SimpleNamespace(execute_cdp_cmd=lambda _, ev: events.append(ev.copy()))
+    handler = cdp_input.CdpInput(game, Mock())
+    timing = cdp_input.DragTiming(0.02, 0.03, 0.04, 0.2, 0.05, 0.06)
+    with cdp_input.drag_timing(timing, waypoints=((1500, 240), (745, 240))):
+        assert handler.mouse_drag(1844, 248, 745, 405)
+    assert clock.now == pytest.approx(sum(vars(timing).values()))
+    pressed = next(i for i, e in enumerate(events) if e["type"] == "mousePressed")
+    drag_moves = [e for e in events[pressed + 1:-1] if e["type"] == "mouseMoved"]
+    assert any(abs(e["y"] - 240) <= 2 for e in drag_moves)
+    assert events[-1]["type"] == "mouseReleased" and (events[-1]["x"], events[-1]["y"]) == (745, 405)
+
+    # Reward orb via mode remains untouched
+    events.clear()
+    clock.now = 0.0
+    with cdp_input.drag_timing(timing, via=(100, 200), waypoints=((1500, 240),)):
+        assert handler.mouse_drag(50, 50, 300, 300)
+    xs_ys = [(e["x"], e["y"]) for e in events if e["type"] == "mouseMoved" and e["buttons"] == 1]
+    assert (100, 200) in xs_ys and all(y != 240 for _, y in xs_ys)
+
+
+def test_move_receipt_check_tier3_fallback_and_zero_click_recover():
+    from tasks.weekly.currency_advisor.edge_board import receipt as move_receipt
+
+    before = {
+        "page": "BOARD",
+        "stage": "1-6",
+        "gold": 24,
+        "level": 5,
+        "exp": [4, 20],
+        "capacity": [4, 5],
+        "empty": ["R1"],
+        "occupied": [["front", 4, 1, 0]],
+        "pieces": [{"slot": "F4", "name": "瓦尔特", "stars": 1, "gear": 0, "roles": "FR", "portrait": "aa" * 32}],
+    }
+    unmatched = Snapshot(
+        "1-6", 24, 90, 5, (4, 20), (4, 5),
+        (("back", 1, 1, 0),), None, None,
+        pieces=(), empty=("F4",), page="BOARD",
+    )
+    inspected_ok = replace(
+        unmatched,
+        pieces=(Piece("R1", "瓦尔特", 1, 0, "FR", portrait="aa" * 32),),
+    )
+
+    class MoveGame:
+        def __init__(self, result):
+            self.result = result
+            self.inspected = 0
+
+        def read(self):
+            return unmatched
+
+        def verify(self, op, b, a):
+            return move_receipt(op, b, a)
+
+        def inspect_move_receipt(self, op, b, check):
+            self.inspected += 1
+            return self.result
+
+    op = Op("mv", ("F4", "R1"))
+    events = []
+    g_ok = MoveGame(inspected_ok)
+    st, snap = _observe(g_ok, op, before, lambda: None, Wait(0, 0, 5),
+                        emit=lambda ev, **kw: events.append((ev, kw)))
+    assert st == "verified" and g_ok.inspected == 1
+    assert any(ev == "receipt" and kw.get("tier") == 3 and kw.get("trigger") == "detail_panel_move_verified" for ev, kw in events)
+
+    # Negative: detail mismatch -> stays unknown
+    g_bad = MoveGame(None)
+    st2, _ = _observe(g_bad, op, before, lambda: None, Wait(0, 0, 5))
+    assert st2 == "unknown" and g_bad.inspected == 1
+
+    # Negative: recovery_stage set -> zero detail clicks!
+    g_rec = MoveGame(inspected_ok)
+    st3, _ = _observe(g_rec, op, before, lambda: None, Wait(0, 0, 5), recovery_stage="1-6")
+    assert st3 == "unknown" and g_rec.inspected == 0
+
+
+def test_advisor_metrics_readonly_summary(tmp_path):
+    import sqlite3
+    import sys
+    sys.path.insert(0, str(tmp_path))
+    from scripts import advisor_metrics
+
+    db_path = tmp_path / "ledger.sqlite3"
+    con = sqlite3.connect(str(db_path))
+    con.execute("CREATE TABLE records (id INTEGER PRIMARY KEY, match TEXT, stage TEXT, turn INTEGER, action TEXT, status TEXT, reason TEXT)")
+    con.executemany(
+        "INSERT INTO records VALUES (?,?,?,?,?,?,?)",
+        [
+            (1, "m1", "1-1", 1, '{"b":1}', "verified", ""),
+            (2, "m1", "1-1", 2, '{"mv":["B1","F1"]}', "verified", "recover"),
+            (3, "m1", "1-2", 3, '{"b":2}', "verified", "operator_confirmed_applied: manual"),
+            (4, "m1", "1-3", 4, '{"eq":["红钻","F1"]}', "partial", "recover:eq_other_slot:F3"),
+            (5, "m1", "1-4", 5, '{"craft":["a","b","F1"]}', "no_effect", "craft_drag_prompt:popup_absent"),
+        ],
+    )
+    con.commit()
+    con.close()
+
+    rows = advisor_metrics.load_ledger_readonly(db_path)
+    summary = advisor_metrics.summarize_records(rows)
+    agg = summary["aggregate"]
+    assert agg["total_txs"] == 5
+    assert agg["verified"] == 3
+    assert agg["auto_verified"] == 2
+    assert agg["recover_count"] == 2
+    assert agg["manual_interventions"] == 1
+    assert agg["partial"] == 1
+    assert agg["blocks"] == 3
+    assert agg["blocks_per_100_tx"] == 60.0
+    assert "Match m1" in advisor_metrics.format_report(db_path, summary)

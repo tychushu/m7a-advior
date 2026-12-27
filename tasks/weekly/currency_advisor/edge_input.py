@@ -64,11 +64,11 @@ class _DragUnavailable(Exception):
 
 
 @contextmanager
-def drag_timing(timing: DragTiming, *, via=None):
+def drag_timing(timing: DragTiming, *, via=None, waypoints=None):
     """在当前执行上下文中启用分段拖拽。"""
     if not isinstance(timing, DragTiming):
         raise TypeError("timing 必须为 DragTiming")
-    token = _drag_timing.set((timing, via))
+    token = _drag_timing.set((timing, via, tuple(waypoints) if waypoints else None))
     try:
         yield
     finally:
@@ -137,7 +137,7 @@ class CdpInput(BaseCdpInput):
         if config is None:
             return super().mouse_drag(start_x, start_y, end_x, end_y, duration, end_pause, repeats)
 
-        timing, via = config
+        timing, via, waypoints = config
 
         def dispatch(event_type, buttons):
             self.cloud_game.execute_cdp_cmd("Input.dispatchMouseEvent", {
@@ -152,12 +152,12 @@ class CdpInput(BaseCdpInput):
 
         try:
             for _ in range(repeats):
-                self._timed_drag(start_x, start_y, end_x, end_y, timing, dispatch, via)
+                self._timed_drag(start_x, start_y, end_x, end_y, timing, dispatch, via, waypoints)
             return True
         except _DragUnavailable:
             return False
 
-    def _timed_drag(self, start_x, start_y, end_x, end_y, timing, dispatch, via):
+    def _timed_drag(self, start_x, start_y, end_x, end_y, timing, dispatch, via, waypoints=None):
         def check():
             pause_ctl.check_stop()
             if not self._has_driver() or input_deadline_reached(time.monotonic()):
@@ -184,13 +184,15 @@ class CdpInput(BaseCdpInput):
                 return
             while True:
                 check()
-                progress = min(1.0, (time.monotonic() - started) / seconds) if seconds else 1.0
+                elapsed = time.monotonic() - started
+                progress = min(1.0, elapsed / seconds) if seconds else 1.0
                 self.last_x = round(x1 + (x2 - x1) * progress)
                 self.last_y = round(y1 + (y2 - y1) * progress)
                 dispatch("mouseMoved", buttons)
-                if progress >= 1:
+                remaining = seconds - elapsed
+                if progress >= 1 or remaining <= 1e-9:
                     return
-                time.sleep(min(1 / 60, max(0, seconds - (time.monotonic() - started))))
+                time.sleep(min(1 / 60, remaining))
 
         approach = time.monotonic()
         try:
@@ -212,7 +214,16 @@ class CdpInput(BaseCdpInput):
             if via is not None:
                 mid_x, mid_y = via
             move(start_x, start_y, mid_x, mid_y, timing.start_drag, 1)
-            move(mid_x, mid_y, end_x, end_y, timing.move, 1)
+            if waypoints and via is None:
+                # 绕开无关卡牌热区的折线路径，总拖动时长不变。
+                path = [(mid_x, mid_y), *waypoints, (end_x, end_y)]
+                legs = list(zip(path, path[1:]))
+                lengths = [math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in legs]
+                total = sum(lengths) or 1.0
+                for (a, b), length in zip(legs, lengths):
+                    move(a[0], a[1], b[0], b[1], timing.move * length / total, 1)
+            else:
+                move(mid_x, mid_y, end_x, end_y, timing.move, 1)
             wait(timing.end_hold)
         finally:
             dispatch("mouseReleased", 0)

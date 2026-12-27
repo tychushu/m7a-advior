@@ -2,6 +2,32 @@
 
 实机 Agent 请从 `main` 拉取下列修复后继续 `v4-live-02`。日志包与上传要求见 [日志索引](README.md)。开发 Agent 仅保留当前待实机闭环的记录；已解决的历史记录（`R4`–`R9a`）已清理，需要追溯可查看 git 历史。
 
+## P0/P1/P2 可靠性与无人值守专项优化（`14c3fa0e` 之后，准备新一轮完整测试）
+
+- 基于 `14c3fa0e` 与真实账本只读统计（`scripts/advisor_metrics.py`），集中落地 P0/P1/P2 改进并清理已闭环旧日志包 `R9t`–`R9w`（保留 `R9x_*.zip`）。**无需重载 Chrome 扩展**。
+- **P0 修复**：
+  1. **加固并提交 `_equipment_elsewhere()`**（`executor.py`、`entry.py`、`match.py`）：补齐 `gold`/`level`/`exp` 判空守卫与 `bag_space`/`portrait` 校验；允许在线执行和 `recover` 在连续两帧完全一致（含相同 `other_slot`）时核销为 `partial`，落盘原因分别保留 `eq_other_slot:<slot>` / `recover:eq_other_slot:<slot>`，避免 `tx568` 类误落邻卡的交易丢失可追溯信息或因 `exp=None` 触发 `TypeError`。
+  2. **修复 `Roster.identify()` 同名多卡肖像消歧**（`edge_board.py`）：改为按 `unit.name` 聚合最高分后再比较 Top-1 / Top-2 差值（`>= 0.85` 且分差 `>= 0.12`），消除持有同名双卡时差值为 `0` 导致消歧失效的问题。
+- **P1 增强**：
+  3. **长距离装备折线安全拖拽**（`edge_input.py`、`adapter.py`、`edge_items.py`）：新增 `waypoints` 支持（总拖动时长按欧氏距离等比分配，不增加耗时），仅对右侧背包/工具栏（`x >= 1650`）拖往左侧前/后台卡（`x < 1120, y < 760`）绕行卡牌上方（`y=240`）或行间空隙（`y=545`），降低跨屏拖拽滞后误挂邻卡（`tx568` 类）风险；修复 `_timed_drag` 浮点残差边界（`remaining <= 1e-9`）。
+  4. **前后台跨区肖像匹配**（`edge_board.py`）：`_matches()` 支持 `front ↔ back` 跨区多尺度匹配（仍维持 `>= 0.78` 严阈值），改善 `tx485`（`F4 → R1`）类重连或移动后的被动识别。
+  5. **`mv` 第 3 级只读详情兜底**（`ports.py`、`edge_board.py`、`adapter.py`、`executor.py`）：新增 `MoveReceiptCheck` / `inspect_slot_identity()`；仅在线执行模式且连续 3 polls 逐格占用、星级、装备与容量完全吻合时，只读打开一次目标详情核对姓名并立即关闭（`tier=3`, `trigger=detail_panel_move_verified`）。纯 `recover` 仍保持 100% 零点击。
+- **P2 工程化**：
+  6. **S2 装备模板完整性门禁**：`tests/test_tasks/test_advisor_inventory.py` 新增 `test_all_s2_recipe_and_basic_equipment_have_icon_templates()`，静态核对 `BASIC | FULL_LOADOUT_ITEMS | RECIPES | A820_RECIPES` 共 **50** 件物品全部覆盖（缺失 `0`）。
+  7. **扩展离线回放库与量化指标脚本**：`scripts/replay_r9_corpus.py` 新增 `R9x`（`tx465`、`F4` Sobel 双装备计数、`tx510` 反卫星狙击枪）及 `tx568` 实图验证；新增只读账本统计脚本 `scripts/advisor_metrics.py`（`?mode=ro`）。
+- **离线验证与基线指标**：
+  - 全量 pytest：**`2218 passed in 44.21s`**（`0 failed`）。
+  - R9 离线回放库 `scripts/replay_r9_corpus.py`：**`22/22 passed`**（`ReceiptReader` 较 3 帧 `EdgeReader` **3.07× 加速**）。
+  - `scripts/advisor_metrics.py` 当前基线（584 笔）：
+    - `v4-live-01`（`tx1–266`）：`auto_verified_rate=93.23%`, `blocks/100tx=12.03`, `manual=2`
+    - `v4-live-02/72b1`（`tx267–454`）：`auto_verified_rate=94.15%`, `blocks/100tx=9.04`, `manual=0`
+    - `v4-live-02/ae8e`（`tx455–555`）：`auto_verified_rate=89.11%`, `blocks/100tx=5.94`, `manual=4`
+    - `v4-live-02/6729`（`tx556–584`）：`auto_verified_rate=96.55%`, `blocks/100tx=3.45`, `manual=0`
+- **执行 Agent 下一步指引（新一轮完整测试）**：
+  1. 拉取最新 `main`（**无需重载 Chrome 扩展**）；
+  2. 如沿用当前 `v4-live-02/6729` 局（`1-7` 停在 `pending=[]`），先核对状态；若开新一轮完整无人干预测试，使用 `M7A_ADVISOR_MODE=execute` 并配合原 `M7A_ADVISOR_SCOPE=main`、`M7A_ADVISOR_MATCH=v4-live-02`（或按用户指定新 match）；
+  3. 跑完后使用 `scripts/advisor_metrics.py` 对比 `blocks/100tx`、`auto_verified_rate` 与 `manual`，并留意日志中的 `eq_other_slot`、`detail_panel_move_verified` 及跨屏装备拖拽落点。
+
 ## R9x 联调补丁复核与修复（已战败结算，无待续交易）
 
 - [日志索引](README.md) 对应 `556f59ee`。本轮使用 `2975c66b` 加现场补丁。tx455–555 中有五笔人工核对，最终 2-5 战败，无待决交易。不能据此认定全程无人干预。

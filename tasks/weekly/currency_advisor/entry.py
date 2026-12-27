@@ -98,6 +98,8 @@ def run(control, log, limit=None, *, owner=None, takeover=True, weekly=False, lo
             if status == "partial" and pending and "pick" in pending.action:
                 raise AdvisorError("已核实事件预选，尚未确认提交，请重新授权原选项")
             if status == "partial":
+                if pending and "eq" in pending.action:
+                    raise AdvisorError("已确认装备扣料并落在其他卡位，已记录实际盘面，请重新规划穿戴")
                 raise AdvisorError("已确认合成成功，装备仍在背包。已记录扣料，请重新规划穿戴")
             if status == "unknown":
                 raise AdvisorError("证据不足，保留交易锁。请核对账号、对局与原页面")

@@ -297,7 +297,59 @@ def main() -> int:
                     f"pending={db_copy.pending()}, blocked_f2={blocked_f2}, blocked_r2={blocked_r2}, cleared={cleared}",
                 )
 
-    # 10. Per-poll latency benchmark: 3-frame EdgeReader vs 1-frame ReceiptReader
+    # 10. R9x & tx568 real screenshots (skip gracefully if absent)
+    def _has_shot(filename: str) -> bool:
+        return (SHOTS / filename).exists()
+
+    if _has_shot("error_2026-12-26_21-23-50_331721.png"):
+        fr_465 = _load_frame("error_2026-12-26_21-23-50_331721.png")
+        st_465 = adapter.read_visible(fr_465)
+        check(
+            "R9x_tx465_shop_hp_none_and_march7th",
+            st_465.page == "SHOP" and st_465.hp is None
+            and any(c.name == "三月七" for c in st_465.shop or ()),
+            f"hp={st_465.hp}, shop={[(c.column, c.name) for c in st_465.shop or ()]}",
+        )
+
+    if _has_shot("error_2026-12-26_22-24-41_734430.png"):
+        fr_f4 = _load_frame("error_2026-12-26_22-24-41_734430.png")
+        f4_slot = next(s for s in fr_f4.slots() if s.zone == "front" and s.index == 3)
+        g_f4 = fr_f4.card_equipment(f4_slot)
+        check("R9x_sobel_dual_equipment_F4_2", g_f4 == 2, f"gear={g_f4}")
+
+    if _has_shot("error_2026-12-26_22-30-23_842903.png"):
+        fr_510 = _load_frame("error_2026-12-26_22-30-23_842903.png")
+        inv_510 = [name for _, name in edge_items.inventory(fr_510)]
+        check("R9x_tx510_ant_satellite_recognized", "反卫星狙击枪" in inv_510, f"inv={inv_510}")
+
+    if _has_shot("error_2026-12-27_00-21-39_655861.png") and real_db.exists():
+        import json as _json
+        import sqlite3 as _sqlite3
+        from tasks.weekly.currency_advisor import edge_board as _eb
+        from tasks.weekly.currency_advisor.executor import _equipment_elsewhere
+
+        con_ro = _sqlite3.connect(real_db.resolve().as_uri() + "?mode=ro", uri=True)
+        try:
+            row_568 = con_ro.execute("SELECT before_state FROM records WHERE id=568").fetchone()
+        finally:
+            con_ro.close()
+        if row_568 is not None:
+            before_568 = _json.loads(row_568[0])
+            fr_568 = _load_frame("error_2026-12-27_00-21-39_655861.png")
+            r_568 = _eb.Roster()
+            r_568.restore(before_568)
+            obs_568 = read_partial_frame(fr_568, Op("eq", ("红钻", "F1")), before_568, roster=r_568)
+            other_568 = _equipment_elsewhere(Op("eq", ("红钻", "F1")), before_568, obs_568.snapshot)
+            neg_568 = _equipment_elsewhere(
+                Op("eq", ("红钻", "F1")), before_568, replace(obs_568.snapshot, gold=17)
+            )
+            check(
+                "tx568_eq_elsewhere_detects_F3_and_rejects_bad_gold",
+                other_568 == "F3" and neg_568 == "",
+                f"other={other_568!r}, neg={neg_568!r}",
+            )
+
+    # 11. Per-poll latency benchmark: 3-frame EdgeReader vs 1-frame ReceiptReader
     reader_3x = EdgeReader(lambda: _load_frame("error_2026-12-26_04-37-41_439988.png"))
     backend_1x = EdgeBackend(None, lambda: _load_frame("error_2026-12-26_04-37-41_439988.png"))
     t0 = time.perf_counter()

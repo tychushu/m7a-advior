@@ -180,3 +180,18 @@ def test_r9x_live_rifle_matches_exact_product_not_unknown():
 
     icon = ui.template("screen/currency_wars/s2_live_ant_satellite.png")
     assert ui.equipment_name(icon, a820=True) == "反卫星狙击枪"
+
+
+def test_all_s2_recipe_and_basic_equipment_have_icon_templates():
+    from tasks.weekly import currency_wars_equipment as eq
+    from tasks.weekly import currency_wars_ui as ui
+
+    patterns = dict(ui._equipment_icon_patterns())
+    covered = set(ui.ITEMS) | set(patterns)
+    expected = set(eq.BASIC) | set(eq.FULL_LOADOUT_ITEMS) | set(eq.RECIPES.values()) | set(ui.A820_RECIPES.values())
+    for pair in (*eq.RECIPES, *ui.A820_RECIPES):
+        expected.update(pair)
+    missing = sorted(expected - covered)
+    assert missing == [], f"Missing equipment icon templates: {missing}"
+    for name, arts in patterns.items():
+        assert arts and all(art.size > 0 for art in arts), f"Empty template for {name}"

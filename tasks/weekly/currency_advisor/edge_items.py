@@ -160,6 +160,26 @@ def _locate_items(frame, names):
     return located
 
 
+def _equip_waypoints(src, dst):
+    """右侧背包/工具栏到远端前后台卡的长拖动：经卡牌上方或行间空隙从正上方/正前方接近目标。
+
+    直线会横贯右侧卡牌。释放前的滞后位置会落在邻卡上，折线让滞后位置仍在目标列的空隙。
+    """
+    if src[0] < 1650 or dst[0] >= 1120 or dst[1] >= 760:
+        return None
+    if dst[1] < 520:
+        return ((1500, 240), (dst[0], 240))
+    return ((1500, 545), (dst[0], 545))
+
+
+def _drag_equip(io, src, dst):
+    waypoints = _equip_waypoints(src, dst)
+    if waypoints:
+        io.drag(src, dst, waypoints=waypoints)
+    else:
+        io.drag(src, dst)
+
+
 def _points(frame, names):
     return [point for _, point, _ in _locate_items(frame, names)]
 
@@ -232,7 +252,7 @@ def send(op, before, frame, io):
         else:
             raise NotSent("未知工具")
         io.check()
-        io.drag(tool[1], target.point)
+        _drag_equip(io, tool[1], target.point)
         return
     if piece.gear >= 3:
         raise NotSent("目标装备已满")
@@ -245,7 +265,7 @@ def send(op, before, frame, io):
         attempt = (EquipAttempt() if hasattr(frame, "equipment_refused")
                    and not frame.equipment_refused() else None)
         io.check()
-        io.drag(point, target.point)
+        _drag_equip(io, point, target.point)
         return attempt
     parts = args[:-1]
     result = next((name for a, b, name in before.recipes if sorted((a, b)) == sorted(parts)), None)
@@ -386,7 +406,7 @@ def send(op, before, frame, io):
         raise DispatchTimeout("成品已合成，穿戴位置未确认", stage="craft_equip_drag",
                               diagnostic="product_unlocated") from error
     io.check()
-    io.drag(point, target.point)
+    _drag_equip(io, point, target.point)
 
 
 def receipt(op, before, after):

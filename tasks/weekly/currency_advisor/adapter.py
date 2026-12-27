@@ -15,7 +15,7 @@ from . import edge_board, edge_choices, edge_events, edge_items
 from .backend import Binding, BoundBackend, economic_receipt
 from .executor import NotSent
 from .perception import repair_experience, verify_hp
-from .snapshot import Snapshot
+from .snapshot import Piece, Snapshot
 from .telemetry import silent
 
 
@@ -255,7 +255,7 @@ class EdgeInput:
         return (self._slow_park is not None and monotonic() - self._slow_park < 10
                 and (self.device.last_x, self.device.last_y) == (12, 12))
 
-    def drag(self, src, dst, check, *, via=None):
+    def drag(self, src, dst, check, *, via=None, waypoints=None):
         from .edge_input import drag_timing
         from .edge_input import input_guard
 
@@ -270,7 +270,7 @@ class EdgeInput:
             self.park(check)
         self._parked = False
         self._slow_park = None
-        with drag_timing(self.timing, via=via), input_guard(check):
+        with drag_timing(self.timing, via=via, waypoints=waypoints), input_guard(check):
             check()
             try:
                 if self.device.mouse_drag(*src, *dst) is False:
@@ -375,7 +375,10 @@ class Interaction:
     def click(self, point):
         self._send("click", self.device.click, point)
 
-    def drag(self, start, end):
+    def drag(self, start, end, *, waypoints=None):
+        if waypoints and isinstance(self.device, EdgeInput):
+            self._send("drag", lambda s, e, check: self.device.drag(s, e, check, waypoints=waypoints), start, end)
+            return
         self._send("drag", self.device.drag, start, end)
 
     def slot(self, frame, key):
@@ -602,6 +605,38 @@ class EdgeBackend(BoundBackend):
 
     def restore_garden(self, target):
         self._garden_target = target
+
+    def inspect_move_receipt(self, op, before, check):
+        if self.device is None or op.code != "mv" or before.get("page") != "BOARD":
+            return None
+        src, dst = op.arg
+        old = next((p for p in before["pieces"] if p["slot"] == src), None)
+        if not old:
+            return None
+        io = Interaction(self.device, self.reader.capture, self.roster, check, emit=self.emit)
+        try:
+            frame = io.frame()
+            if frame.page != ui.Page.BOARD or frame.stage != before["stage"]:
+                return None
+            matched, closed = edge_board.inspect_slot_identity(io, frame, dst, old["name"])
+            if not matched or closed is None:
+                return None
+            state = self.reader.decode(closed)
+        except (AdvisorError, UnstableFrame, ViewChanged):
+            return None
+        zones = {"F": "front", "R": "back", "B": "bench"}
+        occupied = {(z, i): (s, g) for z, i, s, g in state.occupied or ()}
+        row = occupied.get((zones[dst[0]], int(dst[1:])))
+        if (state.page != "BOARD" or state.stage != before["stage"] or src not in state.empty
+                or dst in state.empty or row != (old["stars"], old["gear"])):
+            return None
+        piece = Piece(dst, old["name"], old["stars"], old["gear"], old.get("roles", ""), None,
+                      tuple(old.get("equipment", ())), old.get("cost"), old.get("portrait", ""))
+        slot = edge_board.available(closed).get(dst)
+        if slot is not None and slot.occupied:
+            self.roster.entries[dst] = (piece, closed.slot_mark(slot.point))
+        pieces = tuple(p for p in state.pieces if p.slot != dst) + (piece,)
+        return replace(state, pieces=pieces)
 
     def read_investment_check(self):
         def decode(frame):
