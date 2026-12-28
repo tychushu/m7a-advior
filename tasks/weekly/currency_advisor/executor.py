@@ -18,6 +18,10 @@ class NotSent(AdvisorError):
     """仅供后端在确定还没有派发任何相关输入时抛出。"""
 
 
+class DispatchChanged(NotSent):
+    """最后一次读图已变化，尚未进入动作处理器。"""
+
+
 @dataclass(frozen=True)
 class Wait:
     grace: float = 0.35
@@ -289,6 +293,7 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
     item_inspected = False
     move_streak = 0
     move_inspected = False
+    market_checked = False
     refusal_frames = set()
 
     def progress(status, state=None):
@@ -351,7 +356,11 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
                 current = obs.snapshot
             else:
                 current = game.read()
-        except UnstableFrame:
+        except UnstableFrame as exc:
+            if (exc.diagnosis == "move_black_market" and op.code == "mv" and recovery_stage is None
+                    and not market_checked and hasattr(game, "dismiss_move_market")):
+                market_checked = True
+                game.dismiss_move_market(before, check)
             progress("unstable")
             refusal_frames.clear()
             previous = None
@@ -729,8 +738,10 @@ class Executor:
             raise
         try:
             evidence = self.game.dispatch(op, before, self.check)
-        except NotSent:
+        except NotSent as exc:
             mark("rejected", reason="not_sent")
+            if isinstance(exc, DispatchChanged) and not self.journal.interrupted_swap():
+                raise ViewChanged("派发前画面已变化，重新规划") from exc
             raise
         except DispatchTimeout as error:
             substage = error.stage

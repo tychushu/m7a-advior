@@ -79,8 +79,9 @@ def run(control, log, limit=None, *, owner=None, takeover=True, weekly=False, lo
         if mode != "recover":
             full = not takeover or mode == "resume"
             plans = os.getenv("M7A_ADVISOR_MAX_PLANS", "12" if full else "1")
-            if not plans.isdecimal() or len(plans) > 2 or not 1 <= int(plans) <= 12:
-                raise AdvisorError("请将 M7A_ADVISOR_MAX_PLANS 设为 1 到 12 的整数")
+            maximum = 24 if full else 12
+            if not plans.isdecimal() or len(plans) > 2 or not 1 <= int(plans) <= maximum:
+                raise AdvisorError(f"请将 M7A_ADVISOR_MAX_PLANS 设为 1 到 {maximum} 的整数")
             if full:
                 kind = "resume" if takeover else "weekly" if weekly else "loop" if loop else "single"
                 return _run_match(owner, control, log, limit, journal, match, kind, int(plans), advisor, kb, stats)

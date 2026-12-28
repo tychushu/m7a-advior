@@ -139,6 +139,8 @@ M7A_ADVISOR_SOCKET=/path/to/advisor.sock uv run python -m tasks.weekly.currency_
 
 单节点接管默认只执行一份计划。设置 `M7A_ADVISOR_MAX_PLANS` 大于 1 后，Edge 可在确认购买成功后收起商店并重新读取棋盘，也可在同一节点重选后、补给多选尚未选满时或选定主角后继续询问。每份计划都单独校验。未获得新的计划时停止操作。不会支付重选费用或确认替换已有光环。
 
+整局及 resume 可显式设为 1 到 24，默认 12。参数作用于每个节点，3-7 会向顾问提供含本轮在内的剩余计划数。提高上限可能增加网页请求量。单节点接管仍限 1 到 12。
+
 ## 外部知识库接口
 
 默认关闭。需要时用 `M7A_ADVISOR_KB_DIR` 指向包含 `starrail_cw_notebook_kb.md` 和 `s2add.md` 的目录，或者同时指定 `M7A_ADVISOR_EVENTS_KB` 和 `M7A_ADVISOR_ENCOUNTERS_KB`。显式文件路径优先。两份文件必须不同，使用 UTF-8，每份最多 8 MiB。支持 Markdown 二至六级标题加正文、表格首列名称。空库、重名冲突或缺文件会在输入前报错，只读对账不依赖知识库。
@@ -258,7 +260,7 @@ def process_node(directory, scope, match, read_board, send_move, advisor, contro
         return runtime.step(scene="prep_plan")
 ```
 
-- `Runtime.step()` 处理一轮，`drive(max_plans=N)` 在同节点且盘面确有变化时按需重新规划。每份计划独立授权，刷新后旧购物单立即作废。单节点接管默认一份，整局每节点默认 12 份。可设置 `M7A_ADVISOR_MAX_PLANS=1..12`，同一轮驱动共用一个时限。遇到停滞或未知页面保留现场。
+- `Runtime.step()` 处理一轮，`drive(max_plans=N)` 在同节点且盘面确有变化时按需重新规划。每份计划独立授权，刷新后旧购物单立即作废。单节点接管默认一份，整局每节点默认 12 份。同一轮驱动共用一个时限。遇到停滞或未知页面保留现场。
 - 长驻调用方可重复使用同一 Runtime。调用 `remember(result=..., summary=..., memo=...)` 持久化局内摘要和最近三场战果。
 - 原子动作及字段见 [protocol.py](../../tasks/weekly/currency_advisor/protocol.py) 和 [advisor.txt](advisor.txt)。扩展新动作类型时同时更新协议、阶段顺序、预检、JS、共享样例和实际后端绑定。单纯替换已有动作的实现只需要更换 Binding。操作名称不能映射为任意方法名。
 - `M7A_ADVISOR_DRAG_SECONDS` 可指定六个以逗号分隔的秒数，例如 `0.05,0.10,0.08,0.45,0.10,0.10`。依次控制到起点、按住、起拖、移动、终点停留、释放后稳定。只影响显式使用 EdgeInput.drag 的绑定。

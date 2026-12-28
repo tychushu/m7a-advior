@@ -256,6 +256,7 @@ class MatchFlow:
             key = view.stage or s.stage or view.title
             if counts.get(key, 0) >= self.node_plans:
                 raise AdvisorError("当前节点已达决策次数上限，已停止继续操作")
+            runtime.session.plans_left = self.node_plans - counts.get(key, 0)
             try:
                 budget = BOARD_PLAN_SECONDS if page == "BOARD" else 120
                 if page == "SHOP":

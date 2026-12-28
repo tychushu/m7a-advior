@@ -56,7 +56,13 @@ def switch_panel(capture, tap, current, *, shop, validate=None, emit=silent, all
 
     def choice_interrupt():
         nonlocal polls, frame
-        if not (allow_encounter and shop and frame.page == ui.Page.CHOICE):
+        if not (allow_encounter and shop):
+            return False
+        if frame.page in (ui.Page.BLACK_MARKET, ui.Page.REVEAL) and frame.stage in (None, stage):
+            # 节点动画会遮住节点号。仅交还整局导航，不把叠层当成已开店。
+            trace("overlay")
+            return True
+        if frame.page != ui.Page.CHOICE:
             return False
         if frame.choice == "遭遇节点":
             # 进场动画可先显示标题再遮住节点。已点开店时要求两帧相同的完整选项，禁止补点。

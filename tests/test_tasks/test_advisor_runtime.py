@@ -1402,3 +1402,29 @@ def test_duplicate_deployment_checks_remaining_field_after_swap():
     with pytest.raises(InvalidPlan, match="同名"):
         validate(move("mv", "F2"), state, History())
     validate(move("swap", "F1"), state, History())
+
+
+def test_r12_no_implicit_emblem_when_gear_count_misses_boots():
+    state = board(inventory=("红钻",), pieces=(Piece("F3", "知更鸟", 1, 0, "F", equipment=("轮滑鞋",)),))
+    plan = parse_decision(dict(t=1, ms=0, rg=0, ops=[{"eq": ["红钻", "F3"]}]), state, 1)
+    with pytest.raises(InvalidPlan, match="可合成材料"):
+        validate(plan, state, History())
+    validate(plan, replace(state, pieces=(replace(state.pieces[0], equipment=()),)), History())
+
+
+def test_r12_last_dispatch_change_replans_without_sale(journal):
+    from tasks.weekly.currency_advisor import ViewChanged
+    from tasks.weekly.currency_advisor.executor import Executor, DispatchChanged
+    game = Game(page="BOARD", shop=None)
+    game.dispatch = Mock(side_effect=DispatchChanged("画面变化"))
+    with pytest.raises(ViewChanged):
+        Executor(game, journal, "match", lambda: None)._step(Op("s", 1), game.state, 1, 0, 0)
+    assert journal.pending() is None and not game.inputs
+    assert journal.history("match", game.state.stage)[0].status == "rejected"
+
+
+def test_r12_final_plan_budget_reaches_advisor():
+    from tasks.weekly.currency_advisor.protocol import request
+    state = board(stage="3-7", page="SHOP")
+    req = request(state, turn=1, epoch=1, timeout=30, state={**state.public_facts(), "context": {"plans_left": 3}})
+    assert "含本轮剩3份计划" in req["prompt"]

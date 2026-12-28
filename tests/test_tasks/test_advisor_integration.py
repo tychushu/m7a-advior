@@ -356,3 +356,22 @@ def test_marked_card_recovery_releases_only_unfinished_selection(tmp_path):
         assert runtime.recover() == "partial"
         assert journal.pending() is None and journal.history("match", initial.stage)[0].status == "partial"
         assert not device.mock_calls
+
+
+@pytest.mark.parametrize("page", [Page.BLACK_MARKET, Page.REVEAL])
+@pytest.mark.parametrize("before", [True, False])
+def test_r12_handoff_node_overlays_without_repeating_shop(page, before):
+    from tasks.weekly.currency_advisor import preparation
+
+    board = frame(Page.BOARD, preparation_banner=False, gold=10, shop_open=False,
+                  find=lambda *a, **kw: Label("商店", (1624, 982)))
+    board.stage = "3-6"
+    overlay = SimpleNamespace(page=page, stage=None)
+    tap = Mock()
+    captures = iter([overlay] if before else [board, overlay])
+    assert preparation.switch_panel(captures.__next__, tap, board, shop=True, allow_encounter=True) is overlay
+    assert tap.call_count == int(not before)
+    overlay.stage = "3-7"
+    with pytest.raises(AdvisorError):
+        preparation.switch_panel(lambda: overlay, tap, board, shop=True, allow_encounter=True)
+    assert tap.call_count == int(not before)

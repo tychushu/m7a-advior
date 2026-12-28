@@ -3,7 +3,7 @@
 from collections import Counter
 from dataclasses import dataclass, field, replace
 
-from ..currency_wars_equipment import BASIC, FULL_LOADOUT_ITEMS
+from ..currency_wars_equipment import A820_RECIPES, BASIC, FULL_LOADOUT_ITEMS
 from . import InvalidPlan
 from .protocol import Advice, Op, TOOLS
 from .snapshot import Snapshot
@@ -317,6 +317,10 @@ def validate(plan: Advice, state: Snapshot, history: History) -> list[dict]:
                     raise InvalidPlan(code, "装备已满")
                 if code == "eq" and items[0] in BASIC and target.gear:
                     raise InvalidPlan(code, f"{pos} 已有装备，{items[0]} 只能直接穿给 gear=0 的角色")
+                if code == "eq" and any(frozenset((items[0], worn)) in A820_RECIPES
+                                        for worn in target.equipment):
+                    # 棋盘件数可能漏读，详情已确认的材料仍可能触发自动合成。
+                    raise InvalidPlan(code, f"{pos} 已有可合成材料，不能按普通穿戴处理，请更换目标或调整计划", op)
                 equipped = items[0] if code == "eq" else product
                 if equipped in FULL_LOADOUT_ITEMS and target.gear:
                     raise InvalidPlan(code, f"{pos} 已有装备，{equipped} 只能穿给 gear=0 的角色")

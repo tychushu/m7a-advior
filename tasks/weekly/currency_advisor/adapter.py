@@ -13,7 +13,7 @@ from .preparation import PreparationViews, switch_panel
 from . import AdvisorError, UnstableFrame, ViewChanged, detail, investment, step
 from . import edge_board, edge_choices, edge_events, edge_items
 from .backend import Binding, BoundBackend, economic_receipt
-from .executor import NotSent
+from .executor import DispatchChanged, NotSent
 from .perception import repair_experience, verify_hp
 from .snapshot import Piece, Snapshot
 from .telemetry import silent
@@ -460,6 +460,20 @@ class EdgeBackend(BoundBackend):
             return self.roster.collapsed_view(frame, state, self._garden_target)
         return state
 
+    def dismiss_move_market(self, before, check):
+        """仅在在线移动回执期间核实遮挡，点一次非商品空白区，之后仍按原移动证据对账。"""
+        if self.device is None or before.get("page") != "BOARD" or before.get("gold") is None:
+            return
+        io = Interaction(self.device, self.reader.capture, self.roster, check, emit=self.emit)
+        point = (1460, 700)
+        for _ in range(2):
+            frame = io.frame()
+            if (frame.page != ui.Page.BLACK_MARKET or frame.stage not in (None, before["stage"])
+                    or frame.gold != before["gold"] or not detail._blank(frame, point)):
+                return
+        io.inspect(point)
+        self.emit("navigation", op="market_close", status="click", stage=before["stage"])
+
     def read_receipt(self, op, before):
         from .observation import PartialObservation
         from .receipt_reader import read_partial_frame
@@ -467,6 +481,8 @@ class EdgeBackend(BoundBackend):
         if "read" in self.__dict__ or not hasattr(self.reader, "capture"):
             return PartialObservation(self.read(), tier=1)
         frame = self.reader.capture()
+        if op.code == "mv" and frame.page == ui.Page.BLACK_MARKET:
+            raise UnstableFrame("黑市遮挡移动回执", diagnosis="move_black_market")
         roster = self._active_roster(frame)
         obs = read_partial_frame(frame, op, before, roster=roster)
         if (self._garden_target and frame.page == ui.Page.PREP_COLLAPSED
@@ -663,7 +679,14 @@ class EdgeBackend(BoundBackend):
                 if isinstance(self.device, EdgeInput):
                     self.device.park(check)
                 frame = io.frame()
-                if self.reader.decode(frame) != before:
+                fresh = self.reader.decode(frame)
+                if fresh != before:
+                    changed = [f.name for f in fields(before) if f.compare
+                               and getattr(before, f.name) != getattr(fresh, f.name)]
+                    self.emit("dispatch_changed", op=op.code, page=fresh.page, stage=fresh.stage,
+                              diagnosis="changed_" + "_".join(changed))
+                    if before.stage and fresh.stage == before.stage and fresh.page == before.page == "BOARD":
+                        raise DispatchChanged("派发前画面已变化")
                     raise NotSent("派发前画面已变化")
                 return send(op, before, frame, io)
             except NotSent as exc:

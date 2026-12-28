@@ -3677,3 +3677,21 @@ def test_r9x_portrait_tiebreak_requires_distinct_live_match(scores, expected):
                             slot_portrait_score=lambda point, mark: scores[mark])
     match = roster.identify(frame, ui.Slot("front", 0, CELLS["F1"], True))
     assert (match.name if match else None) == expected
+
+
+@pytest.mark.parametrize("case", ["live", "recover", "gold_changed", "obscured"])
+def test_r12_black_market_move_never_replays_or_verifies_by_dismissal(game, case):
+    from tasks.weekly.currency_advisor.executor import _observe
+    from tasks.weekly.currency_advisor.protocol import Op
+
+    screen, _ = game
+    screen.page = ui.Page.BLACK_MARKET
+    screen.click = lambda point, check: screen.events.append(point)
+    if case == "obscured":
+        screen.texts = lambda area: [ui.Label("购买", (1460, 700))]
+    before = dict(stage=screen.stage, page="BOARD", gold=9 if case == "gold_changed" else 10)
+    backend = EdgeBackend(screen, lambda: screen)
+    with pytest.raises(AdvisorError, match="保留交易锁"):
+        _observe(backend, Op("mv", ("B1", "F1")), before, lambda: None, Wait(0, 0, 4),
+                 recovery_stage=screen.stage if case == "recover" else None)
+    assert screen.events == ([(1460, 700)] if case == "live" else [])

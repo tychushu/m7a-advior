@@ -62,6 +62,7 @@ class Session:
     gate: VisionGate = field(default_factory=VisionGate)
     objectives: dict | None = None
     single_step: bool = False
+    plans_left: int | None = None
     _refresh: bool = field(default=False, init=False)
     _previous: dict | None = field(default=None, init=False)
     _previous_turn: int = field(default=0, init=False)
@@ -82,6 +83,8 @@ class Session:
 
     def _context(self, snapshot):
         context = deepcopy(self.context)
+        if self.plans_left is not None and snapshot.stage == "3-7":
+            context["plans_left"] = self.plans_left
         if self.objectives:
             context.setdefault("objectives", deepcopy(self.objectives))
         if "objectives" in context and snapshot.hp is not None and snapshot.hp <= self._victory_hp_cutoff(snapshot):

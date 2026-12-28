@@ -117,6 +117,11 @@ def request(snapshot: Snapshot, *, turn: int, epoch: int, timeout: float, scene:
             suppressed_hint = f"暂禁配方：{'、'.join(suppressed_pairs)}（拖拽阶段未生效，背包变化前勿重复派发）。"
             if len((prefix + suppressed_hint + observation + data).encode("utf-16-le")) <= 2 * 4000:
                 prefix += suppressed_hint
+        remaining = (fields.get("context") or {}).get("plans_left")
+        if scene in ("prep_plan", "shop_decision") and snapshot.stage == "3-7" and type(remaining) is int:
+            hint = f"本节点含本轮剩{remaining}份计划，搜牌用带目标的有界刷新，留一轮整备出战。"
+            if len((prefix + hint + observation + data).encode("utf-16-le")) <= 2 * 4000:
+                prefix += hint
         if scene == "prep_plan":
             extra_hints = []
             if snapshot.stage in ("1-9", "2-7", "3-7"):
