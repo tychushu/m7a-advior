@@ -58,7 +58,7 @@ def normalize_name(name: str, aliases: Mapping[str, str] | None = None) -> str:
     normalized = clean(name)
     # 只修正有现场证据的完整名称，避免在版本比较时模糊合并不同商品。
     canonical = {"键山雏": "开拓者", "键山": "开拓者", "重铸器": "冶金炉", "月七": "三月七",
-                 "排英": "绯英"}
+                 "排英": "绯英", "0OTD·金": "OOTD·金"}
     if normalized in canonical:
         return canonical[normalized]
     if aliases:
@@ -192,6 +192,17 @@ def _parse_markdown(text: str) -> dict[str, str]:
             insert(title, "\n".join(body).strip())
 
     for line in text.splitlines():
+        # 只摘录 Notebook 中明确列出的角色羁绊，角色可站区域仍以实机 roles 为准。
+        member = re.match(r"[-*] +\*\*([^*]+)\*\*（(?:前后|前|后)）\[([^\]]+)\]｜技能：", line.strip())
+        if member:
+            name = member[1].split("（本账号显示名", 1)[0]
+            insert("角色羁绊/" + normalize_name(name), "羁绊：" + member[2])
+            continue
+        # 当前赛季 Notebook 的投资策略是带品质的列表项，独立于同名装备。
+        investment = re.fullmatch(r"[-*] +\*\*([^*]+)\*\*（品质[0-9]+）：(.+)", line.strip())
+        if investment:
+            insert("投资策略/" + normalize_name(investment[1]), investment[2])
+            continue
         heading = re.match(r"^#{2,6}\s+(.+?)\s*#*\s*$", line)
         if heading:
             flush()

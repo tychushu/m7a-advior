@@ -105,6 +105,10 @@ class History:
                 result.blocked_crafts.pop(tuple(sorted((a, b))), None)
                 for x, y, product in record.before["recipes"]:
                     if sorted((x, y)) == sorted((a, b)):
+                        if record.after:
+                            added = Counter(_non_tool_inventory(record.after)) - Counter(_non_tool_inventory(record.before))
+                            if added.total() == 1:
+                                product = next(iter(added))
                         result.unfinished.add((product, pos))
             if record.status != "verified":
                 continue
@@ -255,7 +259,7 @@ def validate(plan: Advice, state: Snapshot, history: History) -> list[dict]:
                 if delta < 0 and not used:
                     raise InvalidPlan(code, "上场人数与目标位置冲突")
                 if delta > 0 and used >= limit:
-                    raise InvalidPlan(code, "部署人数超过已确认上限")
+                    raise InvalidPlan(code, "部署人数超过已确认上限", op)
                 if used is not None:
                     used += delta
                 empty.remove(dst)

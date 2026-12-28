@@ -67,6 +67,8 @@ class PartialObservation:
     frame_digest: str = ""
     tier: int = 1
     equipment_refused: bool = False
+    reward_bench: tuple[str, ...] | None = None  # 奖励浮层出现时独立确认的备席占用
+    reward_notice: str = ""  # 仅回执用，不继承至下一次操作
 
     def is_unknown(self, field_name: str) -> bool:
         return field_name in self.unknown_fields

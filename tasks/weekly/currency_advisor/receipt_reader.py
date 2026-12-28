@@ -97,6 +97,61 @@ def _build_partial_shop_snapshot(frame, before: dict, shop_slots: tuple[ShopSlot
     )
 
 
+def reward_notice(frame, op):
+    # 仅记录同帧提示，不将原始 OCR 或孤立的金额当成奖励。
+    if op.code not in ("xp", "rf"):
+        return ""
+    labels = {label.text for label in getattr(frame, "labels", ())}
+    if op.code == "xp" and "节节高升" in labels:
+        return "level_bonus"
+    if op.code == "rf" and {"不死狼", "委托已完成", "12"} <= labels:
+        return "refresh_commission"
+    return ""
+
+
+def _reward_bench_matches(before, obs):
+    state = obs.snapshot
+    if tuple(before["empty"]) != state.empty or obs.reward_bench is None:
+        return False
+    expected = {p["slot"]: p for p in before["pieces"]}
+    bench = {s for s in expected if s.startswith("B")}
+    # 刷新不操作角色。漏识姓名时也须直接核实每个备席的占用，不能由未读到空格反推。
+    if set(obs.reward_bench) != bench or bench.intersection(state.empty):
+        return False
+    for p in state.pieces:
+        old = expected.get(p.slot)
+        if not old or (p.name, p.stars, p.gear) != (old["name"], old["stars"], old["gear"]):
+            return False
+    return True
+
+
+def verify_reward_receipt(op, before, obs):
+    """仅对明确的额外收入复核。依据见 tools/currency_advisor/README.md 的伴随奖励回执。"""
+    state = obs.snapshot
+    if (not obs.reward_notice or not before.get("stage") or state.stage != before["stage"]
+            or state.page != before["page"] or state.gold is None or before.get("gold") is None
+            or not state.level or not before.get("level") or not state.exp or not before.get("exp")):
+        return False
+    spent = before["gold"] - state.gold
+    if op.code == "xp" and state.page == "BOARD" and obs.reward_notice == "level_bonus":
+        cap = before.get("capacity")
+        return bool(cap and before.get("xp_cost") and 0 < spent == before["xp_cost"] - 1
+                    and state.xp_cost == before["xp_cost"] and state.level == before["level"] + 1
+                    and state.level <= op.arg and state.capacity == (cap[0], cap[1] + 1)
+                    and 0 <= state.exp[0] < before["exp"][0] < before["exp"][1] and state.exp[1] > 0)
+    if op.code != "rf" or state.page != "SHOP" or obs.reward_notice != "refresh_commission":
+        return False
+    old = {c["column"]: c["name"] for c in before.get("shop") or ()}
+    new = {c.column: c.name for c in state.shop or ()}
+    # 只接受五列全部换名、报价未变、备席空格和可见角色一致的付费刷新。缺失卡面不补写。
+    return bool(state.refresh_cost and state.refresh_cost > 0 and state.refresh_cost == before.get("refresh_cost")
+                and spent == state.refresh_cost - 12 and before.get("free_refreshes") == state.free_refreshes == 0
+                and before["level"] == state.level and tuple(before["exp"]) == state.exp
+                and not obs.has_unknown_shop_columns() and not state.sold_out and not before.get("sold_out")
+                and old.keys() == new.keys() == set(range(1, 6)) and all(new[i] and new[i] != old[i] for i in old)
+                and _reward_bench_matches(before, obs))
+
+
 def read_partial_frame(frame, op: Op, before: dict, roster=None) -> PartialObservation:
     """单帧回执读取：优先走完整 read_visible；仅在 SHOP 局部列不可读时降级为局部观察。"""
     from .adapter import read_visible
@@ -126,9 +181,16 @@ def read_partial_frame(frame, op: Op, before: dict, roster=None) -> PartialObser
         raise
 
     shop_slots = inspect_shop_slots(frame) if frame.page == ui.Page.SHOP else ()
+    notice = reward_notice(frame, op)
+    bench = None
+    if notice == "refresh_commission" and state.page == "SHOP":
+        slots = frame.bench_slots()
+        if slots and not any(s.blocked or s.point in getattr(frame, "locked_bench_slots", ()) for s in slots):
+            bench = tuple(f"B{s.index + 1}" for s in slots if s.occupied)
     return PartialObservation(
         snapshot=state,
         unknown_fields=_unknown_fields_for(state, shop_slots),
+        reward_notice=notice, reward_bench=bench,
         equipment_refused=(op.code == "eq" and state.page == "BOARD"
                            and hasattr(frame, "equipment_refused") and frame.equipment_refused()),
         shop_slots=shop_slots,

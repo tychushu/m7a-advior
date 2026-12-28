@@ -294,6 +294,7 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
     move_streak = 0
     move_inspected = False
     market_checked = False
+    previous_bonus_frame = None
     refusal_frames = set()
 
     def progress(status, state=None):
@@ -379,6 +380,12 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
             outcome = scoped if scoped is not None else game.verify(op, observed, current)
         else:
             outcome = game.verify(op, observed, current)
+        bonus = ""
+        if outcome == "unknown" and obs is not None and obs.frame_digest and op.code in ("xp", "rf"):
+            from .receipt_reader import verify_reward_receipt
+            if verify_reward_receipt(op, before, obs):
+                bonus = obs.reward_notice
+                outcome = "verified"
         if outcome in ("verified", "partial") and current.facts() == before:
             outcome = "unknown"
         other_slot = ""
@@ -448,6 +455,14 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
             key = (outcome, receipt_projection(op, before, obs))
         else:
             key = (outcome, current)
+        if op.code == "craft" and current.page == "INVENTORY_CRAFT":
+            key = (*key, current.gold, current.recipes)
+        if bonus:
+            key = (*key, bonus, current.level, current.exp, current.capacity, current.xp_cost,
+                   current.empty, current.pieces, obs.reward_bench)
+            if previous_bonus_frame == obs.frame_digest:
+                previous = None
+            previous_bonus_frame = obs.frame_digest
         if other_slot:
             key = (*key, other_slot)
         if outcome in ("verified", "no_effect", "partial") and previous == key:
@@ -457,7 +472,7 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
                 if not transition or (current.stage and not recovery_stage.startswith("choice/")
                                       and not current.stage.startswith("choice/")):
                     outcome = "unknown"
-            extra = {}
+            extra = {"trigger": bonus} if bonus else {}
             if op.code == "eq":
                 slot = op.arg[1]
                 target = next((p for p in current.pieces if p.slot == slot), None)
@@ -560,6 +575,15 @@ def recover(game: Backend, journal: Journal, match: str, check: Check, wait=Wait
     pending = journal.pending()
     if pending and pending.match != match:
         raise AdvisorError("未决记录与当前对局不符，无法自动恢复")
+    if swap and not pending and confirmed_no_effect is None:
+        # 旧进程可能在第一步预检驳回后退出。只认同一意图的最后一笔未派发记录。
+        records = journal.history(match, swap["stage"])
+        last = records[-1] if records else None
+        if (last and last.turn == swap["turn"] and last.status == "rejected" and last.reason == "precondition"
+                and last.before == swap["before"] and last.action == {"mv": [swap["outgoing"], swap["spare"]]}):
+            check()
+            journal.end_swap()
+            return "no_effect"
     if isinstance(game, Restoration) and (pending or swap):
         game.restore(pending.before if pending else swap["before"])
         # 仅在叠层使用原后台位置校正透视。普通战备页仍按首步完成后的卡位区分同名卡。
@@ -712,9 +736,13 @@ class Executor:
                 self.emit("preflight_changed", op=op.code, tx=tx, page=fresh.page, stage=fresh.stage,
                           diagnosis="changed_" + "_".join(changed))
                 # 只交还同节点、尚未派发的计划。延迟出现的事件需由主循环重新观察和决策。
+                swap = self.journal.interrupted_swap()
+                # 仅第一步尚未派发时可以放弃意图。第二步或补偿的预检失败必须保留锁。
+                first_move = (swap and swap["match"] == self.match and swap["turn"] == turn
+                              and swap["before"] == facts and op == Op("mv", (swap["outgoing"], swap["spare"])))
                 if (before.page == "BOARD" and before.stage and fresh.stage == before.stage
-                        and not self.journal.interrupted_swap()
-                        and ((op.code in ("eq", "craft", "fight") and fresh.page == "BOARD")
+                        and (not swap or first_move)
+                        and ((op.code in ("eq", "craft", "fight", "s", "mv") and fresh.page == "BOARD")
                              or (op.code == "fight" and fresh.page == "HACK"
                                  and fresh.choices and "pick" in fresh.allowed))):
                     raise ViewChanged("输入前同节点画面变化，需重新规划")
@@ -786,6 +814,9 @@ class Executor:
             raise
         refused = op.code == "mv" and status == "no_effect" and state.move_refused
         reason = "illegal_move" if refused else ""
+        if (status == "verified" and op.code in ("xp", "rf") and state.gold is not None
+                and before.gold is not None and before.gold - state.gold != price(op, before)):
+            reason = "reward_reconciled"
         if op.code in ("xp", "eq", "craft") and status == "no_effect" and _auto_no_effect_unchanged(op, facts, state):
             reason = _auto_no_effect_trigger(op, facts, state)
         if status == "verified" and isinstance(evidence, Selection):
@@ -847,7 +878,7 @@ class Executor:
                                      before=state.facts(), incoming=incoming, outgoing=outgoing, spare=spare))
         try:
             first = self._step(Op("mv", (outgoing, spare)), state, turn, budget, reserve)
-        except (NotSent, InvalidPlan):
+        except (NotSent, InvalidPlan, StalePlan, UnstableFrame, LeaseTimeout):
             if not self.journal.pending():
                 self.journal.end_swap()
             raise
@@ -979,6 +1010,11 @@ class Executor:
                 from .edge_board import BENCH_OVERLAY_PAGES
                 if op.code in ("b", "mv", "swap") and (state.page in ("RAIL_SHOP", "CHOICE") or state.page in BENCH_OVERLAY_PAGES):
                     # 不在叠层上继续原备战计划。交还整局调度重新观察页面。
+                    return Result("replan", state, spent)
+                if (op.code in ("xp", "rf") and prev_state.gold is not None and state.gold is not None
+                        and prev_state.gold - state.gold != step.spent):
+                    # 支出按报价计。奖励入账后不得按旧预算连续买经验或刷新。
+                    self.emit("replan", op=op.code, stage=state.stage, page=state.page, trigger="reward_reconciled")
                     return Result("replan", state, spent)
                 if op.code in ("b", "rf") and not state.allowed:
                     # 局部回执快照不含完整可操作权限，交还整局调度重新取全量决策快照。

@@ -15,6 +15,10 @@ class InvalidPlan(AdvisorError):
         super().__init__(f"{field} {reason}")
 
 
+class PlacementRejected(InvalidPlan):
+    """备战决策的部署纠错耗尽，尚未进入执行器。"""
+
+
 class StalePlan(AdvisorError):
     """观察值或控制权已变化，不能重发。"""
 

@@ -1428,3 +1428,145 @@ def test_r12_final_plan_budget_reaches_advisor():
     state = board(stage="3-7", page="SHOP")
     req = request(state, turn=1, epoch=1, timeout=30, state={**state.public_facts(), "context": {"plans_left": 3}})
     assert "含本轮剩3份计划" in req["prompt"]
+
+
+@pytest.mark.parametrize("op", [Op("s", 1), Op("swap", ("B1", "F1"))])
+def test_changed_before_sale_or_first_swap_only_replans_without_input(journal, op):
+    from tasks.weekly.currency_advisor import ViewChanged
+    from tasks.weekly.currency_advisor.executor import Executor
+    from tasks.weekly.currency_advisor.protocol import Advice
+
+    game = Game(page="BOARD", shop=None)
+    original = game.state
+    game.state = replace(original, pieces=(replace(original.pieces[0], stars=2), original.pieces[1]))
+    with pytest.raises(ViewChanged):
+        Executor(game, journal, "match", lambda: None, wait=NOW).run(Advice(0, 0, (op,)), original, 1)
+    assert not game.inputs and not journal.pending() and not journal.interrupted_swap()
+    row, = journal.history("match", original.stage)
+    assert (row.status, row.reason) == ("rejected", "precondition")
+
+
+def test_recover_preflight_rejected_first_move_without_restoring_old_roster(journal):
+    game = Game(page="BOARD", shop=None)
+    game.restore = Mock(side_effect=AssertionError("未派发的第一步不应污染当前身份缓存"))
+    before = game.state.facts()
+    journal.begin_swap(dict(match="match", turn=1, before=before, stage=game.state.stage,
+                            incoming="B1", outgoing="F1", spare="B2"))
+    tx = journal.plan("match", game.state.stage, 1, {"mv": ["F1", "B2"]}, before)
+    journal.transition(tx, "rejected", reason="precondition")
+    assert runtime(game, Advisor(), journal).recover() == "no_effect"
+    assert not game.inputs and not journal.interrupted_swap() and not journal.pending()
+
+
+@pytest.mark.parametrize("code", ["xp", "rf"])
+@pytest.mark.parametrize("fault", [None, "one_notice", "frozen", "wrong_amount", "wrong_state", "missing", "conflict", "no_digest"])
+def test_bonus_needs_distinct_consecutive_receipts_and_stops_continuation(journal, code, fault):
+    from tasks.weekly.currency_advisor.executor import Executor
+    from tasks.weekly.currency_advisor.observation import PartialObservation
+    from tasks.weekly.currency_advisor.protocol import Advice
+    from tasks.weekly.currency_advisor.receipt_reader import reward_notice
+    from tasks.weekly.currency_wars_ui import Label
+
+    def cards(prefix):
+        return tuple(Card(i, prefix + str(i), 1, 1) for i in range(1, 6))
+
+    if code == "xp":
+        game = Game(page="BOARD", shop=None, gold=35, level=6, exp=(36, 40), capacity=(6, 6), xp_cost=4)
+        after = replace(game.state, gold=32, level=7, exp=(0, 52), capacity=(6, 7))
+        op = Op("xp", 8)
+        labels = ["节节高升"]
+        if fault == "wrong_state":
+            after = replace(after, capacity=(6, 6))
+    else:
+        game = Game(page="SHOP", shop=cards("旧"), gold=32, level=7, exp=(2, 52), free_refreshes=0)
+        after = replace(game.state, gold=42, shop=cards("新"), pieces=(), shop_version="new")
+        op = Op("rf", (14,))
+        labels = ["不死狼", "委托已完成", "12"]
+        if fault == "wrong_state":
+            after = replace(after, shop=after.shop[1:])
+    if fault == "conflict":
+        after = replace(after, stage="3-1") if code == "xp" else replace(after, empty=("B1", "B2", "B3"))
+    if fault == "wrong_amount":
+        after = replace(after, gold=after.gold + 1)
+    if fault == "missing":
+        labels.pop()
+    notice = reward_notice(Mock(labels=[Label(t, (0, 0)) for t in labels]), op)
+    game.dispatch = lambda action, before, check: game.inputs.append(action.wire())
+    game.read_receipt = Mock(side_effect=[PartialObservation(
+        after, frame_digest={"frozen": "same", "no_digest": ""}.get(fault, str(i)), reward_bench=("B1",),
+        reward_notice="" if fault == "one_notice" and i else notice) for i in range(3)])
+    executor = Executor(game, journal, "match", lambda: None, wait=NOW)
+    if fault:
+        with pytest.raises(AdvisorError, match="回执不明"):
+            executor.run(Advice(30, 0, (op,)), game.state, 1)
+        assert journal.pending().status == "unknown"
+    else:
+        result = executor.run(Advice(30, 0, (op,)), game.state, 1)
+        assert result.status == "replan" and result.spent == (4 if code == "xp" else 2)
+        row, = journal.history("match", game.state.stage)
+        assert row.status == "verified" and row.reason == "reward_reconciled"
+        assert row.after == after.facts() and not journal.pending()
+    assert game.inputs == [op.wire()]
+
+
+@pytest.mark.parametrize("dst,reason", [("R1", "illegal_move"), ("F2", "部署人数"), ("F1", "target_occupied")])
+def test_placement_correction_explains_occupied_capacity_and_roles(journal, dst, reason):
+    from tasks.weekly.currency_advisor import PlacementRejected
+
+    game = Game(page="BOARD", shop=None, empty=("F2", "R1"))
+    plan = [{"mv": ["B1", dst]}]
+    advisor = Advisor(plan, plan)
+    with pytest.raises(PlacementRejected):
+        runtime(game, advisor, journal).step()
+    first, correction = (m["prompt"] for m in advisor.requests)
+    assert "满编1/1" in first and "备席未确认空位" in first
+    assert "roles=F" in correction and "B1→" + dst in correction and reason in correction
+    assert not game.inputs and not journal.pending()
+
+
+def test_strategy_context_tracks_field_and_recent_hp_even_after_small_recovery(journal, tmp_path):
+    from tasks.weekly.currency_advisor.context import board_context
+    from tasks.weekly.currency_advisor.knowledge import retrieve
+    from tasks.weekly.currency_advisor.perception import KnowledgeBase
+
+    events = tmp_path / "a.md"
+    events.write_text("- **愈挫愈烈**（品质2）：强化反击王。\n- **OOTD•金**（品质2）：全队不同装备。\n"
+                      "- **丁**（前）[甲/乙]｜技能：不应转发全文。\n", encoding="utf-8")
+    choices = tmp_path / "b.md"
+    choices.write_text("## 其他\n可选。\n", encoding="utf-8")
+    kb = KnowledgeBase.load(events, choices)
+    state = board(page="BOARD", shop=None, occupied=(("front", 1, 1, 0), ("bench", 1, 1, 0)))
+    context = {}
+    for stage, hp in (("1-7", 80), ("1-8", 56), ("1-9", 58), ("2-1", 24), ("2-2", 1), ("2-5", 3)):
+        state = replace(state, stage=stage, hp=hp)
+        context.update(board_context(state, context, set()))
+    assert [h["delta"] for h in context["hp_history"]] == [2, -34, -23, 2]
+    assert context["summary"]["field"] == [["F1", "丙", 1, 0]]
+    assert "hp_history" not in board_context(state, context, set())
+    game = Game(page="CHOICE", shop=None, pieces=(), allowed=("pick",), choices=("愈挫愈烈", "0OTD·金"),
+                choice_kind="请选择投资策略", hp=None)
+    advisor = Advisor([])
+    run = runtime(game, advisor, journal, kb=kb)
+    run.remember(**context)
+    run.step()
+    header, data = advisor.requests[0]["prompt"].splitlines()
+    facts = json.loads(data)
+    assert "核对各项触发条件" in header
+    assert facts["knowledge"] == {"愈挫愈烈": "强化反击王。", "OOTD·金": "全队不同装备。"}
+    assert facts["context"]["summary"]["field"] == context["summary"]["field"]
+    assert retrieve(kb, replace(state, inventory=("愈挫愈烈",)))[0] == {"丁": "羁绊：甲/乙"}
+
+
+def test_prep_budget_and_survival_context_reach_advisor_and_safe_stats(journal):
+    game = Game(page="BOARD", stage="2-5", hp=3, gold=44, shop=None,
+                occupied=(("front", 1, 1, 0), ("bench", 1, 1, 0)))
+    logs = []
+    advisor = Advisor([])
+    run = runtime(game, advisor, journal, emit=Stats(logs.append))
+    run.session.plans_left = 5
+    run.step()
+    prompt = advisor.requests[0]["prompt"]
+    assert "含本轮剩5份计划" in prompt and "本轮生命3，余额44" in prompt and "满编不代表战力足够" in prompt
+    event, = [row for row in map(json.loads, logs) if row["event"] == "valid"]
+    assert (event["ms"], event["rg"], event["op_count"], event["op"]) == (10, 0, 0, "none")
+    assert all("丙" not in line and "丁" not in line for line in logs)

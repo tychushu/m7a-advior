@@ -10,7 +10,8 @@ def board_summary(state):
         return None  # 避免把漏认后的重新识别当作新增
     high = Counter(p.name for p in state.pieces if p.cost in (4, 5))
     return dict(stage=state.stage, level=state.level, hp=state.hp, gold=state.gold,
-                high=dict(high), traits=list(state.traits))
+                high=dict(high), traits=list(state.traits),
+                field=[[p.slot, p.name, p.stars, p.gear] for p in state.pieces if p.slot.startswith(("F", "R"))])
 
 
 def board_context(state, context, purchases, confirmed=()):
@@ -24,6 +25,8 @@ def board_context(state, context, purchases, confirmed=()):
     if (old and old.get("stage") and old["stage"] != state.stage
             and isinstance(old.get("hp"), int) and isinstance(state.hp, int)):
         updates["hp_delta"] = {"from": old["stage"], "to": state.stage, "delta": state.hp - old["hp"]}
+        # 保留跨节点净变化，单次回血不能覆盖此前的损失。缺帧不推断战果。
+        updates["hp_history"] = [*context.get("hp_history", []), updates["hp_delta"]][-4:]
     if old and "high" in old:
         added = Counter(current["high"]) - Counter(old["high"])
         excluded = set(purchases) | {name for name, _ in confirmed}

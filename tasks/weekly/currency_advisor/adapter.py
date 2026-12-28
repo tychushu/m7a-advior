@@ -598,10 +598,11 @@ class EdgeBackend(BoundBackend):
         current_idx = next((i for i, p in enumerate(pieces) if p.slot == slot_key), None)
         if current_idx is not None:
             current = pieces[current_idx]
-            if (current.name != prior["name"]
-                    or (prior.get("portrait") and current.portrait and current.portrait != prior["portrait"])):
-                return None
             updated = replace(current, gear=gear, equipment=equipment)
+            if (current.name != prior["name"]
+                    or (prior.get("portrait") and current.portrait and current.portrait != prior["portrait"]
+                        and not (op.code == "craft" and edge_items.exact_craft_equipment(op, prior, updated, product)))):
+                return None
             pieces[current_idx] = updated
         else:
             if slot_key not in self.roster.entries:

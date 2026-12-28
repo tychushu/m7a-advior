@@ -3,7 +3,7 @@
 from collections import Counter
 from dataclasses import replace
 
-from ..currency_wars_equipment import BASIC, FULL_LOADOUT_ITEMS, RECIPES
+from ..currency_wars_equipment import BASIC, FULL_LOADOUT_ITEMS, PRIVILEGED_PROPELLER, RECIPES
 from . import AdvisorError, DispatchTimeout
 from .executor import NotSent
 from .ports import EquipAttempt
@@ -409,6 +409,22 @@ def send(op, before, frame, io):
     _drag_equip(io, point, target.point)
 
 
+def _propeller_variant(parts, expected, observed):
+    # 仅用于辨别弹窗尚未确认、或背包实际新增的成品。绝不授权确认异名配方或替换穿戴。
+    return (expected == "光速螺旋桨" and observed == PRIVILEGED_PROPELLER
+            and Counter(parts) == Counter(("以太钻头", "轮滑鞋")))
+
+
+def exact_craft_equipment(op, prior, current, product):
+    if op.code != "craft" or not product or current is None or prior.get("gear") is None:
+        return False
+    old = prior.get("equipment", ())
+    new = getattr(current, "equipment", ()) or ()
+    return (current.name == prior["name"] and current.stars == prior["stars"]
+            and len(old) == prior["gear"] and len(new) == current.gear == prior["gear"] + 1
+            and "未知成品" not in new and Counter(new) == Counter(old) + Counter([product]))
+
+
 def receipt(op, before, after):
     """只用实际库存、次数和卡位变化核对，合成后未穿戴可返回 partial。"""
     if (op.code == "craft" and before.get("page") == "BOARD" and after.page == "INVENTORY_CRAFT"
@@ -416,7 +432,8 @@ def receipt(op, before, after):
             and after.gold == before.get("gold")):
         parts = tuple(op.arg[:-1])
         product = next((name for a, b, name in before["recipes"] if sorted((a, b)) == sorted(parts)), None)
-        if product and any(name == product and Counter((a, b)) == Counter(parts)
+        if product and any(Counter((a, b)) == Counter(parts) and
+                           (name == product or _propeller_variant(parts, product, name))
                            for a, b, name in after.recipes):
             return "no_effect"
     if after.stage != before.get("stage") or after.page != before.get("page"):
@@ -434,13 +451,19 @@ def receipt(op, before, after):
     if op.code == "craft":
         parts = args[:-1]
         product = next((name for a, b, name in before["recipes"] if sorted((a, b)) == sorted(parts)), None)
-        if product and not (Counter(parts) - old) and new == old - Counter(parts) + Counter({product: 1}):
-            return "partial"
+        if product and not (Counter(parts) - old):
+            remaining = old - Counter(parts)
+            if new == remaining + Counter({product: 1}):
+                return "partial"
+            if (_propeller_variant(parts, product, PRIVILEGED_PROPELLER)
+                    and new == remaining + Counter({PRIVILEGED_PROPELLER: 1})):
+                return "partial"
     slot = args[-1]
     prior = next((p for p in before["pieces"] if p["slot"] == slot), None)
     current = next((p for p in after.pieces if p.slot == slot), None)
     if (not prior or not current or current.name != prior["name"]
-            or prior.get("portrait") and current.portrait and current.portrait != prior["portrait"]
+            or (prior.get("portrait") and current.portrait and current.portrait != prior["portrait"]
+                and not (op.code == "craft" and exact_craft_equipment(op, prior, current, product)))
             or prior["gear"] is None or current.gear is None):
         return "unknown"
     if current.stars != prior["stars"]:
@@ -453,7 +476,8 @@ def receipt(op, before, after):
             return "verified"
     elif op.code == "craft":
         expected_gear = 3 if product in FULL_LOADOUT_ITEMS and prior["gear"] == 0 else prior["gear"] + 1
-        if product and current.gear == expected_gear and new == old - Counter(parts):
+        if (product and not (Counter(parts) - old) and current.gear == expected_gear
+                and new == old - Counter(parts)):
             return "verified"
     elif op.code == "use":
         tool = args[0]

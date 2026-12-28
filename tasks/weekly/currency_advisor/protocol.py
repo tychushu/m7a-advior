@@ -43,6 +43,22 @@ def scene_for(snapshot: Snapshot, scene: str | None) -> str:
     return selected
 
 
+def placement_hint(snapshot: Snapshot) -> str:
+    if not snapshot.capacity:
+        return ""
+    used, limit = snapshot.capacity
+    if used < limit:
+        return f"部署{used}/{limit}，mv只到empty且须符合roles，逐步更新占位。"
+    hint = f"已满编{used}/{limit}，空格不增加人口。"
+    if "swap" in snapshot.allowed and any(s.startswith("B") for s in snapshot.empty):
+        hint += "换人用swap，目标为在场角色且须留空备席。"
+    elif not any(s.startswith("B") for s in snapshot.empty):
+        hint += "备席未确认空位，换人须先合法腾位。"
+    if "xp" in snapshot.allowed:
+        hint += "增员可先单独规划xp，升级后按新盘面部署。"
+    return hint
+
+
 def request(snapshot: Snapshot, *, turn: int, epoch: int, timeout: float, scene: str | None = None,
             state: dict | None = None, correction: str = "",
             image_b64: str | None = None) -> dict:
@@ -70,14 +86,13 @@ def request(snapshot: Snapshot, *, turn: int, epoch: int, timeout: float, scene:
         else:
             prefix = f"V4 {scene} t={turn}。{rule}返回 t,ms,rg,ops。"
         observation = f"观测（{scope}）\n"
-        base_length = len(prefix) + len(observation)
-        if fields.get("pieces") and (len(fields["pieces"]) >= 2 or base_length + len(data) > 4000):
+        if fields.get("pieces") and (len(fields["pieces"]) >= 2 or len((prefix + observation + data).encode("utf-16-le")) > 8000):
             # 大阵容只省略重复的列名，保留顺序、报价、未知值和完整装备。
             columns = list(fields["pieces"][0])
             fields["piece_fields"] = columns
             fields["pieces"] = [[piece[key] for key in columns] for piece in fields["pieces"]]
             data = encode()
-        if fields.get("knowledge") and base_length + len(data) > 4000:
+        if fields.get("knowledge") and len((prefix + observation + data).encode("utf-16-le")) > 8000:
             fields["knowledge"] = None
             data = encode()
         # 旧 Notebook 对话仍沿用原始设定。只在本条列出材料且存在混穿风险时提示。
@@ -118,9 +133,19 @@ def request(snapshot: Snapshot, *, turn: int, epoch: int, timeout: float, scene:
             if len((prefix + suppressed_hint + observation + data).encode("utf-16-le")) <= 2 * 4000:
                 prefix += suppressed_hint
         remaining = (fields.get("context") or {}).get("plans_left")
-        if scene in ("prep_plan", "shop_decision") and snapshot.stage == "3-7" and type(remaining) is int:
-            hint = f"本节点含本轮剩{remaining}份计划，搜牌用带目标的有界刷新，留一轮整备出战。"
+        if scene in ("prep_plan", "shop_decision") and type(remaining) is int:
+            hint = f"本节点含本轮剩{remaining}份计划，搜牌用带目标的有界刷新，预留整备与出战计划。"
             if len((prefix + hint + observation + data).encode("utf-16-le")) <= 2 * 4000:
+                prefix += hint
+        if scene == "choice_pick" and snapshot.choice_kind == "遭遇节点":
+            hint = "按可见难度、最近血量变化和阵容评估风险，勿把遭遇编号或选择序号当成已核实的难度。"
+            if len((prefix + hint + observation + data).encode("utf-16-le")) <= 8000:
+                prefix += hint
+        if scene == "choice_pick" and snapshot.choice_kind in ("请选择投资策略", "投资策略"):
+            hint = ("summary.field列为位置、角色、星级、装备数。按最近确认的在场角色和装备核对各项触发条件。"
+                    "专属效果须有受益者或可行转型，"
+                    "缺少证据时勿当作即时战力。比较全队收益、可用装备与当前生存风险。")
+            if len((prefix + hint + observation + data).encode("utf-16-le")) <= 8000:
                 prefix += hint
         if scene == "prep_plan":
             extra_hints = []
@@ -132,15 +157,29 @@ def request(snapshot: Snapshot, *, turn: int, epoch: int, timeout: float, scene:
                 extra_hints.append(
                     f"当前上场人数未满({snapshot.capacity[0]}/{snapshot.capacity[1]})，备席有角色，勿缺编出战。"
                 )
-            hp_delta = (fields.get("context") or {}).get("hp_delta")
+            if "mv" in snapshot.allowed and snapshot.capacity and any(p.slot.startswith("B") for p in snapshot.pieces):
+                extra_hints.append(placement_hint(snapshot))
+            context = fields.get("context") or {}
+            hp_delta = context.get("hp_delta")
             if ((isinstance(hp_delta, dict) and isinstance(hp_delta.get("delta"), int) and hp_delta["delta"] <= -20)
                     or (isinstance(snapshot.hp, int) and snapshot.hp <= 40)):
-                extra_hints.append("近期掉血较重，优先止血提战力与合成装备，避免继续囤金。")
+                extra_hints.append("近期掉血较重或生命偏低，优先止血，避免继续囤金。")
+            if "s" in snapshot.allowed and any(p.slot.startswith("B") and p.sale for p in snapshot.pieces):
+                extra_hints.append("卖卡前比较该卡能否补下一档羁绊或提供续航，核算卖后能兑现的提升。")
+            if (context and "xp" in snapshot.allowed and snapshot.exp and snapshot.xp_cost
+                    and 0 <= snapshot.exp[0] < snapshot.exp[1]):
+                extra_hints.append(f"距升级差{snapshot.exp[1] - snapshot.exp[0]}经验，每次报价{snapshot.xp_cost}金，按实际经验收益核算。")
+            if "fight" in snapshot.allowed and (context or snapshot.hp is not None and snapshot.hp <= 40):
+                extra_hints.append(
+                    f"本轮生命{snapshot.hp if snapshot.hp is not None else '未知'}，余额{snapshot.gold if snapshot.gold is not None else '未知'}。"
+                    "出战前结合近期净掉血复核上一阵容，算清本轮能否升人口并补人，比较搜牌合星、补羁绊、换人及装备收益。"
+                    "满编不代表战力足够。生命紧张时先评估本战可兑现的提升，再定留金。"
+                )
             for hint in extra_hints:
                 if len((prefix + hint + observation + data).encode("utf-16-le")) <= 2 * 4000:
                     prefix += hint
         prompt = prefix + observation + data
-    if len(prompt) > 4000:
+    if len(prompt.encode("utf-16-le")) > 8000:
         raise AdvisorError("盘面超出提示长度限制")
     return dict(kind="advise", protocol="v4", req_id=uuid4().hex, scene=scene, turn=turn,
                 session_epoch=epoch, timeout_sec=timeout, rotate_session=False,

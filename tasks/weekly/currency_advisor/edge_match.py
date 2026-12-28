@@ -164,8 +164,9 @@ class EdgeMatch(cw.CurrencyWars):
         if frame.page == Page.NODE_RESULT:
             win = frame.has("挑战成功", area=ui.RESULT_TITLE)
             loss = frame.has("挑战失败", area=ui.RESULT_TITLE)
-            if win != loss:
-                node = "胜" if win else "败"
+            ended = frame.has("挑战结束", area=ui.RESULT_TITLE)
+            if sum((bool(win), bool(loss), bool(ended))) == 1:
+                node = "胜" if win else "败" if loss else "挑战结束"
         title = frame.choice if frame.page == Page.CHOICE else frame.reveal_kind if frame.page == Page.REVEAL else ""
         decision = (frame.page in edge_events.PAGES or frame.page == Page.CONFIRM_FIGHT
                     or frame.page == Page.BENCH_FULL and not frame.shop_open)

@@ -95,7 +95,7 @@ class Runtime:
         self.session.emit("invalidate")
 
     def remember(self, *, result=None, **facts):
-        if facts.keys() - {"goal", "summary", "memo", "effects", "investments", "halo", "drops", "orb_drops", "hp_delta"}:
+        if facts.keys() - {"goal", "summary", "memo", "effects", "investments", "halo", "drops", "orb_drops", "hp_delta", "hp_history"}:
             raise AdvisorError("不支持的局内状态字段")
         context = self.session.context | facts
         if result is not None:

@@ -910,3 +910,28 @@ def test_flow_metrics_group_stalls_without_creating_transactions(db, after_decis
         assert advisor_metrics.load_ledger_readonly(path) == []
         report = advisor_metrics.format_report(path, {**advisor_metrics.summarize_records([]), "flow": metrics})
         assert f"no_progress_exits={attempt}" in report and "blocks/100tx=0.00" in report
+
+
+def test_invalid_placement_reobserves_only_once_per_node(db):
+    from tasks.weekly.currency_advisor import PlacementRejected
+
+    game = Game()
+    game.view = BOARD
+    game.prepare_board = lambda visit_shop: False
+    runtime = Mock()
+    runtime.session.context = {"goal": "胜利"}
+    runtime.step.side_effect = PlacementRejected("mv", "illegal_move")
+    flow = MatchFlow(game, db, lambda match: runtime, Lease.acquire(game.control, 60),
+                     series="original", mode="normal", kind="resume")
+    with pytest.raises(PlacementRejected):
+        flow._play(runtime)
+    assert runtime.step.call_count == 2 and runtime.refresh.call_count == 1
+    assert not game.actions
+
+
+@pytest.mark.parametrize("titles,expected", [({"挑战结束"}, "挑战结束"), ({"挑战成功", "挑战结束"}, ""),
+                                             ({"挑战成功"}, "胜"), ({"挑战失败"}, "败")])
+def test_neutral_node_result_does_not_invent_a_win_or_loss(titles, expected):
+    driver = EdgeMatch(Lease.acquire(PauseController(), 30))
+    driver._next = SimpleNamespace(page=ui.Page.NODE_RESULT, stage="1-9", has=lambda name, **kw: name in titles)
+    assert driver.observe().node_result == expected

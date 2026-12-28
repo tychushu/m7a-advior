@@ -46,6 +46,7 @@ def retrieve(source: KnowledgeSource | None, state: Snapshot) -> tuple[dict[str,
     cache = {}
     excerpts = {}
     remaining = 1000
+    characters = {normalize_name(p.name) for p in state.pieces} | {normalize_name(c.name) for c in state.shop or ()}
 
     def add(name):
         nonlocal remaining
@@ -53,7 +54,13 @@ def retrieve(source: KnowledgeSource | None, state: Snapshot) -> tuple[dict[str,
         if not key or len(key) > 96:
             return False
         if key not in cache:
-            cache[key] = source.lookup(key)
+            # 同名星徽可能是装备或投资，只有策略选择页使用带品质的投资条目。
+            strategy = state.choice_kind in ("请选择投资策略", "投资策略")
+            value = source.lookup("投资策略/" + key) if strategy else None
+            value = value or source.lookup(key)
+            if not value and key in characters:
+                value = source.lookup("角色羁绊/" + key)
+            cache[key] = value
         value = cache[key]
         if not value:
             return False

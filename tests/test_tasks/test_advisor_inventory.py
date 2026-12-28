@@ -195,3 +195,40 @@ def test_all_s2_recipe_and_basic_equipment_have_icon_templates():
     assert missing == [], f"Missing equipment icon templates: {missing}"
     for name, arts in patterns.items():
         assert arts and all(art.size > 0 for art in arts), f"Empty template for {name}"
+
+
+def test_privileged_propeller_receipt_only_recognizes_exact_pair_and_named_stock():
+    from tasks.weekly.currency_advisor.snapshot import Snapshot, Piece
+
+    parts = ("以太钻头", "轮滑鞋")
+    product = "光速螺旋桨"
+    special = product + "·特权"
+    op = Op("craft", (*parts, "F3"))
+    before = Snapshot("1-4", 10, 86, 5, (4, 20), (5, 5), None, None, None, page="BOARD",
+                      pieces=(Piece("F3", "海瑟音", 1, 0),), inventory=parts, recipes=((*parts, product),))
+    from dataclasses import replace
+    for name, overlay, stock in [(special, "no_effect", "partial"), ("未知成品", "unknown", "unknown"),
+                                 ("随便骰子·特权", "unknown", "unknown")]:
+        prompt = replace(before, page="INVENTORY_CRAFT", recipes=((*parts, name),))
+        assert edge_items.receipt(op, before.facts(), prompt) == overlay
+        assert edge_items.receipt(op, before.facts(), replace(before, inventory=(name,))) == stock
+    assert edge_items.receipt(op, before.facts(), replace(before, inventory=(special, "轮滑鞋"))) == "unknown"
+
+
+def test_changed_craft_portrait_requires_exact_loadout_and_material_delta():
+    from dataclasses import replace
+    from tasks.weekly.currency_advisor.snapshot import Snapshot, Piece
+
+    parts = ("和平手枪", "轮滑鞋")
+    product = "电磁弹射器"
+    target = Piece("R2", "桂乃芬", 1, 0, portrait="a")
+    before = Snapshot("1-1", 7, 80, 3, (0, 4), (3, 3), None, None, None, page="BOARD",
+                      pieces=(target,), inventory=parts, recipes=((*parts, product),))
+    op = Op("craft", (*parts, target.slot))
+    equipped = replace(target, portrait="b", gear=1, equipment=(product,))
+    after = replace(before, inventory=(), pieces=(equipped,))
+    assert edge_items.receipt(op, before.facts(), after) == "verified"
+    for change in (dict(name="其他"), dict(stars=2), dict(equipment=("未知成品",)), dict(equipment=("武器大师",))):
+        changed = replace(after, pieces=(replace(equipped, **change),))
+        assert edge_items.receipt(op, before.facts(), changed) == "unknown"
+    assert edge_items.receipt(op, before.facts(), replace(after, inventory=parts)) == "unknown"

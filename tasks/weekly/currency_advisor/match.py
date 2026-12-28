@@ -5,7 +5,7 @@ from time import monotonic
 from typing import Callable, Protocol
 from uuid import uuid4
 
-from . import AdvisorError, BoardRewardsPending, UnstableFrame, ViewChanged
+from . import AdvisorError, BoardRewardsPending, PlacementRejected, UnstableFrame, ViewChanged
 from .controller import RECOVERY_SECONDS, Runtime
 from .ports import Journal, MultiView
 from .provider import LocalAdvisor
@@ -185,6 +185,7 @@ class MatchFlow:
         count_flow("runs")
         blocked_view = None
         counts = {}
+        placement_replans = set()
         reward_returns = 0
         changes = 0
         stalls = 0
@@ -262,6 +263,15 @@ class MatchFlow:
                 if page == "SHOP":
                     budget = COMBINED_SHOP_PLAN_SECONDS if isinstance(runtime.game, MultiView) else SHOP_PLAN_SECONDS
                 result = runtime.step(timeout=self._time(budget), expected_view=(page, view.stage))
+            except PlacementRejected:
+                # 不延续任何前缀动作。每节点只允许一次新观察，继续受决策数和租约约束。
+                if (page not in ("BOARD", "SHOP") or not key or key in placement_replans
+                        or self.db.pending() or self.db.interrupted_swap()):
+                    raise
+                placement_replans.add(key)
+                runtime.session.emit("replan", page=page, stage=view.stage, trigger="placement_rejected")
+                runtime.refresh()
+                continue
             except BoardRewardsPending:
                 # 尚未请求顾问，不占节点决策次数，也不重置同一会话的上下文。
                 reward_returns += 1

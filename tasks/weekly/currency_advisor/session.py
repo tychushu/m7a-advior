@@ -7,14 +7,14 @@ import json
 from time import monotonic
 from typing import Callable
 
-from . import AdvisorError, InvalidPlan, LeaseTimeout, StalePlan
+from . import AdvisorError, InvalidPlan, LeaseTimeout, PlacementRejected, StalePlan
 from . import affixes
 from .control import as_control
 from .context import board_summary
 from .knowledge import KnowledgeSource, retrieve
 from .perception import VisionGate, choice_annotations
 from .ports import Advisor, Control
-from .protocol import Advice, parse_decision, request, scene_for
+from .protocol import Advice, parse_decision, placement_hint, request, scene_for
 from .provider import LocalAdvisor, Query
 from .snapshot import Snapshot
 from .telemetry import Stats
@@ -83,7 +83,8 @@ class Session:
 
     def _context(self, snapshot):
         context = deepcopy(self.context)
-        if self.plans_left is not None and snapshot.stage == "3-7":
+        if self.plans_left is not None and (snapshot.stage == "3-7" or (
+                snapshot.page in ("SHOP", "BOARD") and snapshot.occupied is not None)):
             context["plans_left"] = self.plans_left
         if self.objectives:
             context.setdefault("objectives", deepcopy(self.objectives))
@@ -296,9 +297,20 @@ class Session:
             except InvalidPlan as error:
                 if corrected:
                     self.emit("failure", error="invalid_plan")
+                    if (scene == "prep_plan" and error.operation and error.operation.code in ("mv", "swap")
+                            and error.reason in ("illegal_move", "target_occupied", "部署人数超过已确认上限")):
+                        raise PlacementRejected(error.field, error.reason, error.operation) from error
                     raise
                 corrected = True
                 correction = str(error)
+                op = error.operation
+                if op and op.code in ("mv", "swap"):
+                    src, dst = op.arg
+                    piece = next((p for p in snapshot.pieces if p.slot == src), None)
+                    roles = piece.roles if piece else "未知"
+                    correction += (f"。冲突步骤 {op.code} {src}→{dst}。原盘{src}的roles={roles}，"
+                                   f"原始空格={','.join(snapshot.empty)}。按顺序更新位置，不能重复占位。"
+                                   + placement_hint(snapshot) + "不确定落点就停在变化处。")
                 self.emit("correction")
                 continue
             lease.check()
@@ -306,6 +318,7 @@ class Session:
             self._previous_scene = scene
             self._previous_turn = turn
             self._previous = facts
-            self.emit("valid", turn=turn)
+            self.emit("valid", turn=turn, stage=stage, ms=plan.spend_limit, rg=plan.reserve,
+                      op_count=len(plan.ops), op=plan.ops[-1].code if plan.ops else "none")
             return turn, plan
         raise AdvisorError("本轮纠错和核图次数已用尽")
