@@ -71,6 +71,21 @@ class AdvisorHost(unittest.TestCase):
         return self.sent[-1] if self.sent else None
 
     # ------------------------------------------------------------------ arming
+    def test_model_guard_requires_verified_neon_on_each_reply(self):
+        self.adv.model_guard = "neon_medium"
+        self.adv.start()
+        self.assertEqual(self._client_call({"kind": "advisor_health"})["model_guard"], "neon_medium")
+        for n, model in enumerate((None, "helium", "neon_medium", "neon_medium_restored"), 1):
+            out, thread = self.ask(req_id=f"test{n}", image_b64=None)
+            msg = self.wait_sent(n)
+            self.assertTrue(self.adv.resolve({"req_id": msg["req_id"], "decision": {"t": n}, "model": model}))
+            thread.join(3)
+            if n <= 2:
+                self.assertEqual(out["error"], "advisor_model_changed")
+                self.assertNotIn("decision", out)
+            else:
+                self.assertEqual(out["model"], model)
+
     def test_arm_opens_0600_socket_and_disarm_closes_it(self):
         self.adv.start()
         self.assertTrue(self.sock.exists())

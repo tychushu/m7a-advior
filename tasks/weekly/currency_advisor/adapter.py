@@ -514,6 +514,31 @@ class EdgeBackend(BoundBackend):
     def clear_inspection(self):
         self.roster.cache.equipped.clear()
 
+    def continue_shop(self, checkpoint, check):
+        """仅沿用上一笔纯刷新已核实的商店。棋盘只供顾问参考，不能授权交易。"""
+        if not self.views:
+            return None
+        reference, receipt = checkpoint
+        check()
+        frame = self.reader.capture()
+        if (frame.page != ui.Page.SHOP or frame.stage != reference.stage
+                or frame.shop_auto_refreshing or frame.preparation_banner):
+            return None
+        fresh = self.read()
+        check()
+        if (fresh.page != "SHOP" or not fresh.shop or not fresh.shop_version
+                or not _same_snapshot(fresh, receipt) or "rf" not in fresh.allowed
+                or fresh.refresh_cost != reference.refresh_cost or fresh.choices
+                or any(mergeable(reference.pieces, c) for c in fresh.shop)):
+            return None
+        self.views.catalog = fresh
+        # 只开放实时可见且已核实的经济操作。购买前另走完整盘面复核。
+        view = replace(reference, gold=fresh.gold, shop=fresh.shop, shop_version=fresh.shop_version,
+                       refresh_cost=fresh.refresh_cost, free_refreshes=fresh.free_refreshes,
+                       uncollected_columns=fresh.uncollected_columns, sold_out=fresh.sold_out,
+                       allowed=tuple(k for k in fresh.allowed if k in ("b", "rf")))
+        return fresh, view
+
     def planning_view(self, current):
         return self.views.combine(current) if self.views else current
 

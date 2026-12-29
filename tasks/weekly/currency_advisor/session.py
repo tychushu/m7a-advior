@@ -64,6 +64,8 @@ class Session:
     single_step: bool = False
     plans_left: int | None = None
     blocked_orb_stage: str | None = None
+    shop_only: bool = False
+    _reviewed_refresh: str | None = field(default=None, init=False)
     _refresh: bool = field(default=False, init=False)
     _previous: dict | None = field(default=None, init=False)
     _previous_turn: int = field(default=0, init=False)
@@ -89,6 +91,8 @@ class Session:
             context["plans_left"] = self.plans_left
         if (context.get("replan") or {}).get("stage") != snapshot.stage:
             context.pop("replan", None)
+        if self.shop_only:
+            context["shop_only"] = True
         if snapshot.stage and snapshot.stage == self.blocked_orb_stage:
             context["pending_orbs"] = "满席时观察到未收晶矿，评估合法腾位后重查，未确认收益"
         if self.objectives:
@@ -133,6 +137,8 @@ class Session:
             self.emit("failure", error=code if isinstance(code, str) and code in ERRORS else "exchange")
             lease.check()
             raise
+        if response.get("model") in ("neon_medium", "neon_medium_restored"):
+            self.emit("advisor_model", turn=message["turn"], stage=stage, status=response["model"])
         sent = json.dumps(message, ensure_ascii=False)
         received = json.dumps(response, ensure_ascii=False)
         self.emit("response", elapsed_ms=round((monotonic() - start) * 1000),
@@ -176,7 +182,7 @@ class Session:
             context["hp_history"].pop()
             if not context["hp_history"]:
                 del context["hp_history"]
-        if "summary" in context and context["summary"] == board_summary(snapshot):
+        if "summary" in context and (self.shop_only or context["summary"] == board_summary(snapshot)):
             del context["summary"]
         if context:
             facts["context"] = context
@@ -341,6 +347,21 @@ class Session:
                                    + placement_hint(snapshot) + "不确定落点就停在变化处。")
                 self.emit("correction")
                 continue
+            if (not local and not self.single_step and not reviewed and attempt < 4 and stage
+                    and self._reviewed_refresh != stage and len(plan.ops) == 1 and plan.ops[0].code == "rf"
+                    and snapshot.refresh_cost and snapshot.gold is not None and not snapshot.free_refreshes):
+                count, *targets = plan.ops[0].arg
+                cap = min(plan.spend_limit, snapshot.gold - plan.reserve) // snapshot.refresh_cost
+                previous = self.context.get("replan") or {}
+                repeated = (not targets and count == 1 and previous.get("stage") == stage
+                            and previous.get("op") == {"rf": [1]} and previous.get("spent", 0) > 0)
+                if count > cap or (repeated and snapshot.gold >= 2 * snapshot.refresh_cost):
+                    self._reviewed_refresh = stage
+                    reviewed = True
+                    correction = (f"尚未执行。当前预算可刷{cap}次。若想继续搜牌请一次给目标名单、最大次数及对应"
+                                  "ms和rg，命中或可升星会提前停。仅打算单刷可原样确认，不得超预算。")
+                    self.emit("review", stage=stage, turn=turn, trigger="refresh_budget")
+                    continue
             # 仅请求一次复核，顾问仍可判定没有合法增益并出战。绝不替顾问消费。
             if (not reviewed and not local and not self.single_step and scene == "prep_plan"
                     and stage == "3-7" and snapshot.gold and snapshot.gold > 0

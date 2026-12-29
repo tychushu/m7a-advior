@@ -192,6 +192,7 @@ class Adviser:
         self.log = log
         self.lock = threading.Lock()
         self.armed = False
+        self.model_guard = None
         self.server = None
         self.thread = None
         self.pending: dict[str, dict] = {}
@@ -286,7 +287,7 @@ class Adviser:
                 reason = "ok" if ready else ("pending" if armed else "advisor_not_connected")
                 self._write_frame(conn, {
                     "ok": True,
-                    "ready": ready,
+                    "ready": ready, "model_guard": self.model_guard,
                     "reason": reason,
                     "pending": pending_count > 0,
                     "retry_after_ms": 0 if ready else 2000,
@@ -445,10 +446,14 @@ class Adviser:
             if isinstance(decision, str):
                 with suppress(Exception):
                     decision = json.loads(decision)
-            if isinstance(decision, dict) and decision:
+            if self.model_guard and decision and msg.get("model") not in ("neon_medium", "neon_medium_restored"):
+                entry["reply"] = {"ok": False, "fallback": True, "error": "advisor_model_changed"}
+            elif isinstance(decision, dict) and decision:
                 ok = dict(decision)
                 ok.pop("fallback", None)
                 entry["reply"] = {"ok": True, "decision": ok}
+                if self.model_guard:
+                    entry["reply"]["model"] = msg["model"]
             else:
                 entry["reply"] = {"ok": False, "fallback": True,
                                   "error": str(msg.get("error") or "advisor_bad_decision")[:120]}
@@ -518,7 +523,9 @@ class Session:
         """
         require(self.advisor is not None, "顾问通道不可用")
         if tool == "advise_arm":
-            require(set(a) <= {"rounds"}, "参数不符合工具定义")
+            require(set(a) <= {"rounds", "model_guard"} and a.get("model_guard") in (None, "neon_medium"),
+                    "参数不符合工具定义")
+            self.advisor.model_guard = a.get("model_guard")
             self.advisor.start()
             # Drop any session state from the pull modes: advisor traffic must
             # never inherit a stale frame code or an open game lease.
@@ -531,13 +538,14 @@ class Session:
             return {"ok": True, "status": "disarmed"}
         allowed = ({"req_id"}, {"req_id", "decision"}, {"req_id", "error"},
                    {"req_id", "session_epoch"},
+                   {"req_id", "session_epoch", "decision", "model"},
                    {"req_id", "session_epoch", "decision"},
                    {"req_id", "session_epoch", "error"})
         require(set(a) in allowed, "参数不符合工具定义")
         if "session_epoch" in a:
             require(type(a["session_epoch"]) is int and a["session_epoch"] >= 0,
                     "参数不符合工具定义")
-        msg = {k: a[k] for k in ("req_id", "decision", "error", "session_epoch") if k in a}
+        msg = {k: a[k] for k in ("req_id", "decision", "error", "session_epoch", "model") if k in a}
         require(type(msg["req_id"]) is str and 0 < len(msg["req_id"]) <= 64)
         # An unmatched req_id means M7A already timed out and moved on; that is
         # a normal race, not an error worth stopping the session for.

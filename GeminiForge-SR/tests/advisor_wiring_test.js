@@ -417,6 +417,11 @@ test("externalKnowledge flag is forwarded by background.js and skips upload in c
 function loadAdvisorPage() {
   let connect, receive;
   const page = {sent:[], queries:[], attachments:[], clicks:0, removed:0};
+  page.model = {innerText:"Neon Medium",getClientRects:()=>[1],closest:()=>null,getAttribute:()=>null};
+  page.options=[];
+  page.replies=[];
+  page.clock=100;
+  page.tick=()=>{};
   const box = {querySelectorAll: s => s==="button" ? page.attachments : []};
   const ed = page.editor = {
     innerText:"", closest:()=>box, focus(){},
@@ -441,18 +446,19 @@ function loadAdvisorPage() {
     ed.innerText="";
   }};
   const context = {
-    window:{getSelection:()=>({removeAllRanges(){},addRange(){}})},
+    Date:class extends Date {static now(){ return page.clock; }},
+    window:{__gfParseAdvice:require("../extension/advice.js"),getSelection:()=>({removeAllRanges(){},addRange(){}})},
     location:{pathname:"/app/original"},
     document:{
       querySelector:s=>s==="rich-textarea .ql-editor"?ed:s==="button.send-button"?send:null,
-      querySelectorAll:s=>s.startsWith("user-query,")?page.queries:s==="uploader-file-preview"?page.attachments:[],
+      querySelectorAll:s=>s.startsWith("button,")?[page.model]:s.startsWith('[role="menuitem"]')?page.options:s.startsWith("user-query,")?page.queries:s.startsWith("model-response,")?page.replies:s==="uploader-file-preview"?page.attachments:[],
       createElement:()=>({dataset:{},style:{},textContent:""}), documentElement:{append(node){page.notice=node;}},
       createRange:()=>({selectNodeContents(){},collapse(){}}),
     },
     chrome:{runtime:{onMessage:{addListener(){}},onConnect:{addListener:f=>{connect=f;}},getURL:s=>s}},
     CustomEvent:class {constructor(type,opts){Object.assign(this,opts,{type});}},
     InputEvent:class {constructor(type,opts){Object.assign(this,opts,{type});}},
-    setTimeout:fn=>queueMicrotask(fn), clearTimeout(){}, setInterval:()=>1, clearInterval(){},
+    setTimeout:fn=>queueMicrotask(fn), clearTimeout(){}, setInterval:fn=>{page.tick=fn;return 1;}, clearInterval(){},
     fetch:async url=>({text:async()=>url==="advisor.txt"?"V4 {{SESSION_TIME}}":""}),
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,"..","extension","content.js"),"utf8"), context);
@@ -467,6 +473,60 @@ function loadAdvisorPage() {
 async function testContent() {
   const ask = {kind:"advise",req_id:"r1",session_epoch:8,prompt:"prep",rotate_session:true};
   const cancel = {kind:"cancel",req_id:"r1",session_epoch:8};
+  {
+    const p=loadAdvisorPage();
+    p.model.innerText="Helium";
+    p.model.click=()=>{p.options=[{...p.model,innerText:"Neon",click:()=>{
+      p.options=[{...p.model,innerText:"Medium",click:()=>{p.model.innerText="Neon Medium";}}];
+    }}];};
+    await p.receive(ask);
+    assert.strictEqual(p.clicks,1);
+    assert.strictEqual(p.model.innerText,"Neon Medium");
+    passed++;
+  }
+  for (const drift of [false,true]) {
+    const p=loadAdvisorPage();
+    await p.receive({kind:"start",mode:"advisor",externalKnowledge:true});
+    p.editor.innerText="";
+    await p.receive({...ask,turn:7,state:{allowed:["rf"]}});
+    p.queries.at(-1).textContent=p.queries.at(-1).innerText;
+    const text=JSON.stringify({t:7,ms:6,rg:2,ops:[{rf:[3,"甲"]}]});
+    p.replies.push({innerText:text,textContent:text,querySelector:()=>null,querySelectorAll:()=>[],
+                    cloneNode(){return this;}});
+    if (drift) p.model.innerText="Helium";
+    p.tick();
+    p.model.innerText="Neon Medium";
+    p.clock+=1500;
+    p.tick();
+    const result=p.sent.at(-1);
+    if (drift) {
+      assert.strictEqual(result.error,"advisor_model_changed");
+      assert.ok(!result.decision);
+    } else {
+      assert.strictEqual(result.model,"neon_medium");
+      assert.strictEqual(result.decision.ops[0].rf[0],3);
+    }
+    passed++;
+  }
+  for (const scenario of ["select","missing","disabled","cancel","drift","ambiguous","unknown"]) {
+    const p=loadAdvisorPage();
+    p.model.innerText=scenario==="unknown"?"Other":"Helium";
+    let selected=0;
+    p.model.click=()=>{
+      if (scenario==="cancel") p.receive(cancel);
+      const option={...p.model,innerText:"Neon Medium",disabled:scenario==="disabled",
+        click:()=>{selected++;p.model.innerText="Neon Medium";}};
+      p.options=scenario==="missing"?[]:scenario==="ambiguous"?[option,option]:[option];
+    };
+    if (scenario==="drift") p.onInsert=text=>{p.model.innerText="Helium";return text;};
+    await p.receive(ask);
+    assert.strictEqual(selected,["select","drift"].includes(scenario)?1:0);
+    assert.strictEqual(p.clicks,scenario==="select"?1:0);
+    if (scenario==="cancel") assert.deepStrictEqual(p.sent,[]);
+    else if (scenario!=="select") assert.strictEqual(p.sent.at(-1).error,
+      scenario==="drift"?"advisor_model_changed":"advisor_model_unavailable");
+    passed++;
+  }
   for (const edit of [false,true]) {
     const page=loadAdvisorPage();
     const pending=page.receive(ask);

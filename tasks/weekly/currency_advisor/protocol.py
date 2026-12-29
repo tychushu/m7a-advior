@@ -117,7 +117,10 @@ def request(snapshot: Snapshot, *, turn: int, epoch: int, timeout: float, scene:
             if len((prefix + hint + observation + data).encode("utf-16-le")) <= 2 * 4000:
                 prefix += hint
         if snapshot.shop is not None and "rf" in fields.get("allowed", ()):
-            hint = '单次刷新用{"rf":[1]}。'
+            hint = ('rf 为最多次数，命中目标或可合成即停，ms/rg 须覆盖预算。'
+                    if fields.get("delta") else
+                    '搜牌按目标批量授权，如37金每刷2金且愿花10金时 ms=10,rg=27,ops=[{"rf":[5,"目标甲","目标乙"]}]。'
+                    '每刷核价，目标或可合成出现立即停。仅确需单刷才用{"rf":[1]}。')
             if len((prefix + hint + observation + data).encode("utf-16-le")) <= 2 * 4000:
                 prefix += hint
         if any(len(r) >= 3 and r[2] == "no_effect" and "eq" in r[1] for r in fields.get("receipts") or ()):
@@ -141,6 +144,10 @@ def request(snapshot: Snapshot, *, turn: int, epoch: int, timeout: float, scene:
             if len((prefix + suppressed_hint + observation + data).encode("utf-16-le")) <= 2 * 4000:
                 prefix += suppressed_hint
         context = fields.get("context") or fields.get("context_patch") or {}
+        if (snapshot.page == "SHOP" and set(snapshot.allowed) <= {"b", "rf"} and snapshot.occupied is not None):
+            hint = "商店快查，阵容仅供参考。选有目标刷新或单笔购买，需核盘或整备返回空 ops。"
+            if len((prefix + hint + observation + data).encode("utf-16-le")) <= 8000:
+                prefix += hint
         remaining = context.get("plans_left")
         if not fields.get("delta") and scene in ("prep_plan", "shop_decision") and type(remaining) is int:
             hint = f"本节点含本轮剩{remaining}份计划，搜牌用带目标的有界刷新，预留整备与出战计划。"

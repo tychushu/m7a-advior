@@ -13,6 +13,8 @@ from . import AdvisorError
 HEADER = struct.Struct("<I")
 MAX_FRAME = 2 * 1024 * 1024
 ERRORS = {
+    "advisor_model_unavailable": "未能选中 Neon Medium，请核对模型菜单，未发送请求",
+    "advisor_model_changed": "顾问模型变化或无法核实，已丢弃回复",
     "advisor_not_connected": "顾问未连接",
     "advisor_busy": "顾问正在处理其他请求",
     "advisor_timeout": "顾问响应超时",
@@ -112,4 +114,9 @@ class SocketAdvisor:
         self.path = path
 
     def exchange(self, message, *, deadline, check):
-        return exchange(self.path, message, deadline=deadline, check=check)
+        result = exchange(self.path, message, deadline=deadline, check=check)
+        if message.get("kind") == "advisor_health" and result.get("model_guard") != "neon_medium":
+            raise AdvisorError("未连接新版 Neon Medium 顾问，请重新加载扩展并连接")
+        if message.get("kind") == "advise" and result.get("model") not in ("neon_medium", "neon_medium_restored"):
+            raise AdvisorError(ERRORS["advisor_model_changed"])
+        return result

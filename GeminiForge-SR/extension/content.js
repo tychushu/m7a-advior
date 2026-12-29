@@ -26,6 +26,69 @@
   const buttons = () => [...(form()?.querySelectorAll("button") || [])];
   const stopButton = () =>
     $$("button").find((b) => /停止|中止|중지|중단|stop/i.test(b.getAttribute("aria-label") || "") && b.offsetParent !== null);
+  // Only read visible controls. Never search the answer text or click coordinates.
+  const visibleControl = el => el?.getClientRects?.().length && !el.disabled &&
+    el.getAttribute("aria-disabled")!=="true" && el.getAttribute("aria-hidden")!=="true";
+  function modelLabel(el) {
+    const text=(el.innerText||"").trim() || el.getAttribute("aria-label") || el.title || "";
+    return text.toLowerCase().replace(/keyboard_arrow_down|arrow_drop_down|expand_more|check_circle/g," ")
+      .replace(/[▾▼⌄✓·]/g," ").replace(/\s+/g," ").trim();
+  }
+  const modelTarget = "neon medium";
+  function modelButton() {
+    const candidates=$$('button, [role="button"]').filter(el=>el.getClientRects?.().length &&
+      el.getAttribute("aria-hidden")!=="true" &&
+      !el.closest('user-query, model-response, [role="menu"], [role="listbox"], [role="dialog"]') &&
+      /^(neon|helium)( (low|medium|high|fast|extra high))?$/.test(modelLabel(el)));
+    return candidates.length===1 ? candidates[0] : null;
+  }
+  function currentModel() {
+    const button=modelButton();
+    return button ? modelLabel(button) : "";
+  }
+  function modelOptions() {
+    return $$('[role="menuitem"],[role="menuitemradio"],[role="option"],[role="radio"],[role="menu"] button,[role="listbox"] button,.cdk-overlay-pane button')
+      .filter(el=>visibleControl(el) && !el.closest('model-response, user-query'));
+  }
+  async function selectNeon(safe) {
+    for (let pass=0;pass<2;pass++) {
+      const button=modelButton();
+      if (!button || !safe()) return false;
+      if (modelLabel(button)===modelTarget) return true;
+      if (!visibleControl(button)) return false;
+      if (pass===0 || !modelOptions().some(el=>modelLabel(el)==="medium")) button.click();
+      let choice=null;
+      for (let poll=0;poll<12&&!choice;poll++) {
+        await sleep(120);
+        if (!safe()) return false;
+        const options=modelOptions();
+        const matching=label=>options.filter(el=>modelLabel(el)===label ||
+          el.innerText?.trim().split("\n")[0].trim().toLowerCase()===label);
+        const direct=matching(modelTarget);
+        if (direct.length>1) return false;
+        const secondary=matching(modelLabel(button).startsWith("neon") ? "medium" : "neon");
+        choice=direct[0] || (secondary.length===1 ? secondary[0] : null);
+      }
+      if (!choice || !safe() || !visibleControl(choice)) return false;
+      choice.click();
+      if (modelLabel(choice)==="neon") {
+        for (let poll=0;poll<5;poll++) {
+          await sleep(120);
+          if (!safe()) return false;
+          if (currentModel()===modelTarget) return true;
+          const medium=modelOptions().filter(el=>modelLabel(el)==="medium");
+          if (medium.length===1) { medium[0].click(); break; }
+        }
+      }
+      for (let poll=0;poll<12;poll++) {
+        await sleep(120);
+        if (!safe()) return false;
+        if (currentModel()===modelTarget) return true;
+        if (currentModel().startsWith("neon") && pass===0 && poll>=3) break;
+      }
+    }
+    return false;
+  }
   function sendButton() {
     return $("button.send-button") || $('button[aria-label*="Send message"]') ||
       buttons().find(b=>/^(send|submit|傳送|发送|送信|보내기|전송)/i.test(b.ariaLabel||b.title||"") && b.getClientRects().length);
@@ -379,6 +442,10 @@
     function tick() {
       if (!current()) return halt("对话已切换","stop");
       if (!waiting) return;
+      if (advReq) {
+        const observed=currentModel();
+        if (observed && observed!==modelTarget) advProtoMeta.drift=true;
+      }
       if (resetStaleAdvise()) return;
       const queries=queriesOnPage(), replies=responses();
       const qLast=queries.at(-1), rLast=replies.at(-1);
@@ -404,6 +471,11 @@
         // bridge must see, because M7A would otherwise wait for its timeout.
         const reqId=advReq, reqEpoch=advReqEpoch, reqScene=advScene;
         const reqProtoMeta=advProtoMeta;
+        if (reqProtoMeta.drift || currentModel()!==modelTarget) {
+          clearAdviseWait();
+          port.postMessage({kind:"advise_result",req_id:reqId,session_epoch:reqEpoch,error:"advisor_model_changed"});
+          return status("模型已变化或不可确认，已丢弃本轮回复，请核对 Neon Medium");
+        }
         const advice=parseAdvice(rLast, reqScene, reqProtoMeta);
         clearAdviseWait();
         if (!advice) {
@@ -416,7 +488,7 @@
         advRounds++;
         status("顾问决策已回传");
         try {port.postMessage({kind:"advise_result",req_id:reqId,session_epoch:reqEpoch,
-          decision:advice,rounds:advRounds});} catch {}
+          decision:advice,rounds:advRounds,model:reqProtoMeta.switched?"neon_medium_restored":"neon_medium"});} catch {}
         return;
       }
       const call=parseReply(rLast);
@@ -473,6 +545,16 @@
           const gen=++advGen;
           advTimeoutMs=clampDeadline(msg.deadline_ms);
           const tag="[SR-ADV-"+msg.req_id+"]";
+          const safe=()=>gen===advGen && current() && editor() && !draft() && !previews() && !stopButton();
+          const switched=currentModel()!==modelTarget;
+          if (switched) {
+            const ok=await selectNeon(safe).catch(()=>false);
+            if (gen!==advGen) return;
+            if (!ok || !safe() || currentModel()!==modelTarget) {
+              port.postMessage({kind:"advise_result",req_id:msg.req_id,session_epoch:reqEpoch,error:"advisor_model_unavailable"});
+              return status("无法确认 Neon Medium，已停止发送，请核对模型菜单");
+            }
+          }
           if (msg.image) {
             status("上传顾问截图");
             try {
@@ -534,9 +616,15 @@
               session_epoch:reqEpoch,error:"advisor_busy"});} catch {}
             return status("页面正在等待上一回复，本次已回退");
           }
+          if (currentModel()!==modelTarget) {
+            await clearOwnAdvisorDraft(owner);
+            if (gen===advGen) port.postMessage({kind:"advise_result",req_id:msg.req_id,
+              session_epoch:reqEpoch,error:"advisor_model_changed"});
+            return status("提交前模型变化，请核对 Neon Medium");
+          }
           advReq=msg.req_id;
           advReqEpoch=reqEpoch;
-          advProtoMeta={
+          advProtoMeta={switched,drift:false,
             protocol: typeof msg.protocol==="string" ? msg.protocol : null,
             intent: typeof msg.intent==="string" ? msg.intent : null,
             tag: typeof msg.tag==="string" ? msg.tag : null,
@@ -557,6 +645,7 @@
               ed.focus();
               ed.dispatchEvent(new InputEvent("input", { bubbles: true }));
             }
+            if (!stillUnsent() || currentModel()!==modelTarget || advProtoMeta?.drift) break;
             const retryBtn=sendButton();
             if (retryBtn && !retryBtn.disabled && retryBtn.getAttribute("aria-disabled")!=="true") {
               retryBtn.click();
@@ -596,6 +685,10 @@
             // decision (or the popup sends a handshake).
             if (!current() || !editor() || draft() || previews() || stopButton())
               return halt("请清空草稿或附件，并等待对话空闲");
+            const safe=()=>current() && editor() && !draft() && !previews() && !stopButton();
+            if (currentModel()!==modelTarget && !await selectNeon(safe).catch(()=>false))
+              return halt("未确认 Neon Medium，请核对模型后重新连接");
+            if (!safe() || currentModel()!==modelTarget) return halt("顾问模型或页面已变化");
             // Only advisor.txt: splicing prompt.txt in here contradicted it
             // (prompt.txt shows {"gf_tool":...} examples) and invited the model
             // to answer with tool calls instead of a decision.
@@ -626,7 +719,7 @@
                 closeOverlays();
               }
             }
-            if (!current() || draft()) return halt("对话状态已变化");
+            if (!current() || draft() || currentModel()!==modelTarget) return halt("对话或模型状态已变化");
             const setupNote = skipKnowledge
               ? "\n本对话已挂载 Notebook 外部知识库 `starrail_cw_notebook_kb.md` 与 `s2add.md`（含 S2 全角色、羁绊、装备配方、高费转阵、主流体系与账号别名「键山雏=开拓者」），请全程结合外部知识库与以上协议作答。"
               : attached

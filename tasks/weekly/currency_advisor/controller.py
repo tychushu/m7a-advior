@@ -71,6 +71,7 @@ class Runtime:
                 game.configure_inspection(self.session.emit, {}, None)
         self.session.save_effects = lambda effects: self.remember(effects=effects)
         self._lock = Lock()
+        self._shop_checkpoint = None
         self._generation = control.control_epoch
         self.decision_started = False
         self._last = None
@@ -85,12 +86,14 @@ class Runtime:
 
     def refresh(self):
         """画面变化时重发完整事实，保持同一局的会话与控制代次。"""
+        self._shop_checkpoint = None
         self.session.refresh()
         self._last = None
 
     def invalidate(self):
         """显式接管或恢复时丢弃上下文基准，旧操作不得续跑。"""
         self.session.epoch = self.journal.next_epoch()
+        self._shop_checkpoint = None
         self.session.reset()
         if hasattr(self.game, "clear_inspection"):
             self.game.clear_inspection()
@@ -183,12 +186,22 @@ class Runtime:
         if self.journal.pending() or self.journal.interrupted_swap():
             raise AdvisorError("存在未决交易，请先对账")
         prepared = isinstance(self.game, Preparation) and expected is None
+        checkpoint, self._shop_checkpoint = self._shop_checkpoint, None
+        quick = None
         if prepared:
             self.session.health(lease)
-            self.game.prepare(lease.check)
+            if (checkpoint and expected_view == ("SHOP", checkpoint[0].stage)
+                    and not self.session.single_step and not self.session.blocked_orb_stage):
+                quick = self.game.continue_shop(checkpoint, lease.check)
+            if not quick:
+                self.game.prepare(lease.check)
             lease.check()
-        physical = self.game.read()
-        state = self.game.planning_view(physical) if prepared and isinstance(self.game, MultiView) else physical
+        if quick:
+            physical, state = quick
+            self.session.emit("shop_fast", stage=state.stage, status="verified")
+        else:
+            physical = self.game.read()
+            state = self.game.planning_view(physical) if prepared and isinstance(self.game, MultiView) else physical
         lease.check()
         if expected_view is not None:
             page, stage = expected_view
@@ -214,7 +227,7 @@ class Runtime:
                                            state.enemy_affixes, "screen")
         if effects != self.session.context.get("effects", {}):
             self.remember(effects=effects)
-        confirmed = self.confirm_rewards(state) if self.confirm_rewards else ()
+        confirmed = self.confirm_rewards(state) if self.confirm_rewards and not quick else ()
         if confirmed:
             self.remember(orb_drops=[*self.session.context.get("orb_drops", []), [state.stage, confirmed]][-3:])
         if not state.allowed:
@@ -237,7 +250,7 @@ class Runtime:
         records = self.journal.history(self.match, state.stage)
         history = History.read(records)
 
-        if state.occupied is not None:
+        if not quick and state.occupied is not None:
             previous = self.session.context.get("summary")
             bought = set(history.bought)
             if isinstance(previous, dict) and previous.get("stage") and previous["stage"] != state.stage:
@@ -247,6 +260,8 @@ class Runtime:
                 self.remember(**updates)
 
         def preflight(plan, turn):
+            if quick and len(plan.ops) > 1 and any(op.code == "b" for op in plan.ops):
+                raise InvalidPlan("ops", "快速商店仅选一个购买列，购后重新核盘")
             if self.session.single_step:
                 controlled.validate(plan)
             if scene == "opening_goal" and plan.ops:
@@ -293,6 +308,7 @@ class Runtime:
         # 长对话中的备战计划与事件选项可能超过 60 秒。在宿主 120 秒上限内使用 90 秒，不重发请求。
         socket_long = (not self.session.single_step and isinstance(self.session.advisor, SocketAdvisor)
                        and scene_for(advised_state, scene) in ("prep_plan", "choice_pick"))
+        self.session.shop_only = bool(quick)
         self.decision_started = True
         turn, plan = self.session.decide(advised_state, lease, scene=scene, reason=reason, validate=preflight,
                                          timeout=90 if socket_long else 45)
@@ -316,6 +332,18 @@ class Runtime:
                 record_rejection(self.journal, self.match, latest, turn, error)
                 self.session.emit("action", op="mv", status="rejected")
             raise ViewChanged("顾问响应期间盘面已变化")
+        if quick and not plan.ops:
+            self._last = None
+            self.session.emit("shop_fast", stage=state.stage, status="return_board")
+            return Result("replan", physical)
+        if quick and plan.ops[0].code == "b":
+            # 仅提交已在实时商店选中的购买，若切页后任一事实变化，整份计划作废。
+            self.game.prepare(lease.check)
+            physical = self.game.read()
+            combined = self.game.planning_view(physical)
+            if ("b" not in combined.allowed or not _same_snapshot(replace(combined, allowed=state.allowed), state)):
+                raise ViewChanged("商店购买前复核出现盘面变化")
+            state = combined
         step_reserve = 35.0 if (timeout >= 180 and self.wait.interval > 0) else 0.0
         executor = Executor(self.game, self.journal, self.match, lease.check,
                             wait=self.wait, emit=self.session.emit,
@@ -328,6 +356,14 @@ class Runtime:
             raise
         if result.status == "verified" and plan.ops and plan.ops[0].code == "pick":
             self._remember_pick(state.facts(), plan.ops[0].arg)
+        if (result.status == "replan" and result.reason in ("refresh_limit", "batch_finished")
+                and len(plan.ops) == 1 and plan.ops[0].code == "rf" and state.page == "SHOP"
+                and result.state.page == "SHOP" and state.stage == result.state.stage
+                and state.occupied is not None and state.pieces and result.state.shop
+                and result.state.gold is not None and result.state.gold == state.gold - result.spent
+                and not any(c.name in plan.ops[0].arg[1:] for c in result.state.shop)
+                and callable(getattr(self.game, "continue_shop", None))):
+            self._shop_checkpoint = (state, result.state)
         if result.interrupted:
             # 只保存意图和中止点。后续必须按新盘面重新决策，不能续派旧计划。
             op = result.interrupted

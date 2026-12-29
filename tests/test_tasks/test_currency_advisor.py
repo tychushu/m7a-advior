@@ -34,7 +34,7 @@ def reply(turn, **kwargs):
     return dict(t=turn, ms=4, rg=5, ops=[{"b": 3}]) | kwargs
 
 
-READY = dict(ok=True, ready=True, pending=False, reason="", retry_after_ms=0)
+READY = dict(ok=True, model_guard="neon_medium", ready=True, pending=False, reason="", retry_after_ms=0)
 
 
 def encode(data):
@@ -91,7 +91,7 @@ def readonly(monkeypatch):
 
 def test_readonly_round_trip(monkeypatch, readonly):
     with bridge(monkeypatch, lambda _: encode(READY),
-                lambda req: encode(dict(ok=True, decision=reply(req["turn"])))) as messages:
+                lambda req: encode(dict(ok=True, model="neon_medium", decision=reply(req["turn"])))) as messages:
         assert readonly.start(resume=True) is True
     health, req = messages
     assert health == {"kind": "advisor_health"}
@@ -114,7 +114,7 @@ def test_board_only_uses_visible_slots(monkeypatch, readonly):
                  slot_mark=lambda _: b"portrait", slot_portrait_matches=lambda *_: True)
     adapter.capture.side_effect = lambda: frame
     with bridge(monkeypatch, lambda _: encode(READY),
-                lambda req: encode(dict(ok=True, decision=reply(req["turn"], ops=[])))) as messages:
+                lambda req: encode(dict(ok=True, model="neon_medium", decision=reply(req["turn"], ops=[])))) as messages:
         assert readonly.start(resume=True)
     assert messages[1]["scene"] == "prep_plan"
     data = json.loads(messages[1]["prompt"].split("\n")[-1])
@@ -127,7 +127,7 @@ def test_board_only_uses_visible_slots(monkeypatch, readonly):
 def test_rejects_changed_shop(monkeypatch, readonly):
     adapter.capture.side_effect = [shop(), shop(gold=8)]
     with bridge(monkeypatch, lambda _: encode(READY),
-                lambda req: encode(dict(ok=True, decision=reply(req["turn"])))):
+                lambda req: encode(dict(ok=True, model="neon_medium", decision=reply(req["turn"])))):
         with pytest.raises(task.CurrencyWarsUnavailable, match="盘面已变化"):
             readonly.start(resume=True)
     task.log.info.assert_not_called()
@@ -301,7 +301,7 @@ def test_known_page_errors_keep_reason_without_reasking(monkeypatch, readonly, c
 
 def test_socket_disconnect_after_image_does_not_resend_prompt(monkeypatch):
     with bridge(monkeypatch, lambda _: encode(READY),
-                lambda req: encode(dict(ok=True, decision={"t": req["turn"], "image": True})),
+                lambda req: encode(dict(ok=True, model="neon_medium", decision={"t": req["turn"], "image": True})),
                 lambda _: None, lambda _: encode({"ok": True, "status": "cancelled"})) as messages:
         with pytest.raises(AdvisorError, match="提前关闭"):
             controller.analyze(shop, PauseController(), redacted_image=lambda: "private")
@@ -348,7 +348,7 @@ def test_full_entry_shop_transaction_and_recover(monkeypatch, tmp_path, readonly
     adapter.capture.side_effect = capture
     monkeypatch.setattr(game, "cloud_game", SimpleNamespace(driver=True, execute_cdp_cmd=cdp))
     with bridge(monkeypatch, lambda _: encode(READY),
-                lambda req: encode(dict(ok=True, decision=reply(req["turn"])))):
+                lambda req: encode(dict(ok=True, model="neon_medium", decision=reply(req["turn"])))):
         assert readonly.start(resume=True)
     pressed = [e for e in events if e["type"] == "mousePressed"]
     assert len(pressed) == 1 and (pressed[0]["x"], pressed[0]["y"]) == (1000, 194)
@@ -377,7 +377,7 @@ def test_choice_uses_only_confirmed_groups_and_hides_book(monkeypatch, readonly)
                  uncollected_investment_columns={1}, investment_groups=((0,), (1, 2)), squad_health=40)
     adapter.capture.side_effect = lambda: frame
     with bridge(monkeypatch, lambda _: encode(READY),
-                lambda req: encode(dict(ok=True, decision=reply(req["turn"], ops=[{"pick": 2}])))) as messages:
+                lambda req: encode(dict(ok=True, model="neon_medium", decision=reply(req["turn"], ops=[{"pick": 2}])))) as messages:
         assert readonly.start(resume=True)
     assert messages[1]["scene"] == "choice_pick"
     assert messages[1]["state"]["allowed"] == ["pick"]

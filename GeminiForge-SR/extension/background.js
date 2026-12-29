@@ -1,5 +1,5 @@
 // Session lives only while the explicitly armed Gemini document stays connected.
-const BUILD = "1.3.6";
+const BUILD = "1.4.0";
 const HOST = "local.geminiforge.starrail";
 const STOP_KEY = "gfsr_last_stop";
 const read = new Set(["sr_observe","sr_battle","sr_wait","sr_lookup","sr_guide"]);
@@ -62,7 +62,7 @@ function onPage(s,m) {
     badge("ADV");
     expire(s, 3600);
     s.native.postMessage({seq:++s.seq,tool:"advise_result",
-      args:{req_id:m.req_id,session_epoch:s.epoch,decision:m.decision,error:m.error}});
+      args:{req_id:m.req_id,session_epoch:s.epoch,decision:m.decision,error:m.error,...(m.model?{model:m.model}:{})}});
     return;
   }
   if (m.kind==="stop") return stop(s,m.reason || "会话结束或已暂停，请检查页面");
@@ -196,7 +196,7 @@ function begin(tab,mode,resume=false,opts={}) {
     // no local endpoint advertising itself at all (plan §7.2).
     s.busy=true;
     s.armPending=true;
-    s.native.postMessage({seq:++s.seq,tool:"advise_arm",args:{}});
+    s.native.postMessage({seq:++s.seq,tool:"advise_arm",args:{model_guard:"neon_medium"}});
   }
   page.postMessage({kind:resume?"resume":"start",turn:s.turn,mode,externalKnowledge});
 }

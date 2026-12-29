@@ -527,6 +527,40 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
     return "unknown", current
 
 
+def _recovered_transfer(record, swap, state):
+    """原角色详情有装备但图标计数缺失时，交叉核对中断前后两份实测占用及当前完整身份。"""
+    if not swap or record.turn != swap["turn"] or record.before != swap["before"]:
+        return False
+    src, dst = swap["outgoing"], swap["spare"]
+    old, seen = record.before, record.after
+    if (record.action != {"mv": [src, dst]} or not seen or state.page != "BOARD"
+            or old.get("page") != "BOARD" or state.stage != record.stage or state.move_refused
+            or src not in state.empty or dst not in old["empty"] or not old["capacity"]
+            or state.capacity != (old["capacity"][0] - 1, old["capacity"][1])):
+        return False
+    prior = next((p for p in old["pieces"] if p["slot"] == src), None)
+    target = next((p for p in state.pieces if p.slot == dst), None)
+    if (not prior or not target or prior["gear"] is not None or not prior.get("equipment")
+            or prior.get("cost") is None or not prior.get("roles") or not prior.get("portrait")
+            or target.gear != len(prior["equipment"]) or not target.gear
+            or target.equipment and list(target.equipment) != prior["equipment"]):
+        return False
+    facts = state.facts()
+    for k in ("stage", "gold", "level", "exp", "inventory", "tools", "bag_space"):
+        if facts[k] is None or facts[k] != old.get(k) or facts[k] != seen.get(k):
+            return False
+    if any(facts[k] != seen.get(k) for k in ("page", "capacity", "occupied", "empty")):
+        return False
+    occupied = _occupancy(old["occupied"])
+    if occupied.pop(src, None) != (prior["stars"], None) or dst in occupied:
+        return False
+    occupied[dst] = (prior["stars"], target.gear)
+    expected = {p["slot"]: p for p in old["pieces"]}
+    expected[dst] = dict(expected.pop(src), slot=dst, gear=target.gear, equipment=list(target.equipment))
+    return (_occupancy(state.occupied) == occupied and len(expected) == len(state.pieces)
+            and expected == {p["slot"]: p for p in facts["pieces"]})
+
+
 def _recover_one(game: Backend, journal: Journal, match: str, check: Check, wait=Wait(), *, emit=silent) -> str:
     """只读新画面对账。不重放输入，不凭同一节点号认定为同一局。"""
     record = journal.pending()
@@ -544,8 +578,15 @@ def _recover_one(game: Backend, journal: Journal, match: str, check: Check, wait
             panel = expected_panel(journal.history(match, record.stage, all_stages=True), record)
     outcome, current = _observe(game, op, record.before, check, wait, emit=emit, tx=record.id,
                                 recovery_stage=record.stage, panel=panel)
+    transfer = False
+    if outcome == "unknown" and op.code == "mv" and _recovered_transfer(record, journal.interrupted_swap(), current):
+        check()
+        fresh = game.read()
+        check()
+        if fresh == current and _recovered_transfer(record, journal.interrupted_swap(), fresh):
+            outcome, transfer = "verified", True
     if outcome != "unknown" or record.status == "attempted":
-        reason = "recover"
+        reason = "recover:transfer" if transfer else "recover"
         if outcome == "no_effect" and record.reason.startswith("dispatch:"):
             reason = "recover:" + record.reason[len("dispatch:"):]
         elif op.code == "eq" and outcome == "partial":
@@ -893,12 +934,25 @@ class Executor:
         positions = dict(expected)
         positions[spare] = dict(positions.pop(outgoing), slot=spare)
         current = state.facts()
+        if first.reason == "recover:transfer":
+            # 仅接受刚才已核实的原位→备席快照；补偿输入仍由原有整局恢复入口授权。
+            confirmed = next((p for p in first.after["pieces"] if p["slot"] == spare), None)
+            if not confirmed or current != first.after:
+                return "unknown"
+            positions[spare] = confirmed
         if (len(positions) != len(current["pieces"])
                 or positions != {p["slot"]: p for p in current["pieces"]}
                 or not _matches_swap_receipt(first, current, intent)):
             return "unknown"
         rollback = self._step(Op("mv", (spare, outgoing)), state, intent["turn"], 0, 0)
         restored = rollback.state.facts()
+        if first.reason == "recover:transfer":
+            # 原图标不可读，按中间两次核验的件数检查回滚，不能忽略装备的实际变化。
+            returned = next((p for p in restored["pieces"] if p["slot"] == outgoing), None)
+            old = expected[outgoing]
+            if not returned or returned["gear"] != confirmed["gear"] or returned["equipment"] not in ([], old["equipment"]):
+                return "unknown"
+            expected[outgoing] = dict(old, gear=confirmed["gear"], equipment=returned["equipment"])
         if (rollback.status != "verified" or restored["capacity"] != original["capacity"]
                 or {p["slot"]: p for p in restored["pieces"]} != expected
                 or spare not in rollback.state.empty):
@@ -1012,6 +1066,7 @@ class Executor:
             count = op.arg[0] if op.code == "rf" else 64 if op.code == "xp" else 1
             for _ in range(count):
                 if op.code == "rf" and any(c.name in op.arg[1:] or mergeable(state.pieces, c)
+                                           or (idx == 0 and mergeable(before.pieces, c))
                                            for c in state.shop or ()):
                     return Result("replan", state, spent, "refresh_target_visible", op)
                 cost = price(op, state)
@@ -1075,6 +1130,10 @@ class Executor:
                 if state.stage != before.stage or before.page == "BENCH_FULL":
                     return Result("replan", state, spent, "stage_or_bench_changed", op)
                 if op.code == "rf":
+                    if (state.refresh_cost != prev_state.refresh_cost or state.level != prev_state.level
+                            or state.capacity != prev_state.capacity or state.empty != prev_state.empty
+                            or state.exp != prev_state.exp or state.choices):
+                        return Result("replan", state, spent, "refresh_state_changed", op)
                     if ("rf" not in state.allowed or (spent and spent >= plan.spend_limit)
                             or (step.spent and state.gold is not None and state.gold <= plan.reserve)
                             or any(p.stars > old.stars for p in state.pieces for old in before.pieces

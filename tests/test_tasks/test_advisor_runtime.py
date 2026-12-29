@@ -668,7 +668,12 @@ def test_prep_prompt_identifies_game_and_json_without_more_context(delta):
     assert '{"fight":true}' in header
     assert '"rf"' not in header
     refresh = request(board(page="SHOP"), turn=51, epoch=1, timeout=60, state={**facts, "allowed": ["rf"]})
-    assert '{"rf":[1]}' in refresh["prompt"].splitlines()[0]
+    hint = refresh["prompt"].splitlines()[0]
+    assert "目标" in hint and "停" in hint
+    if delta:
+        assert '{"rf":[1]}' not in hint
+    else:
+        assert '{"rf":[5,' in hint and "ms=10,rg=27" in hint
     assert json.loads(data) == facts
     assert req["scene"] == "prep_plan" and req["rotate_session"] is False
     assert len(header.split("。", 1)[0] + "仅回JSON：") <= len("V4 prep_plan t=51返回 ")
