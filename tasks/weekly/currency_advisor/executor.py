@@ -38,6 +38,8 @@ class Result:
     status: str
     state: Snapshot
     spent: int = 0
+    reason: str = ""
+    interrupted: Op | None = None
 
 
 def read_before_input(game, check, wait):
@@ -104,9 +106,31 @@ def _item_unchanged(op: Op, before: dict, state: Snapshot | None) -> bool:
     if (prior is None or current is None or current.name != prior["name"]
             or current.stars != prior["stars"] or prior["gear"] is None or current.gear != prior["gear"]):
         return False
-    if prior.get("portrait") and current.portrait and current.portrait != prior["portrait"]:
+    if prior.get("portrait") and current.portrait != prior["portrait"]:
+        return False
+    if tuple(prior.get("equipment", ())) != current.equipment or slot in state.empty:
+        return False
+    required = Counter(op.arg[:-1])
+    if required - old_stock or "未知成品" in required:
         return False
     return True
+
+
+def _reforge_unchanged(op, before, state):
+    """只有唯一可辨认原料仍在且冶金炉类型与余次完全相符，才可判定重铸无效果。"""
+    if (op.code != "use" or op.arg[0] != "冶金炉" or state is None
+            or before.get("page") != "BOARD" or state.page != "BOARD"
+            or not state.stage or state.stage != before.get("stage")):
+        return False
+    tool, item = op.arg
+    charges = dict(state.tools).get(tool)
+    facts = state.facts()
+    return (charges is not None and charges > 0 and charges == dict(before.get("tools", ())).get(tool)
+            and dict(state.tool_details).get(tool) == dict(before.get("tool_details", ())).get(tool) == tool
+            and item != "未知成品" and state.inventory.count(item) == 1
+            and Counter(state.inventory) == Counter(before["inventory"])
+            and None not in (state.gold, state.level, state.exp, state.capacity, state.bag_space)
+            and all(facts[k] == before.get(k) for k in ("gold", "level", "exp", "capacity", "bag_space")))
 
 
 def _garden_unselected_unchanged(before: dict, state: Snapshot | None) -> bool:
@@ -144,6 +168,8 @@ def _halo_hero_unselected_unchanged(before: dict, state: Snapshot | None) -> boo
 
 
 def _auto_no_effect_unchanged(op: Op, before: dict, state: Snapshot | None) -> bool:
+    if op.code == "use":
+        return _reforge_unchanged(op, before, state)
     if op.code == "xp":
         return _xp_unchanged(before, state)
     if op.code in ("eq", "craft"):
@@ -154,6 +180,8 @@ def _auto_no_effect_unchanged(op: Op, before: dict, state: Snapshot | None) -> b
 
 
 def _auto_no_effect_trigger(op: Op, before: dict, state: Snapshot | None) -> str:
+    if op.code == "use":
+        return "reforge_unchanged"
     if op.code == "xp":
         return _xp_diagnostic(before, state)
     if op.code in ("eq", "craft"):
@@ -296,6 +324,7 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
     market_checked = False
     previous_bonus_frame = None
     refusal_frames = set()
+    reforge_frames = set()
 
     def progress(status, state=None):
         if recovery_stage is None:
@@ -364,6 +393,7 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
                 game.dismiss_move_market(before, check)
             progress("unstable")
             refusal_frames.clear()
+            reforge_frames.clear()
             previous = None
             unchanged_auto = 0
             item_consumed_streak = 0
@@ -395,18 +425,21 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
                 outcome = "partial"
         if outcome == "partial" and op.code not in ("craft", "pick", "eq"):
             outcome = "unknown"
-        if ((op.code in ("xp", "eq", "craft") or (op.code == "pick" and recovery_stage is not None))
+        if ((op.code in ("xp", "eq", "craft", "use") or (op.code == "pick" and recovery_stage is not None))
                 and outcome == "unknown" and _auto_no_effect_unchanged(op, before, current)):
             unchanged_auto += 1
             # 短暂提示可能早于稳定窗口消失。只作归因，不代替库存、角色和时间核验。
-            if isinstance(evidence, EquipAttempt) and obs and obs.equipment_refused and obs.frame_digest:
+            if obs and obs.equipment_refused and obs.frame_digest:
                 refusal_frames.add(obs.frame_digest)
+            if op.code == "use" and obs and obs.frame_digest:
+                reforge_frames.add(obs.frame_digest)
             fast_auto = recovery_stage is not None or dispatch_reconcile
             min_polls = XP_NO_EFFECT_RECOVER_POLLS if fast_auto else XP_NO_EFFECT_LIVE_POLLS
             min_seconds = 0.0 if fast_auto or wait.interval == 0 else XP_NO_EFFECT_LIVE_SECONDS
-            if unchanged_auto >= min_polls and monotonic() - start >= min_seconds:
+            if (unchanged_auto >= min_polls and monotonic() - start >= min_seconds
+                    and (op.code != "use" or len(reforge_frames) >= min_polls)):
                 trigger = _auto_no_effect_trigger(op, before, current)
-                if isinstance(evidence, EquipAttempt) and len(refusal_frames) >= 2:
+                if len(refusal_frames) >= 2 and isinstance(evidence, EquipAttempt):
                     evidence.refused = True
                     trigger = "eq_condition_refused"
                 progress("no_effect", current)
@@ -416,6 +449,7 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
         else:
             unchanged_auto = 0
             refusal_frames.clear()
+            reforge_frames.clear()
         if (recovery_stage is None and not item_inspected and outcome == "unknown"
                 and isinstance(game, ItemReceiptCheck) and _item_inventory_consumed(op, before, current)):
             item_consumed_streak += 1
@@ -730,7 +764,8 @@ class Executor:
 
         try:
             fresh = read_before_input(self.game, self.check, self.wait)
-            if fresh != before:
+            from .adapter import _same_snapshot
+            if not _same_snapshot(fresh, before):
                 changed = [f.name for f in fields(before) if f.compare
                            and getattr(before, f.name) != getattr(fresh, f.name)]
                 self.emit("preflight_changed", op=op.code, tx=tx, page=fresh.page, stage=fresh.stage,
@@ -817,7 +852,7 @@ class Executor:
         if (status == "verified" and op.code in ("xp", "rf") and state.gold is not None
                 and before.gold is not None and before.gold - state.gold != price(op, before)):
             reason = "reward_reconciled"
-        if op.code in ("xp", "eq", "craft") and status == "no_effect" and _auto_no_effect_unchanged(op, facts, state):
+        if op.code in ("xp", "eq", "craft", "use") and status == "no_effect" and _auto_no_effect_unchanged(op, facts, state):
             reason = _auto_no_effect_trigger(op, facts, state)
         if status == "verified" and isinstance(evidence, Selection):
             reason = "selection_confirmed"
@@ -959,66 +994,68 @@ class Executor:
                 state = self.game.focus(op, state, self.check)
                 self.check()
                 if state.stage != before.stage or op.code not in state.allowed:
-                    return Result("replan", state, spent)
+                    return Result("replan", state, spent, "focus_changed", op)
             # 早前动作可能引起自动升星、位置或商品变化。不得把原指令绑定到新角色。
             actual = {p.slot: (p.name, p.stars) for p in state.pieces}
             if any(actual.get(pos) != identity for pos, identity in targets.items()):
                 if op.code == "mv" and op.arg[1] in actual:
                     error = InvalidPlan("mv", "target_occupied", op)
                     record_rejection(self.journal, self.match, state, turn, error)
-                return Result("replan", state, spent)
+                return Result("replan", state, spent, "target_changed", op)
             if op.code == "b":
                 def selected(s):
                     return next((c for c in s.shop or () if c.column == op.arg), None)
                 if selected(state) != selected(before):
-                    return Result("replan", state, spent)
+                    return Result("replan", state, spent, "shop_changed", op)
             if state.page == "HALO" and op == Op("reroll", "all"):
                 return self._halo_round(state, turn)
             count = op.arg[0] if op.code == "rf" else 64 if op.code == "xp" else 1
             for _ in range(count):
                 if op.code == "rf" and any(c.name in op.arg[1:] or mergeable(state.pieces, c)
                                            for c in state.shop or ()):
-                    return Result("replan", state, spent)
+                    return Result("replan", state, spent, "refresh_target_visible", op)
                 cost = price(op, state)
                 if cost and (spent + cost > plan.spend_limit or state.gold is None
                              or state.gold - cost < plan.reserve):
-                    return Result("replan" if op.code == "rf" else "budget", state, spent)
+                    return Result("replan" if op.code == "rf" else "budget", state, spent, "budget", op)
                 if op.code == "swap":
                     try:
                         validate(Advice(plan.spend_limit - spent, plan.reserve, (op,)), state,
                                  History.read(self.journal.history(self.match, state.stage)))
                     except InvalidPlan as error:
                         record_rejection(self.journal, self.match, state, turn, error)
-                        return Result("replan", state, spent)
+                        return Result("replan", state, spent, "swap_invalid", op)
                 fn = self._swap if op.code == "swap" else self._step
                 reserve = max(self.step_reserve, 50.0) if (self.step_reserve > 0 and op.code == "swap") else self.step_reserve
                 if executed > 0 and self.remaining is not None and self.remaining() < reserve:
                     self.emit("replan", op=op.code, stage=state.stage, page=state.page, trigger="lease_budget")
-                    return Result("replan", state, spent)
+                    return Result("replan", state, spent, "lease_budget", op)
                 prev_state = state
                 try:
                     step = fn(op, state, turn, plan.spend_limit - spent, plan.reserve)
                 except LeaseTimeout:
                     if executed > 0 and not self.journal.pending() and not self.journal.interrupted_swap():
                         self.emit("replan", op=op.code, stage=state.stage, page=state.page, trigger="lease_timeout")
-                        return Result("replan", state, spent)
+                        return Result("replan", state, spent, "lease_timeout", op)
                     raise
                 state, spent = step.state, spent + step.spent
                 if single_step or step.status != "verified":
+                    if not single_step and remaining_ops and step.status in ("partial", "no_effect"):
+                        return Result(step.status, state, spent, step.status, op)
                     return Result(step.status, state, spent)
                 executed += 1
                 from .edge_board import BENCH_OVERLAY_PAGES
                 if op.code in ("b", "mv", "swap") and (state.page in ("RAIL_SHOP", "CHOICE") or state.page in BENCH_OVERLAY_PAGES):
                     # 不在叠层上继续原备战计划。交还整局调度重新观察页面。
-                    return Result("replan", state, spent)
+                    return Result("replan", state, spent, "overlay", op)
                 if (op.code in ("xp", "rf") and prev_state.gold is not None and state.gold is not None
                         and prev_state.gold - state.gold != step.spent):
                     # 支出按报价计。奖励入账后不得按旧预算连续买经验或刷新。
                     self.emit("replan", op=op.code, stage=state.stage, page=state.page, trigger="reward_reconciled")
-                    return Result("replan", state, spent)
+                    return Result("replan", state, spent, "reward_reconciled", op)
                 if op.code in ("b", "rf") and not state.allowed:
                     # 局部回执快照不含完整可操作权限，交还整局调度重新取全量决策快照。
-                    return Result("replan", state, spent)
+                    return Result("replan", state, spent, "partial_view", op)
                 if op.code == "b" and any(o.code == "fight" for o in remaining_ops):
                     bought_card = next((c for c in (prev_state.shop or ()) if c.column == op.arg), None)
                     merged = (
@@ -1032,26 +1069,26 @@ class Executor:
                     )
                     if merged:
                         self.emit("replan", op="b", stage=state.stage, page=state.page, trigger="unit_merged")
-                        return Result("replan", state, spent)
+                        return Result("replan", state, spent, "unit_merged", op)
                 if op.code in ("pick", "fight", "skip", "reroll"):
                     return Result("verified", state, spent)
                 if state.stage != before.stage or before.page == "BENCH_FULL":
-                    return Result("replan", state, spent)
+                    return Result("replan", state, spent, "stage_or_bench_changed", op)
                 if op.code == "rf":
                     if ("rf" not in state.allowed or (spent and spent >= plan.spend_limit)
                             or (step.spent and state.gold is not None and state.gold <= plan.reserve)
                             or any(p.stars > old.stars for p in state.pieces for old in before.pieces
                                    if (p.slot, p.name) == (old.slot, old.name))):
-                        return Result("replan", state, spent)
+                        return Result("replan", state, spent, "refresh_limit", op)
                 if op.code == "xp" and state.level is not None and state.level >= op.arg:
                     if (any(o.code == "fight" for o in remaining_ops)
                             and not any(o.code in ("mv", "swap") for o in remaining_ops)
                             and (not state.capacity or state.capacity[0] < state.capacity[1]
                                  or (before.capacity and state.capacity[1] > before.capacity[1]))):
                         self.emit("replan", op="xp", stage=state.stage, page=state.page, trigger="capacity_increased")
-                        return Result("replan", state, spent)
+                        return Result("replan", state, spent, "capacity_increased", op)
                     break
             else:
                 if op.code in ("xp", "rf"):
-                    return Result("replan", state, spent)
+                    return Result("replan", state, spent, "batch_finished", op)
         return Result("verified", state, spent)

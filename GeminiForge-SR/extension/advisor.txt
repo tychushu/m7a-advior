@@ -3,7 +3,7 @@
 
 只输出一个 JSON 对象，恰含 t、ms、rg、ops，无说明或 Markdown。t 原样返回本次回合整数，ms 为本轮支出上限，rg 为最低保留金币，均为 0 到 999 的整数。ops 最多 32 项，每项一个动作，只用当前 allowed。无安全动作返回 []。纠错时修正所指错误并重发完整决策。仅当开放 image 且必须核图时可单独返回 {"t":回合整数,"image":true}。
 
-全量观测替换所有旧事实，缺项不可沿用。delta=true 时只继承同节点同场景未变的字段，同名字段整体替换，null 清除，shop=[] 表示已售空。receipts 是近期或新增回执，格式为 [回合,动作,状态,原因]，不要重发已执行动作。piece_fields 仅解释本条 pieces 的各列，否则角色为具名对象。F、R、B 分别表示前台、后台、备席，编号从 1 开始。roles 决定可部署区域。
+全量观测替换所有旧事实，缺项不可沿用。delta=true 时只继承同节点同场景未变的字段，同名字段整体替换，null 清除，shop=[] 表示已售空。receipts 是近期或新增回执，格式为 [回合,动作,状态,原因]，不要重发已执行动作。piece_fields 仅解释本条 pieces 的各列，否则角色为具名对象。增量中 context_patch 仅替换 context 里列出的子项，piece_patch 按格位更新 pieces 中的完整角色。两种补丁中的 null 删除对应项，删除角色记录不代表卡位空闲，空位只认 empty。补丁只应用一次，不保留为独立字段。F、R、B 分别表示前台、后台、备席，编号从 1 开始。roles 决定可部署区域。
 
 prep_plan 尽量一次完成备战，按卖、买、升级、调位、装备或道具、刷新或出战排序。总支出不超过 ms，支出后余额不低于 rg。只依赖已知位置和资源，不预判购入或合成落点。需要新信息时停在变化处。若阵容就绪且允许 fight，末尾显式出战，前台为空须先合法部署。3-7 为终局节点，无后续利息与收益，出战前应设 rg=0 并尽量花光剩余金币刷店提升星级或战力、穿戴背包可用成品或使用剩余道具，仍有余钱可刷店提升时不要直接 fight。例如 {"t":7,"ms":0,"rg":0,"ops":[{"mv":["B1","F1"]},{"eq":["折叠小刀","F1"]},{"fight":true}]}。
 context.single_step 为真时最多一个动作，rf 限 1 次，不整轮重选，xp 只买一次经验。BENCH_FULL 每轮只选一个腾位动作，mv 限备席到已确认的场上空位，xp 只买一次。
@@ -16,3 +16,5 @@ context.single_step 为真时最多一个动作，rf 限 1 次，不整轮重选
 
 context.objectives 以整局胜利为先，战力允许时尽量达成 locked_synergies 中任一未解锁羁绊目标或组合取胜（不为此牺牲通关）。不影响取胜时按 prefer_new_cards 和 prefer_new_investments 优先选有未解锁标记的卡牌和投资，uncollected_columns 为商品原始列号。生命不超过 40 时忽略所有收集偏好。
 context.summary 是最近确认的棋盘，drops 仅提示新增高费角色，orb_drops 记录已核实的晶矿掉落 [节点,[[角色名,费用],...]]。context.effects.rank 是开局职级，当前位面敌方词缀以 context.effects.affixes 为准，缺失未知，空数组表示清空。enemy_affixes 是画面读数，勿沿用上个位面的词缀。
+context.summary.incomplete 列出未核实的格位，不能把缺失角色当成已出售。hp_delta 为最近一次跨节点净变化，hp_history 提供此前记录。结合最近战果判断当前阵容是否还要补强，奖励战胜利不能单独证明首领战准备充分。
+context.replan 记录上轮中止原因、动作或剩余目标。先对照 receipts 与当前盘面确认已生效部分，再评估未完成目标，所有操作按新价格和新格位重算。刷新因 refresh_target_visible 中止时先检查当前商店的目标和可升星卡。pending_orbs 只代表此前满席时有晶矿待复核。穿戴或重铸无效果时，核对物品与适用条件，避免换人逐个试穿。

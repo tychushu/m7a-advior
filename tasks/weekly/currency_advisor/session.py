@@ -63,6 +63,7 @@ class Session:
     objectives: dict | None = None
     single_step: bool = False
     plans_left: int | None = None
+    blocked_orb_stage: str | None = None
     _refresh: bool = field(default=False, init=False)
     _previous: dict | None = field(default=None, init=False)
     _previous_turn: int = field(default=0, init=False)
@@ -86,6 +87,10 @@ class Session:
         if self.plans_left is not None and (snapshot.stage == "3-7" or (
                 snapshot.page in ("SHOP", "BOARD") and snapshot.occupied is not None)):
             context["plans_left"] = self.plans_left
+        if (context.get("replan") or {}).get("stage") != snapshot.stage:
+            context.pop("replan", None)
+        if snapshot.stage and snapshot.stage == self.blocked_orb_stage:
+            context["pending_orbs"] = "满席时观察到未收晶矿，评估合法腾位后重查，未确认收益"
         if self.objectives:
             context.setdefault("objectives", deepcopy(self.objectives))
         if "objectives" in context and snapshot.hp is not None and snapshot.hp <= self._victory_hp_cutoff(snapshot):
@@ -167,6 +172,10 @@ class Session:
         if self.receipts:
             facts["receipts"] = self.receipts
         context = self._context(snapshot)
+        if context.get("hp_history") and context["hp_history"][-1] == context.get("hp_delta"):
+            context["hp_history"].pop()
+            if not context["hp_history"]:
+                del context["hp_history"]
         if "summary" in context and context["summary"] == board_summary(snapshot):
             del context["summary"]
         if context:
@@ -221,6 +230,24 @@ class Session:
             # 回执是事件，连续决策只发送上次计划以来的记录，不重发历史窗口。
             if "receipts" in data:
                 data["receipts"] = [r for r in self.receipts if r[0] >= self._previous_turn]
+            # 只在同一场景的已确认基线上发补丁。facts 始终保留完整快照。
+            if data.get("context") and prev.get("context"):
+                old, new = prev["context"], data["context"]
+                patch = {k: new.get(k) for k in sorted(old.keys() | new.keys())
+                         if k not in old or k not in new or new[k] != old[k]}
+                if len(patch) < len(new):
+                    del data["context"]
+                    data["context_patch"] = patch
+            if "pieces" in data and prev.get("pieces") and facts.get("pieces"):
+                prior = {p["slot"]: p for p in prev["pieces"]}
+                now = {p["slot"]: p for p in facts["pieces"]}
+                changes = {k: now.get(k) for k in sorted(prior.keys() | now.keys())
+                           if now.get(k) != prior.get(k)}
+                if (len(now) == len(facts["pieces"]) and len(prior) == len(prev["pieces"])
+                        and len(changes) * 2 < len(now)):
+                    del data["pieces"]
+                    if changes:
+                        data["piece_patch"] = changes
             data["delta"] = True
             self.emit("delta")
         else:
@@ -247,9 +274,10 @@ class Session:
         self._previous = None
         correction = ""
         corrected = False
+        reviewed = False
         stage = snapshot.stage or ""
         plane = stage.partition("-")[0]
-        for _ in range(4):  # 首次 + 显式核图 + 图片失败降级 + 字段纠错
+        for attempt in range(5):  # 首次 + 显式核图 + 图片失败降级 + 字段纠错 + 终战复核
             lease.check()
             turn = self.next_turn()
             if local:
@@ -312,6 +340,17 @@ class Session:
                                    f"原始空格={','.join(snapshot.empty)}。按顺序更新位置，不能重复占位。"
                                    + placement_hint(snapshot) + "不确定落点就停在变化处。")
                 self.emit("correction")
+                continue
+            # 仅请求一次复核，顾问仍可判定没有合法增益并出战。绝不替顾问消费。
+            if (not reviewed and not local and not self.single_step and scene == "prep_plan"
+                    and stage == "3-7" and snapshot.gold and snapshot.gold > 0
+                    and len(plan.ops) == 1 and plan.ops[0].code == "fight"
+                    and {"b", "rf", "s", "xp", "eq", "craft", "use"}.intersection(snapshot.allowed)
+                    and lease.remaining() > 0 and attempt < 4):
+                reviewed = True
+                correction = (f"终战尚余{snapshot.gold}金，上一计划未执行。按当前观测复核升星、腾位收矿、"
+                              "升级补人及装备，勿为利息留金。若无可兑现提升可再次确认 fight。")
+                self.emit("review", stage=stage, turn=turn, trigger="terminal_gold")
                 continue
             lease.check()
             self._refresh = False

@@ -9,6 +9,7 @@ BOARDS = (ui.Page.BOARD, ui.Page.BENCH_FULL)
 PANELS = (ui.Page.DETAIL, ui.Page.PARTNER_DETAIL)
 # 在角色行上方和两行之间的空白区取点，避开头像、功能栏、返回键和出售区。
 DISMISS = ((480, 260), (460, 522))
+FALLBACK = (700, 280)
 
 
 def detail_page(frame):
@@ -82,8 +83,8 @@ def close(io, stage, opened, *, slot="", resume=False, precheck=None):
         return False
 
     retry = True
-    for point in DISMISS:
-        if not retry:
+    for point in (*DISMISS, FALLBACK):
+        if not retry or attempts >= 2:
             break
         if attempts:
             # 补点前再取一帧，吸收最后一次轮询之后才抵达的回执。

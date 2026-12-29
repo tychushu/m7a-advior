@@ -546,6 +546,7 @@ class Frame:
         if visible == used:
             return True
         if used < visible:
+            # 额外实体须由对应布局核验（如 Edge 的双龙吟召唤），不能只按差一人放行。
             return False
         # 双人口光环的角色仍只占一个实体卡位。每名光环角色最多解释一个差额。
         try:
@@ -1073,8 +1074,11 @@ class Frame:
             return scores[0][1]
         return None
 
+    def _empty_front_marker(self, point: Point) -> bool:
+        return point[1] == FRONT_Y and point in self.front_markers
+
     def slot_occupied(self, point: Point) -> bool:
-        if point[1] == FRONT_Y and point in self.front_markers:
+        if self._empty_front_marker(point):
             return False
         if point[1] == BENCH_Y and point in self.black_hole_slots:
             return False
@@ -1124,7 +1128,7 @@ class Frame:
             for i, x in enumerate(centers):
                 point = (x, y)
                 occupied = self.slot_occupied(point)
-                blocked = point in self.front_markers or occupied and self.fixed_partner(point)
+                blocked = self._empty_front_marker(point) or occupied and self.fixed_partner(point)
                 result.append(Slot(zone, i, point, occupied, blocked=blocked))
         return tuple(result)
 
@@ -1683,7 +1687,7 @@ class Frame:
         return all(mark.std(axis=(0, 1)).max() >= 28 for mark in self.equipped_slots())
 
     def equipment_refused(self) -> bool:
-        return self.has("当前装备不符合穿戴条件", area=(430, 205, 1500, 474), contains=True)
+        return self.has("当前装备不符合穿戴条件", contains=True)
 
     def equipment_changed(self, before) -> bool:
         name = before.employee_name(local=True)

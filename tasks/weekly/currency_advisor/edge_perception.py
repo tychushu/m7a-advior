@@ -443,6 +443,14 @@ class Frame(ui.Frame):
     def card_equipment(self, slot):
         return equipment_count(self, slot)
 
+    def _empty_front_marker(self, point):
+        if not super()._empty_front_marker(point):
+            return False
+        # Edge 可合成装备特效偶尔覆盖职业字。只有另能确认卡费和星级才保留该卡位。
+        slot = ui.Slot("front", ui.FRONT_X.index(point[0]), point, True)
+        return not (self.slot_mark(point).std(axis=(0, 1)).min() >= 24 and self.card_cost(slot)
+                    and self.card_stars(slot, separate_glow=True))
+
     def _has_dragon_summon(self, slots) -> bool:
         """双龙吟激活时，前台 5 费仅前排的丹恒·饮月会在后台召唤同星级、不占人口的 5 费仅后排伴生卡。"""
         if not self.has("双龙吟", area=ui.DRAGON_BOND_SIDEBAR):

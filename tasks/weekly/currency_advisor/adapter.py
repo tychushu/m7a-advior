@@ -172,6 +172,65 @@ def _visible(frame, roster=None):
     return edge_items.enrich(frame, state)
 
 
+def _settle_piece_gear(states):
+    """装备图标偶发不可读(None)时，用同槽其余帧补齐，不把单帧读取抖动当成盘面变化。"""
+    if not states or not states[0].pieces:
+        return states
+    keys = tuple(p.slot for p in states[0].pieces)
+    if any(tuple(p.slot for p in state.pieces) != keys for state in states):
+        return states
+    merged = [list(state.pieces) for state in states]
+    fixes = {}
+    for index, key in enumerate(keys):
+        group = [row[index] for row in merged]
+        known = [p for p in group if p.gear is not None]
+        if len(known) < 2 or len(known) == len(group) or any(p != known[0] for p in known):
+            continue
+        chosen = known[0]
+        if any(replace(p, gear=chosen.gear, equipment=chosen.equipment, sale=chosen.sale) != chosen
+               or p.equipment and p.equipment != chosen.equipment
+               or p.sale is not None and p.sale != chosen.sale for p in group):
+            continue
+        fixes[key] = chosen.gear
+        for row in merged:
+            row[index] = chosen
+    if not fixes:
+        return states
+    zones = {"front": "F", "back": "R", "bench": "B"}
+    result = []
+    for state, pieces in zip(states, merged):
+        occupied = state.occupied
+        if occupied is not None:
+            occupied = tuple((zone, slot, stars, fixes.get(zones.get(zone, "?") + str(slot))
+                              if gear is None else gear) for zone, slot, stars, gear in occupied)
+        result.append(replace(state, pieces=tuple(pieces), occupied=occupied))
+    return result
+
+
+def _same_snapshot(left, right):
+    """忽略卡片顺序和肖像摘要低位噪声，保留装备、报价与占用核验。"""
+    if left == right:
+        return True
+    if replace(left, pieces=right.pieces) != right or len(left.pieces) != len(right.pieces):
+        return False
+    prior = {p.slot: p for p in left.pieces}
+    if len(prior) != len(left.pieces) or len({p.slot for p in right.pieces}) != len(prior):
+        return False
+    for p in right.pieces:
+        old = prior.get(p.slot)
+        if not old or replace(p, portrait=old.portrait) != old:
+            return False
+        if old.portrait != p.portrait:
+            if not old.portrait or len(old.portrait) != len(p.portrait):
+                return False
+            try:
+                if (int(old.portrait, 16) ^ int(p.portrait, 16)).bit_count() > 24:
+                    return False
+            except ValueError:
+                return False
+    return True
+
+
 class EdgeReader:
     """多帧核验。以实际图像摘要去重，不向顾问或账本暴露帧。"""
 
@@ -184,23 +243,34 @@ class EdgeReader:
 
         from .perception import vote_numeric
 
-        samples = []
-        for _ in range(3):
-            frame = self.capture()
-            state = self.decode(frame)
-            signature = blake2s(frame.image.tobytes(), digest_size=12).digest()
-            samples.append((signature, state))
         numeric = ("gold", "hp", "level", "refresh_cost")
-        latest = samples[-1][1]
-        votes = {key: vote_numeric((sig, getattr(state, key)) for sig, state in samples) for key in numeric}
-        changed = [f.name for f in fields(latest) if f.compare and f.name not in numeric
-                   and any(getattr(state, f.name) != getattr(latest, f.name) for _, state in samples)]
-        if changed:
-            raise UnstableFrame("盘面正在变化，请等待界面稳定", diagnosis="changed_" + "_".join(changed))
-        mismatch = [k for k in numeric if votes[k] != getattr(latest, k)]
-        if mismatch:
-            raise UnstableFrame("最新帧与多帧读数不符", diagnosis="vote_" + "_".join(mismatch))
-        return latest
+        failure = None
+        for _attempt in range(5):
+            samples = []
+            for _ in range(3):
+                frame = self.capture()
+                state = self.decode(frame)
+                signature = blake2s(frame.image.tobytes(), digest_size=12).digest()
+                samples.append((signature, state))
+            states = [state for _, state in samples]
+            if len({sig for sig, _ in samples}) == len(samples):
+                states = _settle_piece_gear(states)
+            samples = [(sig, state) for (sig, _), state in zip(samples, states)]
+            latest = samples[-1][1]
+            votes = {key: vote_numeric((sig, getattr(state, key)) for sig, state in samples) for key in numeric}
+            changed = [f.name for f in fields(latest) if f.compare and f.name not in numeric
+                       and any(getattr(state, f.name) != getattr(latest, f.name) for _, state in samples)]
+            if changed:
+                failure = UnstableFrame("盘面正在变化，请等待界面稳定", diagnosis="changed_" + "_".join(changed))
+                if set(changed) - {"occupied", "pieces", "traits", "exp"}:
+                    raise failure
+                continue
+            mismatch = [k for k in numeric if votes[k] != getattr(latest, k)]
+            if mismatch:
+                failure = UnstableFrame("最新帧与多帧读数不符", diagnosis="vote_" + "_".join(mismatch))
+                continue
+            return latest
+        raise failure
 
 
 class EdgeInput:
@@ -389,10 +459,13 @@ class Interaction:
 
     def ensure_target(self, frame, key, before):
         self.check()
-        target = self.slot(frame, key)
+        target = edge_board.available(frame).get(key)
         prior = next((u for u in before.pieces if u.slot == key), None)
-        if (not prior or frame.stage != before.stage or frame.capacity != before.capacity
+        if (not target or not prior or frame.stage != before.stage or frame.capacity != before.capacity
                 or self.roster.identify(frame, target) != prior):
+            if (not self.sent and self.operation in ("eq", "craft", "use")
+                    and frame.page == ui.Page.BOARD and frame.stage == before.stage):
+                raise DispatchChanged("拖动前目标未通过核对，未派发")
             raise AdvisorError("操作前目标身份或装备已变化")
         return target
 
@@ -437,6 +510,9 @@ class EdgeBackend(BoundBackend):
     def configure_inspection(self, emit, cache, save):
         self.emit = emit
         self.roster.cache.bind(cache, save)
+
+    def clear_inspection(self):
+        self.roster.cache.equipped.clear()
 
     def planning_view(self, current):
         return self.views.combine(current) if self.views else current
@@ -503,6 +579,9 @@ class EdgeBackend(BoundBackend):
         io = Interaction(self.device, self.reader.capture, self.roster, check, emit=self.emit)
         if isinstance(self.device, EdgeInput):
             self.device.park(check)
+            if self.device.slow_parked() and hasattr(self.device.device, "recover_hidden_tab"):
+                restored = self.device.device.recover_hidden_tab(check)
+                self.emit("navigation", op="visibility", status="restored" if restored else "visible")
             sleep(0.3)
         initial = io.frame()
         if self.expected_view:
@@ -532,6 +611,9 @@ class EdgeBackend(BoundBackend):
                     io.click(button.point)
                     io.wait(lambda f: f.page == ui.Page.HALO)
                 return
+        if initial.page == ui.Page.BOARD and initial.halo_preview():
+            self.roster.scan(io, initial, front_only=True)
+            return
         self.roster.scan(io, initial)
 
     def advance(self, before, after, check):
@@ -681,7 +763,7 @@ class EdgeBackend(BoundBackend):
                     self.device.park(check)
                 frame = io.frame()
                 fresh = self.reader.decode(frame)
-                if fresh != before:
+                if not _same_snapshot(fresh, before):
                     changed = [f.name for f in fields(before) if f.compare
                                and getattr(before, f.name) != getattr(fresh, f.name)]
                     self.emit("dispatch_changed", op=op.code, page=fresh.page, stage=fresh.stage,
@@ -689,6 +771,7 @@ class EdgeBackend(BoundBackend):
                     if before.stage and fresh.stage == before.stage and fresh.page == before.page == "BOARD":
                         raise DispatchChanged("派发前画面已变化")
                     raise NotSent("派发前画面已变化")
+                self.roster.cache.forget_equipment(op)
                 return send(op, before, frame, io)
             except NotSent as exc:
                 if io.sent:

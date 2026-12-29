@@ -10,6 +10,7 @@ from . import AdvisorError, InvalidPlan, StalePlan, ViewChanged, affixes, step a
 from .control import as_control
 from .context import board_context
 from .executor import Executor, Result, Wait, read_before_input, record_rejection, recover
+from .adapter import _same_snapshot
 from .planner import History, validate
 from .ports import Advisor, Backend, Continuation, Control, Inspection, Journal, MultiView, Preparation, ScanStore
 from .protocol import Advice, scene_for
@@ -91,11 +92,13 @@ class Runtime:
         """显式接管或恢复时丢弃上下文基准，旧操作不得续跑。"""
         self.session.epoch = self.journal.next_epoch()
         self.session.reset()
+        if hasattr(self.game, "clear_inspection"):
+            self.game.clear_inspection()
         self._last = None
         self.session.emit("invalidate")
 
     def remember(self, *, result=None, **facts):
-        if facts.keys() - {"goal", "summary", "memo", "effects", "investments", "halo", "drops", "orb_drops", "hp_delta", "hp_history"}:
+        if facts.keys() - {"goal", "summary", "memo", "effects", "investments", "halo", "drops", "orb_drops", "hp_delta", "hp_history", "replan"}:
             raise AdvisorError("不支持的局内状态字段")
         context = self.session.context | facts
         if result is not None:
@@ -294,8 +297,18 @@ class Runtime:
         turn, plan = self.session.decide(advised_state, lease, scene=scene, reason=reason, validate=preflight,
                                          timeout=90 if socket_long else 45)
         lease.check()
+        def remember_change(reason, **fields):
+            goals = dict.fromkeys(op.code for op in plan.ops)
+            refresh = next((list(op.arg[1:]) for op in plan.ops if op.code == "rf"), [])
+            if refresh:
+                fields["refresh_targets"] = refresh
+            self.remember(replan=dict(stage=state.stage, turn=turn, reason=reason,
+                                      goals=list(goals), **fields))
+
         latest = read_before_input(self.game, lease.check, self.wait)
-        if latest != physical:
+        if not _same_snapshot(latest, physical):
+            if plan.ops and latest.stage == state.stage:
+                remember_change("response_view_changed", spent=0)
             self.refresh()
             if (plan.ops and plan.ops[0].code == "mv" and latest.stage == physical.stage
                     and latest.page == physical.page and plan.ops[0].arg[1] in {p.slot for p in latest.pieces}):
@@ -307,9 +320,26 @@ class Runtime:
         executor = Executor(self.game, self.journal, self.match, lease.check,
                             wait=self.wait, emit=self.session.emit,
                             remaining=lease.remaining, step_reserve=step_reserve)
-        result = executor.run(plan, state, turn, physical=physical, single_step=self.session.single_step)
+        try:
+            result = executor.run(plan, state, turn, physical=physical, single_step=self.session.single_step)
+        except ViewChanged:
+            if not self.journal.pending() and not self.journal.interrupted_swap():
+                remember_change("view_changed")
+            raise
         if result.status == "verified" and plan.ops and plan.ops[0].code == "pick":
             self._remember_pick(state.facts(), plan.ops[0].arg)
+        if result.interrupted:
+            # 只保存意图和中止点。后续必须按新盘面重新决策，不能续派旧计划。
+            op = result.interrupted
+            detail = dict(stage=state.stage, turn=turn, reason=result.reason, op=op.wire(),
+                          spent=result.spent, gold=result.state.gold)
+            index = next(i for i, action in enumerate(plan.ops) if action is op)
+            if index + 1 < len(plan.ops):
+                detail["remaining_goals"] = list(dict.fromkeys(action.code for action in plan.ops[index + 1:]))
+            self.remember(replan=detail)
+            self.session.emit("plan_interrupt", stage=state.stage, turn=turn, op=op.code, trigger=result.reason)
+        elif self.session.context.get("replan"):
+            self.remember(replan=None)
         if result.status == "replan":
             self.session.emit("replan")
         self._last = (scene, state) if result.status in ("skipped", "verified") else None

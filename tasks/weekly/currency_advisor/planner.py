@@ -54,6 +54,8 @@ class History:
     unfinished: set[tuple[str, str]] = field(default_factory=set)
     blocked_crafts: dict[tuple[str, str], BlockedCraft] = field(default_factory=dict)
     refused_equips: set[tuple] = field(default_factory=set)
+    ineffective_equips: set[tuple] = field(default_factory=set)
+    ineffective_reforges: set[tuple] = field(default_factory=set)
     illegal_zones: set[tuple[str, str]] = field(default_factory=set)
 
     def equip_refused(self, stage, item, target):
@@ -85,13 +87,19 @@ class History:
                 for p in record.before.get("pieces", ()):
                     if p["slot"] == src and p.get("name"):
                         result.illegal_zones.add((p["name"], dst[0]))
-            if (record.status == "no_effect" and "eq" in record.action
-                    and record.reason == "eq_condition_refused"):
+            if record.status == "no_effect" and "eq" in record.action:
                 item, slot = record.action["eq"]
-                for p in record.before["pieces"]:
+                for p in record.before.get("pieces", ()):
                     if p["slot"] == slot:
-                        result.refused_equips.add((record.before["stage"], item, slot, p["name"],
-                                                   p["stars"], p["gear"], tuple(p.get("equipment", ()))))
+                        target = (record.before["stage"], item, slot, p["name"], p["stars"], p["gear"],
+                                  tuple(p.get("equipment", ())))
+                        if record.reason == "eq_condition_refused":
+                            result.refused_equips.add(target)
+                        else:
+                            result.ineffective_equips.add((*target, _non_tool_inventory(record.before)))
+            if record.status == "no_effect" and record.action.get("use", [])[:1] == ["冶金炉"]:
+                result.ineffective_reforges.add((record.before["stage"], record.action["use"][1],
+                    dict(record.before.get("tools", ())).get("冶金炉"), _non_tool_inventory(record.before)))
             if (substage := _craft_no_effect_substage(record)) is not None:
                 a, b, _pos = record.action["craft"]
                 pair = tuple(sorted((a, b)))
@@ -276,6 +284,9 @@ def validate(plan: Advice, state: Snapshot, history: History) -> list[dict]:
                 if reforge:
                     if slots[tool] < 1 or slots[pos] != 1 or pos == "未知成品" or pos in TOOLS:
                         raise InvalidPlan(code, "需确认唯一的重铸材料和冶金炉")
+                    if (not bag_changed and (state.stage, pos, dict(state.tools).get(tool),
+                            _non_tool_inventory(state)) in history.ineffective_reforges):
+                        raise InvalidPlan(code, f"{pos}重铸未生效，背包与工具次数未变，请调整计划", op)
                     slots[pos] -= 1
                     bag_changed = True
                     continue
@@ -288,6 +299,9 @@ def validate(plan: Advice, state: Snapshot, history: History) -> list[dict]:
                 raise InvalidPlan(code, "未知成品不可用于 eq/craft/use")
             if code == "eq" and history.equip_refused(state.stage, items[0], target):
                 raise InvalidPlan(code, f"游戏已拒绝{items[0]}穿戴到{pos}，当前角色状态未变，请调整计划", op)
+            if (code == "eq" and not bag_changed and (state.stage, items[0], pos, target.name, target.stars,
+                    target.gear, target.equipment, _non_tool_inventory(state)) in history.ineffective_equips):
+                raise InvalidPlan(code, f"{items[0]}到{pos}未生效，背包和目标无变化，请改用其他方案", op)
             if code == "craft":
                 product = recipes.get(tuple(sorted(items)))
                 if not product:

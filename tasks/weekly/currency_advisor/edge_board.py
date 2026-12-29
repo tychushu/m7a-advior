@@ -232,7 +232,7 @@ def _detail(io, frame, slot, *, scanning=False):
             unchanged = (f.page == ui.Page.BOARD and not f.halo_preview() and same_target(f)
                          and f.card_stars(slot, separate_glow=True) == frame.card_stars(slot, separate_glow=True)
                          and f.card_equipment(slot) == frame.card_equipment(slot))
-        except UnstableFrame:
+        except (UnstableFrame, KeyError, ValueError):
             unchanged = False
         if not unchanged:
             retry = False
@@ -448,10 +448,13 @@ class Roster:
                 if not frame.slot_portrait_matches(slot.point, mark):
                     raise UnstableFrame("关闭详情后目标已变化")
             self.entries[key] = unit, mark
+            if cacheable and unit.gear and frame.card_equipment(slot) == unit.gear:
+                self.cache.remember_equipped(frame, slot, unit)
         io.check()
         if cacheable:
             self.cache.update(self.stage, initial_page.name, self.entries, reused)
         io.emit("scan", page=initial_page.name, stage=self.stage, scanned=scanned, reused=len(reused),
+                equipped_reused=sum(bool(self.entries[k][0].gear) for k in reused),
                 elapsed_ms=round((monotonic() - started) * 1000))
 
     def _unique_moved_match(self, frame, slot, matches, stars, gear):

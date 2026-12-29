@@ -253,6 +253,20 @@ class EdgeMatch(cw.CurrencyWars):
         self._click_to(self.frame, button, lambda f: f.page in cw.BATTLE_RESULT_PAGES,
                        "确认出战后未进入战斗", seconds=45, attempts=1)
 
+    def _gather(self, frame, *, track_bench=None):
+        # 仅顾问模式：已确认满席时先把收矿机会交给顾问，不能调用原版自动卖卡。
+        orbs = frame.reward_orbs()
+        slots = frame.bench_slots() if orbs else ()
+        if (frame.stage and slots and all(slot.occupied or slot.blocked for slot in slots)):
+            self.blocked_orbs[frame.stage] = list(orbs)
+            self.emit("navigation", op="reward_check", status="blocked", stage=frame.stage,
+                      trigger="bench_full")
+            return frame
+        result = super()._gather(frame, track_bench=track_bench)
+        if result.page == Page.BOARD and result.stage == frame.stage and not result.reward_orbs():
+            self.blocked_orbs.pop(frame.stage, None)
+        return result
+
     def _free_slot_for_orbs(self, frame, stage):
         # 原版会在此出售或部署。V4 把仍需腾位的棋盘交给顾问决定。
         return frame, True

@@ -80,6 +80,10 @@ def request(snapshot: Snapshot, *, turn: int, epoch: int, timeout: float, scene:
         elif scene == "prep_plan" and "fight" in fields.get("allowed", ()):
             rule = '只用 allowed，一次排完确定动作，准备就绪则末尾显式 fight 用{"fight":true}。'
         scope = "增量，null 清除" if fields.get("delta") else "全量，清空旧观测"
+        if "context_patch" in fields:
+            scope += "，context_patch 仅覆盖 context 同名子项"
+        if "piece_patch" in fields:
+            scope += "，piece_patch 按格位替换 pieces，null 移除该角色，不推定空位"
         if scene == "prep_plan":
             # 单条请求也说明游戏任务与输出格式，线上 scene 字段保持不变。
             prefix = f"V4货币战争备战 t={turn}。{rule}仅回JSON：t,ms,rg,ops。"
@@ -116,6 +120,10 @@ def request(snapshot: Snapshot, *, turn: int, epoch: int, timeout: float, scene:
             hint = '单次刷新用{"rf":[1]}。'
             if len((prefix + hint + observation + data).encode("utf-16-le")) <= 2 * 4000:
                 prefix += hint
+        if any(len(r) >= 3 and r[2] == "no_effect" and "eq" in r[1] for r in fields.get("receipts") or ()):
+            hint = "穿戴未生效，先核对物品、适配与落点。没有新证据不要逐人试穿，也勿重放原动作。"
+            if len((prefix + hint + observation + data).encode("utf-16-le")) <= 8000:
+                prefix += hint
         suppressed_pairs = []
         for entry in fields.get("receipts") or ():
             if (isinstance(entry, (list, tuple)) and len(entry) >= 4
@@ -132,8 +140,9 @@ def request(snapshot: Snapshot, *, turn: int, epoch: int, timeout: float, scene:
             suppressed_hint = f"暂禁配方：{'、'.join(suppressed_pairs)}（拖拽阶段未生效，背包变化前勿重复派发）。"
             if len((prefix + suppressed_hint + observation + data).encode("utf-16-le")) <= 2 * 4000:
                 prefix += suppressed_hint
-        remaining = (fields.get("context") or {}).get("plans_left")
-        if scene in ("prep_plan", "shop_decision") and type(remaining) is int:
+        context = fields.get("context") or fields.get("context_patch") or {}
+        remaining = context.get("plans_left")
+        if not fields.get("delta") and scene in ("prep_plan", "shop_decision") and type(remaining) is int:
             hint = f"本节点含本轮剩{remaining}份计划，搜牌用带目标的有界刷新，预留整备与出战计划。"
             if len((prefix + hint + observation + data).encode("utf-16-le")) <= 2 * 4000:
                 prefix += hint
@@ -149,27 +158,34 @@ def request(snapshot: Snapshot, *, turn: int, epoch: int, timeout: float, scene:
                 prefix += hint
         if scene == "prep_plan":
             extra_hints = []
-            if snapshot.stage in ("1-9", "2-7", "3-7"):
+            full = not fields.get("delta")
+            lineup_changed = full or bool({"pieces", "piece_patch", "capacity", "empty"} & fields.keys())
+            if full and snapshot.stage in ("1-9", "2-7", "3-7"):
                 extra_hints.append("当前为首领战，务必满编出战并优先合成可用装备。")
-            if ("fight" in fields.get("allowed", ())
+            if (lineup_changed and "fight" in fields.get("allowed", ())
                     and snapshot.capacity and snapshot.capacity[0] < snapshot.capacity[1]
                     and any(p.slot.startswith("B") for p in snapshot.pieces)):
                 extra_hints.append(
                     f"当前上场人数未满({snapshot.capacity[0]}/{snapshot.capacity[1]})，备席有角色，勿缺编出战。"
                 )
-            if "mv" in snapshot.allowed and snapshot.capacity and any(p.slot.startswith("B") for p in snapshot.pieces):
+            if (full and "mv" in snapshot.allowed and snapshot.capacity
+                    and any(p.slot.startswith("B") for p in snapshot.pieces)):
                 extra_hints.append(placement_hint(snapshot))
-            context = fields.get("context") or {}
+            if context.get("replan"):
+                extra_hints.append("replan 为上轮中断信息，结合新盘面延续目标，不重放旧输入。")
+            if snapshot.stage == "3-7" and (full or context.get("replan")):
+                extra_hints.append("终战无后续利息，先评估腾位收矿、升星、补人及穿装，勿为留金放弃提升。")
             hp_delta = context.get("hp_delta")
             if ((isinstance(hp_delta, dict) and isinstance(hp_delta.get("delta"), int) and hp_delta["delta"] <= -20)
-                    or (isinstance(snapshot.hp, int) and snapshot.hp <= 40)):
+                    or ("hp" in fields and isinstance(snapshot.hp, int) and snapshot.hp <= 40)):
                 extra_hints.append("近期掉血较重或生命偏低，优先止血，避免继续囤金。")
-            if "s" in snapshot.allowed and any(p.slot.startswith("B") and p.sale for p in snapshot.pieces):
+            if lineup_changed and "s" in snapshot.allowed and any(p.slot.startswith("B") and p.sale for p in snapshot.pieces):
                 extra_hints.append("卖卡前比较该卡能否补下一档羁绊或提供续航，核算卖后能兑现的提升。")
-            if (context and "xp" in snapshot.allowed and snapshot.exp and snapshot.xp_cost
+                extra_hints.append('s的值为备席编号整数，如{"s":4}，不要写成数组或槽名。')
+            if ((full or "exp" in fields) and context and "xp" in snapshot.allowed and snapshot.exp and snapshot.xp_cost
                     and 0 <= snapshot.exp[0] < snapshot.exp[1]):
                 extra_hints.append(f"距升级差{snapshot.exp[1] - snapshot.exp[0]}经验，每次报价{snapshot.xp_cost}金，按实际经验收益核算。")
-            if "fight" in snapshot.allowed and (context or snapshot.hp is not None and snapshot.hp <= 40):
+            if full and "fight" in snapshot.allowed and (context or snapshot.hp is not None and snapshot.hp <= 40):
                 extra_hints.append(
                     f"本轮生命{snapshot.hp if snapshot.hp is not None else '未知'}，余额{snapshot.gold if snapshot.gold is not None else '未知'}。"
                     "出战前结合近期净掉血复核上一阵容，算清本轮能否升人口并补人，比较搜牌合星、补羁绊、换人及装备收益。"
@@ -237,6 +253,8 @@ def parse_decision(value: object, snapshot: Snapshot, turn: int) -> Advice:
         if not isinstance(entry, dict) or len(entry) != 1:
             raise InvalidPlan(field, "每项须为单一动作")
         code, arg = next(iter(entry.items()))
+        if code == "s" and code in snapshot.allowed and not valid_arg(code, arg):
+            raise InvalidPlan(field, 's 须为整数备席编号，如{"s":4}，不要使用数组或槽名')
         if code not in snapshot.allowed or not valid_arg(code, arg):
             raise InvalidPlan(field, "动作未开放或参数错误")
         op = Op(code, tuple(arg) if isinstance(arg, list) else arg)

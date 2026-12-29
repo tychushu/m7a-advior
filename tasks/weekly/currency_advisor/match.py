@@ -258,6 +258,8 @@ class MatchFlow:
             if counts.get(key, 0) >= self.node_plans:
                 raise AdvisorError("当前节点已达决策次数上限，已停止继续操作")
             runtime.session.plans_left = self.node_plans - counts.get(key, 0)
+            runtime.session.blocked_orb_stage = (view.stage if page in ("BOARD", "SHOP")
+                and getattr(self.driver, "blocked_orbs", {}).get(view.stage) else None)
             try:
                 budget = BOARD_PLAN_SECONDS if page == "BOARD" else 120
                 if page == "SHOP":
@@ -297,7 +299,9 @@ class MatchFlow:
                     blocked_view = view
                 runtime.session.emit("replan", page=page, stage=view.stage, trigger="unstable_frame",
                                      diagnosis=exc.diagnosis)
-                runtime.refresh()
+                # 询问前的读帧波动不改变已确认的对话基线。
+                if runtime.decision_started:
+                    runtime.refresh()
                 continue
             finally:
                 # 只计算已进入 decide 的计划，包含回复后才失效的计划。
@@ -308,6 +312,11 @@ class MatchFlow:
             changes = reward_returns = 0
             if result.status in ("verified", "partial") or (result.status in ("no_effect", "rolled_back", "replan") and result.spent > 0):
                 previous = None
+            if (result.status == "budget" and result.interrupted and page in ("BOARD", "SHOP")
+                    and result.state.stage == view.stage and not self.db.pending() and not self.db.interrupted_swap()):
+                # 已执行的前缀只认账本回执。保持原节点上限和无进展保护，重新计算余额。
+                self.report("计划受预算限制，已停止剩余动作并交由顾问重新评估")
+                continue
             if result.status == "no_effect" and result.state.page == "HALO_REPLACE":
                 self.report("该选择会替换已有光环，已停止提交，等待核对取消按钮")
                 continue

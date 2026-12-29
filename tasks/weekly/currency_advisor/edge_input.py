@@ -94,6 +94,32 @@ class CdpInput(BaseCdpInput):
         check_input_guard()
         return True
 
+    def recover_hidden_tab(self, check):
+        """慢停靠后只恢复当前游戏标签一次。恢复后重新检查页面和视口，不发送游戏输入。"""
+        def visible_state():
+            check()
+            result = self.cloud_game.execute_cdp_cmd("Runtime.evaluate", {
+                "expression": "document.visibilityState", "returnByValue": True,
+            })
+            check()
+            return (result or {}).get("result", {}).get("value")
+
+        state = visible_state()
+        if state == "visible":
+            return False
+        if state != "hidden":
+            raise AdvisorError("Edge 停靠缓慢且页面可见性未确认，已停止扫描")
+        check()
+        self.cloud_game.execute_cdp_cmd("Page.bringToFront", {})
+        for _ in range(3):
+            check()
+            time.sleep(0.15)
+            if visible_state() == "visible":
+                self.check_viewport()
+                check()
+                return True
+        raise AdvisorError("Edge 游戏标签仍处于后台，已在扫描前停止，请恢复窗口可见")
+
     def check_viewport(self):
         check_input_guard()
         metrics = self.cloud_game.execute_cdp_cmd("Page.getLayoutMetrics", {})
