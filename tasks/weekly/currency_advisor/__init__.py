@@ -43,6 +43,10 @@ class LeaseTimeout(AdvisorError):
     """单步租约已到截止时间。"""
 
 
+class AdvisorTimeout(AdvisorError):
+    """顾问请求已发出但未在期限内返回决策；本计划尚未派发任何游戏动作。"""
+
+
 class DispatchTimeout(AdvisorError):
     """已派发输入后的阶段等待超时，可交由有界只读回执核对，证据不足时仍保留交易锁。"""
 

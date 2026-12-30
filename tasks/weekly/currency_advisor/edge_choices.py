@@ -184,7 +184,8 @@ def read_choice(frame):
                         allowed=("pick",) if button else ())
     if frame.page in (ui.Page.BATTLE, ui.Page.HALO_REPLACE, ui.Page.REVEAL,
                       ui.Page.NODE_RESULT, ui.Page.MATCH_RESULT,
-                      ui.Page.TREASURY, ui.Page.BENCH_FULL, ui.Page.PREP_COLLAPSED, ui.Page.RAIL_SHOP):
+                      ui.Page.TREASURY, ui.Page.BENCH_FULL, ui.Page.PREP_COLLAPSED, ui.Page.RAIL_SHOP,
+                      ui.Page.BLACK_MARKET):
         return Snapshot(frame.stage, None, None, None, None, None, None, None, None,
                         page=frame.page.name, allowed=(), choice_kind=frame.page.name,
                         combat=frame.page == ui.Page.BATTLE)
@@ -366,7 +367,8 @@ def send(op, before, frame, io):
         if not fresh.enabled_button(button):
             raise AdvisorError("补给确认尚未点亮")
         click(button.point)
-        io.wait(lambda f: _changed(f, before))
+        # 黑市只表示确认页已离开，不能当作选项已生效的回执。
+        io.wait(lambda f: _changed(f, before) or f.page == ui.Page.BLACK_MARKET)
         return
     point = options[op.arg - 1][1]
     if frame.page == ui.Page.CHOICE and frame.choice in ("投资环境", *ui.INVESTMENT_CHOICES):

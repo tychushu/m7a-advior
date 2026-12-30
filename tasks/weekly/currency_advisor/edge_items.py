@@ -3,7 +3,7 @@
 from collections import Counter
 from dataclasses import replace
 
-from ..currency_wars_equipment import BASIC, FULL_LOADOUT_ITEMS, PRIVILEGED_PROPELLER, RECIPES
+from ..currency_wars_equipment import BASIC, FULL_LOADOUT_ITEMS, PRIVILEGED_ITEMS, RECIPES
 from . import AdvisorError, DispatchTimeout
 from .executor import NotSent
 from .ports import EquipAttempt
@@ -409,10 +409,9 @@ def send(op, before, frame, io):
     _drag_equip(io, point, target.point)
 
 
-def _propeller_variant(parts, expected, observed):
-    # 仅用于辨别弹窗尚未确认、或背包实际新增的成品。绝不授权确认异名配方或替换穿戴。
-    return (expected == "光速螺旋桨" and observed == PRIVILEGED_PROPELLER
-            and Counter(parts) == Counter(("以太钻头", "轮滑鞋")))
+def _privileged_variant(expected, observed):
+    # 仅用于辨别弹窗尚未确认、或背包实际新增的官方特权成品。绝不授权确认异名配方或自动替换穿戴。
+    return observed in PRIVILEGED_ITEMS and observed == f"{expected}·特权"
 
 
 def exact_craft_equipment(op, prior, current, product):
@@ -433,7 +432,7 @@ def receipt(op, before, after):
         parts = tuple(op.arg[:-1])
         product = next((name for a, b, name in before["recipes"] if sorted((a, b)) == sorted(parts)), None)
         if product and any(Counter((a, b)) == Counter(parts) and
-                           (name == product or _propeller_variant(parts, product, name))
+                           (name == product or _privileged_variant(product, name))
                            for a, b, name in after.recipes):
             return "no_effect"
     if after.stage != before.get("stage") or after.page != before.get("page"):
@@ -455,8 +454,8 @@ def receipt(op, before, after):
             remaining = old - Counter(parts)
             if new == remaining + Counter({product: 1}):
                 return "partial"
-            if (_propeller_variant(parts, product, PRIVILEGED_PROPELLER)
-                    and new == remaining + Counter({PRIVILEGED_PROPELLER: 1})):
+            variant = f"{product}·特权"
+            if (variant in PRIVILEGED_ITEMS and new == remaining + Counter({variant: 1})):
                 return "partial"
     slot = args[-1]
     prior = next((p for p in before["pieces"] if p["slot"] == slot), None)

@@ -192,6 +192,32 @@ def test_rejected_target_before_drag_never_creates_pending(db, monkeypatch):
     assert db.load_context("match")["replan"]["goals"] == ["eq"]
 
 
+def test_predispatch_unstable_frame_raises_dispatch_changed_without_input(monkeypatch):
+    from tasks.weekly.currency_advisor import UnstableFrame
+    from tasks.weekly.currency_advisor.adapter import EdgeBackend
+    from tasks.weekly.currency_advisor.executor import DispatchChanged, NotSent
+    from tasks.weekly.currency_advisor.protocol import Op
+    from tests.test_tasks.test_advisor_edge import Screen
+
+    screen = Screen()
+    screen.items = ["星航履"]
+    monkeypatch.setattr("tasks.weekly.currency_advisor.detail.sleep", lambda _: None)
+    monkeypatch.setattr("tasks.weekly.currency_advisor.adapter.sleep", lambda _: None)
+
+    backend = EdgeBackend(screen, lambda: screen)
+    before = backend.read()
+    guard = backend.bindings["eq"].send
+
+    def unstable_decode(frame):
+        raise UnstableFrame("预检帧瞬时不可读")
+
+    monkeypatch.setattr(backend.reader, "decode", unstable_decode)
+    with pytest.raises(NotSent) as caught:
+        guard(Op("eq", ("星航履", "F1")), before, lambda: None)
+    assert isinstance(caught.value, DispatchChanged)
+    assert "eq" not in [e[0] if isinstance(e, tuple) else e for e in screen.events]
+
+
 def test_no_cached_gear_on_conflict_or_total_loss():
     from tasks.weekly.currency_advisor.adapter import _settle_piece_gear
 

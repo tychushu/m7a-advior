@@ -85,7 +85,8 @@ def submit(index, before, frame, io, options, changed):
     if changed(fresh, before):
         return None  # 自动跳转仍需后续画面明确标明实际选项。
     io.click(previous[0])
-    io.wait(lambda f: changed(f, before), message="提交投资后未确认转场，已保留交易锁")
+    io.wait(lambda f: changed(f, before) or f.page == ui.Page.BLACK_MARKET,
+            message="提交投资后未确认转场，已保留交易锁")
     return Selection(before.stage, before.choice_kind, before.choices, index)
 
 
@@ -166,3 +167,71 @@ def info_panel(frame):
     return Snapshot(frame.stage, frame.gold, frame.squad_health, frame.level, frame.experience,
                     None, None, None, None, page="INVESTMENT_INFO", allowed=(),
                     investment_results=tuple(title[0] for title in titles))
+
+
+def precision_reward_baseline(journal, pending):
+    """S2 精密拆装·彩：knowledge/official_config.json 14141–14142，两个奖励须同时新增。
+    仅用于同局上一战到本节点投资的连续记录，不从羁绊、点击或单个物品推断结果。
+    """
+    if (not pending or pending.status != "unknown" or pending.reason != "dispatch"
+            or pending.before.get("choice_kind") not in ui.INVESTMENT_CHOICES
+            or pending.before.get("page") != "CHOICE" or pending.before.get("investment_results")
+            or not hasattr(journal, "load_run") or journal.interrupted_swap()):
+        return None
+    index = pending.action.get("pick")
+    choices = [choice_annotations(c, 0) for c in pending.before.get("choices", ())]
+    if (type(index) is not int or not 1 <= index <= len(choices) or len(set(choices)) != 3
+            or len(choices) != 3 or choices[index-1] != "精密拆装·彩"):
+        return None
+    run = journal.load_run() or {}
+    if (run.get("match") != pending.match or run.get("phase") != "playing"
+            or not re.fullmatch(r"[1-3]-[1-9]", run.get("stage") or "")):
+        return None
+    history = journal.history(pending.match, pending.stage, all_stages=True)
+    if not history or history[-1] != pending:
+        return None
+    current = pending
+    for prev in reversed(history[:-1]):
+        if prev.status != "verified":
+            return None
+        if "reroll" in prev.action:
+            if (prev.after != current.before or prev.stage != pending.stage
+                    or prev.before.get("choice_kind") != pending.before["choice_kind"]):
+                return None
+            current = prev
+            continue
+        old = prev.before
+        if (prev.action != {"fight": True} or old.get("page") != "BOARD"
+                or prev.stage != run.get("last_node") or prev.stage != old.get("stage")
+                or (prev.after or {}).get("page") != "BATTLE" or not old.get("occupied")
+                or not old.get("capacity") or not old.get("level")
+                or not isinstance(old.get("bag_space"), int) or old["bag_space"] < 1
+                or not isinstance(old.get("inventory"), list) or not isinstance(old.get("tools"), list)
+                or "随便骰子·特权" in old["inventory"] or "精密拆装扳手" in old["inventory"]
+                or "精密拆装扳手" in dict(old.get("tools", ()))):
+            return None
+        plane, node = map(int, run["stage"].split("-"))
+        if prev.stage == f"{plane}-{node-1}":
+            return run["stage"], old
+        return None
+    return None
+
+
+def precision_reward_matches(baseline, state):
+    stage, old = baseline
+    if (state.page != "BOARD" or state.stage != stage or state.investment_results
+            or state.choices or state.combat or state.gold is None or not state.hp
+            or state.level != old["level"] or list(state.capacity or ()) != old["capacity"]
+            or state.bag_space != old["bag_space"] - 1 or not state.occupied):
+        return False
+    # 逐格核对占用与星级。其他装备、未知项的数量和顺序都必须保留。
+    if [list(row[:3]) for row in state.occupied] != [row[:3] for row in old["occupied"]]:
+        return False
+    wrench = "精密拆装扳手"
+    tools = dict(state.tools)
+    prior = dict(old["tools"])
+    if (dict(state.tool_details).get(wrench) != wrench or tools.get(wrench) != -1
+            or any(tools.get(k) != v for k, v in prior.items())):
+        return False
+    stock = [name for name in state.inventory if name not in tools]
+    return stock == [name for name in old["inventory"] if name not in prior] + ["随便骰子·特权"]

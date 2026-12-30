@@ -193,7 +193,7 @@ test("P0-3: a reply restores the long advisor idle window", () => {
   bg.timers.length = 0;
   native.host({ kind: "advise", req_id: "t1", scene: "shop_decision", prompt: "p", image: null });
   const duringRequest = bg.timers.map((t) => t.ms);
-  assert.ok(duringRequest.includes(150000), "per-request timer should be 150s, got " + duringRequest);
+  assert.ok(duringRequest.includes(200000), "per-request timer should be 200s, got " + duringRequest);
   bg.timers.length = 0;
   port.page({ kind: "advise_result", req_id: "t1", decision: { decision: "shop_decision", buy_slots: [1] } });
   const afterReply = bg.timers.map((t) => t.ms);

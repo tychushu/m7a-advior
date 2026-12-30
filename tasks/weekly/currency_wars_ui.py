@@ -646,7 +646,8 @@ class Frame:
                 and not self.has("请选择1个", "请选择一个", area=ITEM_SELECTION)
                 and not self.has("查看详情", area=ITEM_CARD_DETAILS)):
             return None
-        return label.text if label else self.priced_recruitment
+        # 标题尾部偶发装饰点号（如「投资环境·」）不影响同名识别；保留「榜样的力量·彩」内部间隔号
+        return label.text.rstrip("·. ") if label else self.priced_recruitment
 
     @cached_property
     def priced_recruitment(self) -> str | None:
@@ -1487,7 +1488,11 @@ class Frame:
         toolbar = self.crop((left, top, 1896, 213))
         art = template(f"screen/currency_wars/{asset}")
         best = (0.85, None)
-        for width in (32, 36, 40, 44, 48):
+        widths = (32, 36, 40, 44, 48)
+        # 1080p 棋盘的两种扳手可按模板原尺寸显示（50、53），缩放会丢失细小轮廓。
+        if asset in ("s2_wrench.png", "s2_precision_wrench.png") and art.shape[1] not in widths:
+            widths += (art.shape[1],)
+        for width in widths:
             height = round(width * art.shape[0] / art.shape[1])
             mark = cv2.resize(art, (width, height), interpolation=cv2.INTER_AREA)
             _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(toolbar, mark, cv2.TM_CCOEFF_NORMED))

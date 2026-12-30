@@ -7,7 +7,7 @@ from . import AdvisorError, UnstableFrame
 from .executor import NotSent
 from .snapshot import Snapshot
 
-_DIALOGUE_VERSION = "tea2:"
+_DIALOGUE_VERSION = "tea3:"
 
 
 def _controls(frame):
@@ -49,6 +49,16 @@ def read(frame):
 _NEXT = {"BOARD", "SHOP", "CHOICE", "HALO", "REVEAL", "BATTLE", "CONFIRM_FIGHT",
          "NODE_RESULT", "MATCH_RESULT", "HOME", "WEEKLY", "TREASURY", "DANCE", "RANGER",
          "DRAGON_CLEANSE", "DRAGON_BOND", "GARDEN", "HACK", "BENCH_FULL"}
+
+
+def dialogue_only_changed(before, current):
+    """只用于未派发的继续按钮；交易回执仍按原始新旧版本核实。"""
+    from dataclasses import replace
+    return (before.page == "TEA" and before.choice_kind == "幕后茶歇"
+            and before.choice_counts == (("continue", 1),) and before.choices == ("点击空白处继续",)
+            and before.shop_version.startswith(_DIALOGUE_VERSION)
+            and current.shop_version.startswith(_DIALOGUE_VERSION)
+            and replace(current, shop_version=before.shop_version) == before)
 
 
 def receipt(op, before, after):

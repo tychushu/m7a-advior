@@ -69,6 +69,8 @@ class Runtime:
                                           lambda data: journal.save_scan(match, data))
             else:
                 game.configure_inspection(self.session.emit, {}, None)
+        if hasattr(game, "bind_hero_history") and not self.session.single_step:
+            game.bind_hero_history(lambda: journal.history(match, "", all_stages=True))
         self.session.save_effects = lambda effects: self.remember(effects=effects)
         self._lock = Lock()
         self._shop_checkpoint = None
@@ -140,7 +142,7 @@ class Runtime:
         elif kind == "主角光环":
             self.remember(halo={"target": before["halo_target"], "name": before["choices"][index - 1]})
 
-    def step(self, *, scene=None, timeout=90, reason="", expected_view=None) -> Result:
+    def step(self, *, scene=None, timeout=180, reason="", expected_view=None) -> Result:
         if not self._lock.acquire(blocking=False):
             raise AdvisorError("顾问已有在途操作")
         try:
@@ -148,7 +150,7 @@ class Runtime:
         finally:
             self._lock.release()
 
-    def drive(self, *, max_plans: int, timeout=90) -> Result:
+    def drive(self, *, max_plans: int, timeout=180) -> Result:
         """可选的有界重规划。只在本节点发生可核对变化且明确需要重规划时继续。"""
         if self.session.single_step:
             raise AdvisorError("受控单步不能自动续接")
@@ -206,8 +208,10 @@ class Runtime:
         if expected_view is not None:
             page, stage = expected_view
             preview = page == "HALO" and state.choice_kind == "主角人选"
+            returned = (page == "BOARD" and state.page == "HALO" and state.choice_kind == "主角光环"
+                        and bool(state.halo_target) and getattr(self.game, "returned_hero", None) == state.halo_target)
             matches = controlled.matches_page(page, state.page) if self.session.single_step else state.page == page
-            if (not matches and not preview) or (stage and state.stage != stage):
+            if (not matches and not preview and not returned) or (stage and state.stage != stage):
                 raise ViewChanged("准备期间节点或页面已变化")
         if seen is not None:
             if any(old.stage != state.stage for old in seen):
@@ -311,7 +315,7 @@ class Runtime:
         self.session.shop_only = bool(quick)
         self.decision_started = True
         turn, plan = self.session.decide(advised_state, lease, scene=scene, reason=reason, validate=preflight,
-                                         timeout=90 if socket_long else 45)
+                                         timeout=150 if socket_long else 45)
         lease.check()
         def remember_change(reason, **fields):
             goals = dict.fromkeys(op.code for op in plan.ops)

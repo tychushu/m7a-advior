@@ -215,6 +215,28 @@ def test_privileged_propeller_receipt_only_recognizes_exact_pair_and_named_stock
     assert edge_items.receipt(op, before.facts(), replace(before, inventory=(special, "轮滑鞋"))) == "unknown"
 
 
+def test_privileged_dice_receipt_partial_and_overlay():
+    from dataclasses import replace
+    from tasks.weekly.currency_advisor.snapshot import Snapshot, Piece
+    from tasks.weekly.currency_wars_equipment import PRIVILEGED_ITEMS
+
+    assert len(PRIVILEGED_ITEMS) == 36
+    assert all(x.endswith("·特权") and x[:-3] for x in PRIVILEGED_ITEMS)
+    parts = ("幸运星", "幸运星")
+    product = "随便骰子"
+    variant = "随便骰子·特权"
+    op = Op("craft", (*parts, "F1"))
+    before = Snapshot("1-3", 16, 84, 4, (4, 16), (9, 9), None, None, None, page="BOARD",
+                      pieces=(Piece("F1", "花火", 2, 0),), inventory=(*parts, "以太钻头"),
+                      recipes=((*parts, product),))
+    prompt_variant = replace(before, page="INVENTORY_CRAFT", recipes=((*parts, variant),))
+    assert edge_items.receipt(op, before.facts(), prompt_variant) == "no_effect"
+    assert edge_items.receipt(op, before.facts(), replace(before, inventory=("以太钻头", variant))) == "partial"
+    # 非对应配方的特权成品或未扣净材料均不能判 partial
+    assert edge_items.receipt(op, before.facts(), replace(before, inventory=("以太钻头", "光速螺旋桨·特权"))) == "unknown"
+    assert edge_items.receipt(op, before.facts(), replace(before, inventory=("幸运星", variant))) == "unknown"
+
+
 def test_changed_craft_portrait_requires_exact_loadout_and_material_delta():
     from dataclasses import replace
     from tasks.weekly.currency_advisor.snapshot import Snapshot, Piece

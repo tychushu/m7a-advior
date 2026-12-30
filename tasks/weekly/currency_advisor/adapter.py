@@ -262,6 +262,10 @@ class EdgeReader:
                        and any(getattr(state, f.name) != getattr(latest, f.name) for _, state in samples)]
             if changed:
                 failure = UnstableFrame("盘面正在变化，请等待界面稳定", diagnosis="changed_" + "_".join(changed))
+                if changed == ["shop_version"] and latest.page == "TEA":
+                    from .edge_tea import dialogue_only_changed
+                    if all(dialogue_only_changed(latest, sample) for sample in states):
+                        continue  # 限于当前读帧预算，不重复发送输入
                 if set(changed) - {"occupied", "pieces", "traits", "exp"}:
                     raise failure
                 continue
@@ -493,6 +497,9 @@ class EdgeBackend(BoundBackend):
         self.device = device
         self.vlm = vlm
         self.roster = edge_board.Roster()
+        self._hero_history = None
+        self._verified_hero = None
+        self.returned_hero = None
         self._rail_roster = None
         self._garden_target = None
         self.reader = EdgeReader(capture_frame, self._read_visible)
@@ -506,6 +513,74 @@ class EdgeBackend(BoundBackend):
             bindings.update(dict.fromkeys(codes, Binding(self._guarded(send), receipt)))
         super().__init__(self.reader, bindings)
         self.views = PreparationViews(self.read, rewards_pending) if combined else None
+
+    def bind_hero_history(self, history):
+        self._hero_history = history
+
+    def _resume_hero(self, initial, io):
+        """只借用最近已核实的选人身份；候选光环、报价及权限仍从新画面读取。"""
+        if not self._hero_history:
+            return False
+        preview = initial.page == ui.Page.BOARD and initial.halo_preview()
+        if not preview and initial.page != ui.Page.HALO:
+            return False
+        # 可连续重选光环，但不能跨过别的交易沿用旧主角。
+        rerolls = []
+        for record in reversed(self._hero_history()):
+            if record.status != "verified" or not record.after:
+                return False
+            if record.before.get("choice_kind") == "主角光环" and "reroll" in record.action:
+                rerolls.append(record)
+                continue
+            break
+        else:
+            return False
+        old, after = record.before, record.after
+        if old.get("choice_kind") != "主角人选" or old.get("page") != "BOARD":
+            return False
+        key = after.get("halo_target")
+        index = record.action.get("pick")
+        choices = old.get("choices", ())
+        stage = record.stage
+        if (not stage or old.get("stage") != stage or after.get("stage") != stage
+                or after.get("page") != "HALO" or not key or not key.startswith("F")
+                or type(index) is not int or not 1 <= index <= len(choices)
+                or any(r.stage != stage or r.before.get("halo_target") != key
+                       or r.after.get("halo_target") != key or r.after.get("page") != "HALO" for r in rerolls)):
+            raise AdvisorError("主角选择回执不完整，停止重复选人")
+        unit = next((p for p in old["pieces"] if p["slot"] == key), None)
+        if (not unit or not unit.get("portrait") or choices[index - 1] != f"{key} {unit['name']}"
+                or after.get("pieces") != [unit] or initial.stage not in (None, stage)):
+            raise AdvisorError("主角身份或节点与选人回执不符")
+        if self.roster.stage != stage or key not in self.roster.entries or self.roster.entries[key][0].portrait != unit["portrait"]:
+            self.roster.restore(old)
+        if preview:
+            for frame in (initial, io.frame()):
+                if (frame.page != ui.Page.BOARD or frame.stage != stage or not frame.halo_preview()
+                        or frame.preparation_banner or frame.gold != old["gold"] or not frame.capacity
+                        or list(frame.capacity) != old["capacity"]):
+                    raise AdvisorError("主角预览盘面已变化，未点击")
+                slot = edge_board.available(frame).get(key)
+                if (not slot or not slot.occupied or not edge_board._matches(frame, slot, *self.roster.entries[key])
+                        or frame.card_stars(slot, separate_glow=True) != unit["stars"]):
+                    raise AdvisorError("未核实预览页主角肖像与星级，未点击")
+            button = frame.find("返回主角选择", area=ui.TEA_RETURN)
+            if not button or button.text != "返回主角选择":
+                raise AdvisorError("未确认返回主角选择按钮")
+            io.inspect(button.point)
+            initial = io.wait(lambda f: f.page == ui.Page.HALO, op="halo_return")
+        if not initial.halo_target_present() and initial.stage in (None, stage) and edge_choices._empty_halo_target(initial):
+            # 预览返回或重连未保留主角落位时，交回 prepare 走一次带账本的新选人。
+            self.emit("navigation", op="halo_resume", stage=stage, slot=key, status="target_empty")
+            return False
+        if (initial.stage not in (None, stage) or not initial.halo_target_present()
+                or self.roster.halo_target(initial) != key):
+            raise AdvisorError("光环页主角未与选人回执匹配，未重复拖动")
+        if preview:
+            self.returned_hero = key
+        self._verified_hero = key
+        self.emit("navigation", op="halo_resume", stage=stage, slot=key, status="verified")
+        return True
 
     def configure_inspection(self, emit, cache, save):
         self.emit = emit
@@ -557,6 +632,9 @@ class EdgeBackend(BoundBackend):
         if self._rail_roster and frame.page == ui.Page.RAIL_SHOP:
             return read_visible(frame, self._rail_roster)
         state = read_visible(frame, self.roster)
+        if (self._verified_hero and state.page == "HALO"
+                and (state.halo_target != self._verified_hero or state.stage != self.roster.stage)):
+            raise ViewChanged("光环决策前主角或节点变化")
         if self._garden_target and frame.page == ui.Page.PREP_COLLAPSED:
             return self.roster.collapsed_view(frame, state, self._garden_target)
         return state
@@ -574,6 +652,43 @@ class EdgeBackend(BoundBackend):
                 return
         io.inspect(point)
         self.emit("navigation", op="market_close", status="click", stage=before["stage"])
+
+    def dismiss_investment_market(self, before, check):
+        """投资选择后弹出的黑市只作一次空白点关闭，随后用棋盘投资结果标签对账。"""
+        if (self.device is None or before.get("page") != "CHOICE"
+                or before.get("choice_kind") not in investment.KINDS):
+            return
+        io = Interaction(self.device, self.reader.capture, self.roster, check, emit=self.emit)
+        point = (1460, 700)
+        for _ in range(2):
+            frame = io.frame()
+            if frame.page != ui.Page.BLACK_MARKET or not detail._blank(frame, point):
+                return
+        io.inspect(point)
+        self.emit("navigation", op="market_close", status="click", stage=before["stage"])
+
+    def dismiss_supply_market(self, reward, check):
+        """只允许点击两帧均为空白的遮挡区，不触碰商品、重选或确认按钮。"""
+        if self.device is None:
+            return False
+        from collections import Counter
+        io = Interaction(self.device, self.reader.capture, self.roster, check, emit=self.emit)
+        point = (1460, 700)
+        added = None
+        for _ in range(2):
+            frame = io.frame()
+            if (frame.page != ui.Page.BLACK_MARKET or frame.stage not in (None, reward.stage)
+                    or not detail._blank(frame, point)):
+                return False
+            stock = Counter(name or "未知成品" for _, name in edge_items.inventory(frame))
+            bench = [(s.index + 1, frame.card_stars(s)) for s in frame.bench_slots() if s.occupied and not s.blocked]
+            slot = reward.added_slot(bench)
+            if not slot or added not in (None, slot) or stock != Counter(reward.stock + (reward.gear,)):
+                return False
+            added = slot
+        io.inspect(point)
+        self.emit("navigation", op="market_close", status="click", stage=reward.stage, trigger="supply")
+        return True
 
     def read_receipt(self, op, before):
         from .observation import PartialObservation
@@ -599,6 +714,7 @@ class EdgeBackend(BoundBackend):
         return self.vlm.corroborate_receipt(op, before, obs)
 
     def prepare(self, check):
+        self.returned_hero = self._verified_hero = None
         self._rail_roster = None
         self._garden_target = None
         io = Interaction(self.device, self.reader.capture, self.roster, check, emit=self.emit)
@@ -620,6 +736,9 @@ class EdgeBackend(BoundBackend):
             if initial.page == ui.Page.SHOP:
                 self.views.scan(io)
                 return
+        if self._resume_hero(initial, io):
+            return
+        initial = io.frame()
         if initial.page == ui.Page.HALO:
             button = initial.find("返回备战界面", area=ui.TEA_RETURN)
             if button:
@@ -793,7 +912,7 @@ class EdgeBackend(BoundBackend):
                                and getattr(before, f.name) != getattr(fresh, f.name)]
                     self.emit("dispatch_changed", op=op.code, page=fresh.page, stage=fresh.stage,
                               diagnosis="changed_" + "_".join(changed))
-                    if before.stage and fresh.stage == before.stage and fresh.page == before.page == "BOARD":
+                    if before.stage and fresh.stage == before.stage and fresh.page == before.page:
                         raise DispatchChanged("派发前画面已变化")
                     raise NotSent("派发前画面已变化")
                 self.roster.cache.forget_equipment(op)
@@ -804,7 +923,8 @@ class EdgeBackend(BoundBackend):
                 raise
             except (UnstableFrame, ViewChanged) as exc:
                 if not io.sent:
-                    raise NotSent("派发前画面不稳定") from exc
+                    # 尚未进入业务派发，纯读帧/预检抖动交回整局循环有界重试
+                    raise DispatchChanged("派发前画面不稳定") from exc
                 raise
         return dispatch
 

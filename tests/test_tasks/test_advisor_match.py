@@ -110,6 +110,110 @@ def db(tmp_path):
         yield journal
 
 
+def test_frame_choice_strips_only_trailing_ocr_dot():
+    frame = object.__new__(ui.Frame)
+    frame.__dict__["a820"] = False
+    current = ["投资环境·"]
+    frame.find = lambda *labels, area=None, **kw: None if labels and labels[0] == ui.FORTUNE_REWARD else ui.Label(current[0], (500, 200))
+    assert frame.choice == "投资环境"
+    current[0] = "榜样的力量·彩"
+    frame.__dict__.pop("choice", None)
+    assert frame.choice == "榜样的力量·彩"
+
+
+def test_prepare_board_view_changed_recovers_bounded(db, monkeypatch):
+    from tasks.weekly.currency_advisor import ViewChanged
+
+    game = Game()
+    original = game.prepare_board
+    calls = []
+
+    def flaky(visit_shop):
+        calls.append(visit_shop)
+        if len(calls) <= 2:
+            raise ViewChanged("切页瞬间等级提升提示未消失")
+        return original(visit_shop)
+
+    monkeypatch.setattr(game, "prepare_board", flaky)
+    assert game.flow(db).run() is True
+    assert len(calls) >= 3
+
+    game2 = Game()
+    bad_calls = []
+
+    def always_bad(visit_shop):
+        bad_calls.append(visit_shop)
+        raise ViewChanged("持续变化")
+
+    monkeypatch.setattr(game2, "prepare_board", always_bad)
+    with pytest.raises(ViewChanged):
+        game2.flow(db).run()
+    assert len(bad_calls) == 3 and game2.actions == [{"pick": 2}]  # 仅开局到棋盘的那次 pick，prepare_board 失败期间无新增业务输入
+
+
+def test_advisor_timeout_waits_for_page_idle_and_reasks_without_replay(db, tmp_path, monkeypatch):
+    from tasks.weekly.currency_advisor import AdvisorTimeout
+
+    monkeypatch.setattr("tasks.weekly.currency_advisor.match.sleep", lambda _: None)
+
+    class ExternalAdvisor:
+        def __init__(self, always=False):
+            self.always = always
+            self.health_calls = 0
+            self.advise_turns = []
+            self.req_ids = []
+            self.timed_out = False
+
+        def exchange(self, message, *, deadline, check):
+            check()
+            kind = message["kind"]
+            if kind == "cancel":
+                return {"ok": True}
+            if kind == "advisor_health":
+                if not self.timed_out:
+                    return {"ok": True, "pending": False, "ready": True, "reason": "ok"}
+                self.health_calls += 1
+                ready = self.health_calls >= 3
+                return {"ok": True, "pending": not ready, "ready": ready,
+                        "reason": "ok" if ready else "generating"}
+            self.advise_turns.append(message["turn"])
+            self.req_ids.append(message["req_id"])
+            if self.always or not self.timed_out:
+                self.timed_out = True
+                raise AdvisorTimeout("模拟首次顾问请求超时")
+            ops = {"choice_pick": [{"pick": 2}], "prep_plan": [{"fight": True}]}.get(message["scene"], [])
+            return {"ok": True, "decision": {"t": message["turn"], "ms": 6, "rg": 4, "ops": ops}}
+
+    game = Game()
+    adv = ExternalAdvisor()
+
+    def factory(match):
+        return Runtime(game, adv, game.control, db, match, wait=Wait(0, 0, 3))
+
+    flow = MatchFlow(game, db, factory, Lease.acquire(game.control, 30), series="series",
+                     mode="normal", kind="single", node_plans=12)
+    assert flow.run() is True
+    assert game.actions == [{"pick": 2}, {"fight": True}, {"fight": True}]
+    assert len(adv.advise_turns) == len(adv.req_ids) >= 4
+    assert adv.health_calls >= 3
+    assert adv.advise_turns[0] != adv.advise_turns[1]  # 重问使用新回合号
+    assert len(set(adv.req_ids)) == len(adv.req_ids)
+
+    # 同节点第二次超时不再循环，直接抛出且不发游戏动作
+    # 第二次场景改用独立账本，验证同节点重复超时直接停止
+    from tasks.weekly.currency_advisor.ledger import Ledger
+    with Ledger(tmp_path / "state2", "acc") as journal2:
+        game2 = Game()
+        adv2 = ExternalAdvisor(always=True)
+        flow2 = MatchFlow(game2, journal2,
+                          lambda match: Runtime(game2, adv2, game2.control, journal2, match, wait=Wait(0, 0, 3)),
+                          Lease.acquire(game2.control, 30), series="series2", mode="normal", kind="single", node_plans=12)
+        with pytest.raises(AdvisorTimeout):
+            flow2.run()
+        assert len(adv2.advise_turns) == 2  # 首次 + 仅一次恢复重问
+        assert game2.actions == []
+
+
 @pytest.mark.parametrize("win", [True, False])
 def test_cross_plane_and_settlement(db, win):
     game = Game()

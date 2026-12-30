@@ -200,3 +200,54 @@ def test_r10_dialogue_ignores_ellipsis_header_and_fragment_noise_but_requires_ne
     assert receipt_projection(op, {}, earlier) != receipt_projection(op, {}, state)
     assert dialogue("19", ".", label("获得1.5金币", 1300, 706)).tea_signature() != (
         dialogue("19", ".", label("获得15金币", 1300, 706)).tea_signature())
+
+
+def test_live10_tea_ocr_variant_neither_blocks_preflight_nor_verifies_progress():
+    from PIL import Image
+    from tasks.weekly.currency_advisor.adapter import EdgeReader, _same_snapshot
+    from tasks.weekly.currency_advisor.edge_perception import Frame
+
+    def frame(word):
+        f = Frame(Image.new("RGB", (1920, 1080)), (
+            label("1-8", 862, 64), label("返回备战界面", 1790, 66),
+            label(f"真是一场{word}畅淋漓的冒险...要是能更轻松些", 1450, 455),
+            label("就好了。", 1350, 530), label("点击空白处继续", 1492, 922)))
+        f.read_local = lambda *args, **kwargs: None
+        return f
+
+    first, typo, next_line = frame("酣"), frame("醋"), frame("新")
+    state = EdgeReader(iter((first, typo, first)).__next__)()
+    assert _same_snapshot(state, edge_tea.read(typo))
+    assert edge_tea.receipt(Op("pick", 1), state.facts(), edge_tea.read(typo)) == "unknown"
+    io = TeaIO([typo, next_line])
+    edge_tea.send(Op("pick", 1), state, typo, io)
+    assert io.clicks == [(1492, 922)] and not list(io.frames)
+    assert edge_tea.receipt(Op("pick", 1), dict(state.facts(), shop_version="tea2:old"), state) == "unknown"
+
+
+def test_live10_changed_dialogue_rechecks_without_dispatch(tmp_path):
+    from dataclasses import replace
+    from unittest.mock import Mock
+    from tasks.weekly.currency_advisor import ViewChanged
+    from tasks.weekly.currency_advisor.adapter import EdgeReader
+    from tasks.weekly.currency_advisor.executor import Executor, Wait
+    from tasks.weekly.currency_advisor.ledger import Ledger
+
+    button = label("点击空白处继续", 960, 980)
+    old, new = [edge_tea.read(TeaFrame(button, signature=(text,), stage="1-8")) for text in ("第一句", "第二句")]
+    assert not edge_tea.dialogue_only_changed(old, replace(new, gold=1))
+    assert not edge_tea.dialogue_only_changed(old, replace(new, choices=("领取",)))
+    assert not edge_tea.dialogue_only_changed(old, replace(new, stage="2-1"))
+    assert not edge_tea.dialogue_only_changed(old, replace(new, choice_counts=(("menu", 1),)))
+    frames = iter([old, new, new, new, new, new])
+    reader = EdgeReader(lambda: SimpleNamespace(image=SimpleNamespace(tobytes=lambda: b"test")),
+                        lambda f: next(frames))
+    assert reader() == new
+    game = Mock()
+    game.read.return_value = new
+    with Ledger(tmp_path / "state", "test") as db:
+        executor = Executor(game, db, "match", lambda: None, wait=Wait(0, 0, 3))
+        with pytest.raises(ViewChanged):
+            executor._step(Op("pick", 1), old, 1, 0, 0)
+        assert not db.pending() and db.history("match", "1-8")[0].status == "rejected"
+        game.dispatch.assert_not_called()

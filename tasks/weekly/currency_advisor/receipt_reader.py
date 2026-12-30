@@ -104,6 +104,8 @@ def reward_notice(frame, op):
     labels = {label.text for label in getattr(frame, "labels", ())}
     if op.code == "xp" and "节节高升" in labels:
         return "level_bonus"
+    if op.code == "rf" and {"二手市场", "30"} <= labels:
+        return "" if "委托已完成" in labels else "secondhand_market"
     if op.code == "rf" and {"不死狼", "委托已完成", "12"} <= labels:
         return "refresh_commission"
     return ""
@@ -139,13 +141,14 @@ def verify_reward_receipt(op, before, obs):
                     and state.xp_cost == before["xp_cost"] and state.level == before["level"] + 1
                     and state.level <= op.arg and state.capacity == (cap[0], cap[1] + 1)
                     and 0 <= state.exp[0] < before["exp"][0] < before["exp"][1] and state.exp[1] > 0)
-    if op.code != "rf" or state.page != "SHOP" or obs.reward_notice != "refresh_commission":
+    reward = {"refresh_commission": 12, "secondhand_market": 30}.get(obs.reward_notice)
+    if op.code != "rf" or state.page != "SHOP" or reward is None:
         return False
     old = {c["column"]: c["name"] for c in before.get("shop") or ()}
     new = {c.column: c.name for c in state.shop or ()}
     # 只接受五列全部换名、报价未变、备席空格和可见角色一致的付费刷新。缺失卡面不补写。
     return bool(state.refresh_cost and state.refresh_cost > 0 and state.refresh_cost == before.get("refresh_cost")
-                and spent == state.refresh_cost - 12 and before.get("free_refreshes") == state.free_refreshes == 0
+                and before["gold"] >= state.refresh_cost and spent == state.refresh_cost - reward and before.get("free_refreshes") == state.free_refreshes == 0
                 and before["level"] == state.level and tuple(before["exp"]) == state.exp
                 and not obs.has_unknown_shop_columns() and not state.sold_out and not before.get("sold_out")
                 and old.keys() == new.keys() == set(range(1, 6)) and all(new[i] and new[i] != old[i] for i in old)
@@ -183,7 +186,7 @@ def read_partial_frame(frame, op: Op, before: dict, roster=None) -> PartialObser
     shop_slots = inspect_shop_slots(frame) if frame.page == ui.Page.SHOP else ()
     notice = reward_notice(frame, op)
     bench = None
-    if notice == "refresh_commission" and state.page == "SHOP":
+    if op.code == "rf" and state.page == "SHOP":
         slots = frame.bench_slots()
         if slots and not any(s.blocked or s.point in getattr(frame, "locked_bench_slots", ()) for s in slots):
             bench = tuple(f"B{s.index + 1}" for s in slots if s.occupied)

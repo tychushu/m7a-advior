@@ -1,5 +1,5 @@
 // Session lives only while the explicitly armed Gemini document stays connected.
-const BUILD = "1.4.3";
+const BUILD = "1.4.4";
 const HOST = "local.geminiforge.starrail";
 const STOP_KEY = "gfsr_last_stop";
 const read = new Set(["sr_observe","sr_battle","sr_wait","sr_lookup","sr_guide"]);
@@ -116,7 +116,7 @@ function advise(s, m) {
   s.lastTool = "advise";
   // The bridge enforces the real deadline; this only clears the badge if the
   // page never answers at all.
-  expire(s, 150);
+  expire(s, 200);
   badge("ADV");
   // `scene` must travel with the request: without it the page cannot tell an
   // advisory round from a pull-mode one and the first answer is thrown away.

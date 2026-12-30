@@ -106,8 +106,8 @@ def runtime(game, advisor, db, wait=NOW, **kw):
 
 
 @pytest.mark.parametrize(("scene", "remaining", "delay", "budget", "accepted"), [
-    (None, 165, 72, 90, True),   # 商店及棋盘合并为 prep_plan，原 60 秒会取消
-    (None, 165, 90, 90, False),
+    (None, 165, 72, 150, True),  # prep_plan / choice_pick 长回复预算 150 秒
+    (None, 165, 160, 150, False),
     (None, 49, 50, 49, False),
     ("shop_decision", 165, 46, 45, False),
 ])
@@ -145,7 +145,7 @@ def test_socket_decision_deadline(journal, monkeypatch, scene, remaining, delay,
     assert [e["timeout_ms"] for e in map(json.loads, events) if e["event"] == "request"] == [budget * 1000]
 
 
-def test_socket_choice_pick_uses_90s_deadline(journal, monkeypatch):
+def test_socket_choice_pick_uses_150s_deadline(journal, monkeypatch):
     clock = [0]
     monkeypatch.setattr("tasks.weekly.currency_advisor.session.monotonic", lambda: clock[0])
     game = Game(page="GARDEN", shop=None, choices=("甲", "乙"), choice_kind="奇兽花园", allowed=("pick",))
@@ -155,7 +155,7 @@ def test_socket_choice_pick_uses_90s_deadline(journal, monkeypatch):
         if message["kind"] == "advisor_health":
             return {"ok": True, "pending": False, "ready": True}
         messages.append(message)
-        assert deadline == 90
+        assert deadline == 150
         clock[0] += 72
         return {"ok": True, "decision": dict(t=message["turn"], ms=0, rg=0, ops=[{"pick": 1}])}
 
@@ -165,8 +165,8 @@ def test_socket_choice_pick_uses_90s_deadline(journal, monkeypatch):
     monkeypatch.setattr(advisor, "exchange", exchange)
     run = runtime(game, advisor, journal, emit=Stats(events.append))
     assert run.step(timeout=165).status == "verified"
-    assert messages[0]["scene"] == "choice_pick" and messages[0]["timeout_sec"] == 90
-    assert [e["timeout_ms"] for e in map(json.loads, events) if e["event"] == "request"] == [90000]
+    assert messages[0]["scene"] == "choice_pick" and messages[0]["timeout_sec"] == 150
+    assert [e["timeout_ms"] for e in map(json.loads, events) if e["event"] == "request"] == [150000]
 
 
 def test_socket_prep_correction_shares_deadline(journal, monkeypatch):
@@ -181,7 +181,7 @@ def test_socket_prep_correction_shares_deadline(journal, monkeypatch):
     advisor = SocketAdvisor("")
     monkeypatch.setattr(advisor, "exchange", fake.exchange)
     assert runtime(Game(), advisor, journal).step().status == "verified"
-    assert [m["timeout_sec"] for m in fake.requests] == [90, 42]
+    assert [m["timeout_sec"] for m in fake.requests] == [150, 102]
 
 
 def test_readonly_snapshot_requires_neither_browser_nor_journal():
@@ -709,6 +709,85 @@ def test_restore_swap_rejects_wrong_returned_portrait_after_rollback(journal):
     with pytest.raises(AdvisorError, match="回执不明"):
         run.recover(rollback_swap=True)
     assert journal.interrupted_swap() is not None
+
+
+def test_recover_craft_unknown_dice_privilege_variant_marks_partial(journal):
+    from tasks.weekly.currency_advisor import edge_items
+
+    before = board(stage="1-3", capacity=(9, 9), inventory=("以太钻头", "幸运星", "幸运星"),
+                   tools=(("冶金炉", 3),), recipes=(("幸运星", "幸运星", "随便骰子"),),
+                   pieces=(Piece("F1", "花火", 2, 0),))
+    game = Game()
+    game.state = before
+    tx = journal.plan("match", "1-3", 905, {"craft": ["幸运星", "幸运星", "F1"]}, before.facts())
+    journal.transition(tx, "attempted")
+    after = replace(before, inventory=("以太钻头", "随便骰子·特权"),
+                    recipes=(), allowed=("xp", "s", "mv", "eq", "fight"))
+    game.state = after
+    game.verify = lambda op, b, a: edge_items.receipt(op, b, a)
+    run = runtime(game, Advisor([]), journal, wait=Wait(0, 0, 4))
+    # 账本先记 unknown，模拟超时后重开恢复
+    journal.transition(tx, "unknown", after=after.facts(), reason="dispatch:craft_confirm_produce:produce_timeout")
+    outcome = run.recover()
+    assert outcome == "partial"
+    assert journal.pending() is None
+    assert game.inputs == []
+    record = journal.history("match", "1-3")[-1]
+    assert (record.status, record.reason) == ("partial", "recover")
+    assert "随便骰子·特权" in record.after["inventory"]
+
+
+def test_session_send_classifies_timeout_before_lease_check(journal, monkeypatch):
+    from tasks.weekly.currency_advisor import AdvisorTimeout
+
+    clock = [100.0]
+    monkeypatch.setattr("tasks.weekly.currency_advisor.session.monotonic", lambda: clock[0])
+
+    class FlakyAdvisor:
+        def __init__(self):
+            self.mode = "timeout"
+            self.cancels = 0
+
+        def exchange(self, message, *, deadline, check):
+            if message["kind"] == "cancel":
+                self.cancels += 1
+                return {"ok": True}
+            if self.mode == "timeout":
+                clock[0] = 190.2
+                raise AdvisorError("等待顾问超时")
+            if self.mode == "bridge_timeout":
+                err = AdvisorError("顾问响应超时")
+                err.code = "advisor_timeout"
+                raise err
+            err = AdvisorError("模型变化")
+            err.code = "advisor_model_changed"
+            raise err
+
+    adv = FlakyAdvisor()
+    game = Game()
+    session = runtime(game, adv, journal).session
+    from tasks.weekly.currency_advisor.control import as_control
+    from tasks.weekly.currency_advisor.session import Lease
+    control = as_control(PauseController())
+    lease = Lease(control, control.control_epoch, 500.0)
+    msg = {"kind": "advise", "req_id": "reqT1", "session_epoch": 1, "prompt": "p",
+           "timeout_sec": 90, "scene": "prep_plan", "turn": 10}
+
+    clock[0] = 100.0
+    with pytest.raises(AdvisorTimeout):
+        session._send(msg, 190.0, lease, "1-1")
+    assert adv.cancels == 1
+
+    clock[0] = 100.0
+    adv.mode = "bridge_timeout"
+    with pytest.raises(AdvisorTimeout):
+        session._send(msg, 190.0, lease, "1-1")
+
+    clock[0] = 100.0
+    adv.mode = "model_change"
+    with pytest.raises(AdvisorError) as info:
+        session._send(msg, 190.0, lease, "1-1")
+    assert not isinstance(info.value, AdvisorTimeout)
 
 
 def test_swap_waits_for_matching_population(journal):
@@ -1696,3 +1775,68 @@ def test_prep_budget_and_survival_context_reach_advisor_and_safe_stats(journal):
     event, = [row for row in map(json.loads, logs) if row["event"] == "valid"]
     assert (event["ms"], event["rg"], event["op_count"], event["op"]) == (10, 0, 0, "none")
     assert all("丙" not in line and "丁" not in line for line in logs)
+
+
+@pytest.mark.parametrize("fault", ["live", "restart", "no_log", "wrong_turn", "one_notice", "changed_card",
+                                   "same_frame", "wrong_environment", "bench_changed", "wrong_amount", "missing_name"])
+def test_secondhand_refresh_reward_requires_independent_evidence(journal, fault):
+    from tasks.weekly.currency_advisor.executor import Executor
+    from tasks.weekly.currency_advisor.observation import PartialObservation
+    from tasks.weekly.currency_advisor.protocol import Advice
+    from tasks.weekly.currency_advisor.receipt_reader import reward_notice
+    from tasks.weekly.currency_wars_ui import Label
+
+    def cards(prefix):
+        return tuple(Card(i, prefix + str(i), 1, 1) for i in range(1, 6))
+
+    game = Game(page="SHOP", stage="3-4", shop=cards("旧"), gold=25, level=9, exp=(4, 84), free_refreshes=0)
+    after = replace(game.state, gold=53, shop=cards("新"), shop_version="new")
+    op = Op("rf", (8, "翡翠"))
+    journal.save_run(dict(phase="playing", stage="3-4", series="series", match="match"))
+    choice = {"choice_kind": "投资环境", "choices": ["其他" if fault == "wrong_environment" else "二手市场"]}
+    first = journal.plan("match", "choice", 1, {"pick": 1}, choice)
+    journal.transition(first, "attempted")
+    journal.transition(first, "verified", after={"page": "BOARD"})
+    live = fault in ("live", "missing_name", "wrong_amount")
+    labels = ["备战阶段", "3-4", "刷新", "30", "53", "Lv.9", "4/84", "收起"]
+    if fault != "missing_name":
+        labels.append("二手市场")
+    notice = reward_notice(Mock(labels=[Label(t, (0, 0)) for t in labels]), op)
+    if not live:
+        tx = journal.plan("match", "3-4", 2, op.wire(), game.state.facts())
+        journal.transition(tx, "attempted")
+        journal.transition(tx, "unknown", after=after.facts())
+        log_dir = journal.path.parent.parent / "logs" / "series"
+        log_dir.mkdir(parents=True)
+        def event(status):
+            return json.dumps(dict(event="action", op="rf", turn=3 if fault == "wrong_turn" else 2,
+                                   tx=tx, status=status, stage="3-4", page="SHOP"), separators=(",", ":"))
+        lines = [event("attempted"), '{"event":"input","op":"rf","status":"sent"}',
+                 "2026-12-30 08:58:17,188 OCR识别结果: " + repr(labels)]
+        if fault != "one_notice":
+            lines.append("2026-12-30 08:58:18,356 OCR识别结果: " + repr(labels + ["图例"]))
+        lines.append(event("unknown"))
+        if fault != "no_log":
+            (log_dir / f"attempt_tx{tx}_recovery.log").write_text("\n".join(lines), encoding="utf-8")
+    if fault == "changed_card":
+        after = replace(after, shop=cards("另一店"))
+    if fault == "wrong_amount":
+        after = replace(after, gold=52)
+    game.read_receipt = Mock(side_effect=[PartialObservation(
+        after, frame_digest="frozen" if fault == "same_frame" else str(i),
+        reward_bench=("B2",) if fault == "bench_changed" else ("B1",),
+        reward_notice=notice if live else "") for i in range(3)])
+    if live:
+        executor = Executor(game, journal, "match", lambda: None, wait=NOW)
+        if fault == "live":
+            result = executor.run(Advice(16, 0, (op,)), game.state, 2)
+            assert result.reason == "reward_reconciled" and result.spent == 2
+        else:
+            with pytest.raises(AdvisorError, match="回执不明"):
+                executor.run(Advice(16, 0, (op,)), game.state, 2)
+        assert game.inputs == [op.wire()]
+    else:
+        status = runtime(game, Advisor(), journal).recover()
+        assert status == ("verified" if fault == "restart" else "unknown")
+        assert not game.inputs
+    assert bool(journal.pending()) == (fault not in ("live", "restart"))

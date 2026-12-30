@@ -254,6 +254,49 @@ def _aligned_equipment_pair(band, center, gold):
     return False
 
 
+def _three_frame_edges(strip, center):
+    """银框受光效影响断开时，核实三格外沿、两道中缝、上下边及每格内部纹理。"""
+    import cv2
+
+    gray = cv2.cvtColor(strip, cv2.COLOR_RGB2GRAY).astype(np.float32)
+    vertical = np.abs(cv2.Sobel(gray, cv2.CV_32F, 1, 0))
+    strong = np.flatnonzero((vertical[13:43] > 60).sum(axis=0) >= 19)
+    if not all(np.any(abs(strong - (center + offset * 41.5)) <= 6) for offset in (-1.5, -.5, .5, 1.5)):
+        return False
+    horizontal = np.abs(cv2.Sobel(gray, cv2.CV_32F, 0, 1))
+    for offset in (-1, 0, 1):
+        x = round(center + offset * 41.5)
+        rows = (horizontal[:, x-15:x+15] > 60).sum(axis=1)
+        if (rows[2:16].max() < 19 or rows[34:49].max() < 19
+                or gray[14:34, x-13:x+13].std() < 20):
+            return False
+    return True
+
+
+def _mixed_row_count(strip, center, groups):
+    """前台混色框：金色只占局部时，要求整排格位有独立的框证据。"""
+    silver = [(lo + hi) / 2 for lo, hi in _silver_equipment_boxes(strip)]
+    local = [(lo, hi) for lo, hi in groups if lo <= center + 63 and hi >= center - 63]
+    # 三件中两件相邻金框可能连成偏心的双件宽色带。仍需三格独立边缘或三个完整银框。
+    if all(any(abs(cx - center - offset) <= 6 for cx in silver) for offset in (-41.5, 0, 41.5)):
+        return 3
+    if (any(abs(hi - lo + 1 - 83) <= 12 and abs(abs((hi + lo) / 2 - center) - 20.75) <= 6
+            for lo, hi in local) and _three_frame_edges(strip, center)):
+        return 3
+    gold = [(lo + hi) / 2 for lo, hi in local if 29 <= hi - lo + 1 <= 46]
+    for side in (-1, 1):
+        if any(abs(cx - center - side * 41.5) <= 6 for cx in gold):
+            if (any(abs(cx - center) <= 6 for cx in silver)
+                    and any(abs(cx - center + side * 41.5) <= 6 for cx in silver)):
+                return 3
+            if _three_frame_edges(strip, center):
+                return 3
+    if (all(any(abs(cx - center - offset) <= 6 for cx in silver) for offset in (-20.75, 20.75))
+            and all(center - 47.5 <= lo <= hi <= center + 47.5 for lo, hi in local)):
+        return 2
+    return 0
+
+
 def equipment_count(frame, slot):
     """按金框宽度或卡片正下方的成组装备框读取件数。"""
     x, y = slot.point
@@ -271,6 +314,10 @@ def equipment_count(frame, slot):
     center = x - left if slot.zone == "bench" else x + (x - 960) * 0.04 - left
     matches = [(start, end) for start, end in groups if start - 12 <= center <= end + 12]
     strip = None
+    if slot.zone == "front" and groups:
+        strip = frame.crop((left, y + 53, x + 110, y + 105))
+        if mixed := _mixed_row_count(strip, center, groups):
+            return mixed
     if matches:
         width = matches[0][1] - matches[0][0] + 1
         candidates = [n for n in range(1, 4) if abs(width - n * 41.5) <= 12]
@@ -381,6 +428,8 @@ class Frame(ui.Frame):
         labels = sorted(self.texts((1120, 175, 1770, 855)), key=lambda t: t.point[::-1])
         text = "".join(re.sub(r"\.{2,}|(?<!\d)\.|\.(?!\d)|[。…\s]", "", label.text)
                        for label in labels)
+        # live-10 同一段对白的两种 OCR 结果。仅修正固定词组，保留数字及真正的正文变化。
+        text = text.replace("醋畅淋漓", "酣畅淋漓")
         return (text,) if text else ()
 
     def tea_resources(self):

@@ -852,7 +852,9 @@ def test_confirmed_skip_is_a_real_action_but_empty_plan_is_not(game):
     assert screen.events.count(ADVANCE) == 1
 
 
-def test_hero_and_effect_require_two_authorizations(game):
+@pytest.mark.parametrize("mode", ["drive", "same_process", "restart", "preview", "wrong_portrait",
+                                  "wrong_target", "missing_button", "changed_gold", "other_stage"])
+def test_hero_and_effect_require_two_authorizations(game, mode):
     screen, db = game
     screen.board_advance = ui.Label("选择主角", ADVANCE)
     screen.assigned_halo = lambda p: False
@@ -892,7 +894,55 @@ def test_hero_and_effect_require_two_authorizations(game):
 
     runtime = run(screen, db)
     runtime.session.advisor = LocalAdvisor(choose)
-    result = runtime.drive(max_plans=2)
+    if mode == "drive":
+        result = runtime.drive(max_plans=2)
+    else:
+        assert runtime.step().status == "verified"
+        assert questions == ["主角人选"]
+        screen.events.clear()
+        if mode != "same_process":
+            runtime = run(screen, db)
+            runtime.session.advisor = LocalAdvisor(choose)
+        screen.drag = lambda *a, **kw: pytest.fail("禁止重新拖动主角")
+        runtime.game.roster.scan = lambda *a, **kw: pytest.fail("已选主角不得重新扫描")
+        returning = (1772, 66)
+        preview = mode in ("preview", "wrong_portrait", "missing_button", "changed_gold", "other_stage")
+        if preview:
+            screen.page = ui.Page.BOARD
+        screen.halo_preview = lambda: screen.page == ui.Page.BOARD
+        def buttons(*args, area):
+            if area == ui.TEA_RETURN:
+                if args == ("返回主角选择",) and mode != "missing_button":
+                    return ui.Label(args[0], returning)
+                if args == ("返回备战界面",):
+                    return ui.Label(args[0], returning)
+                return None
+            return ui.Label("确认", CONFIRM) if area == ui.HALO_CONFIRM else find(*args, area=area)
+        screen.find = buttons
+        def navigate(point, check):
+            if point == returning:
+                assert screen.page == ui.Page.BOARD
+                screen.page = ui.Page.HALO
+                screen.events.append(point)
+            else:
+                hero_click(point, check)
+        screen.click = navigate
+        if mode == "wrong_portrait":
+            screen.marks["甲"] = screen.marks["乙"]
+        if mode == "wrong_target":
+            screen.halo_target_face = screen.marks["乙"]
+        if mode == "changed_gold":
+            screen.gold += 1
+        if mode == "other_stage":
+            screen.stage = "1-3"
+        expected_view = (screen.page.name, screen.stage)
+        if mode not in ("same_process", "restart", "preview"):
+            with pytest.raises(AdvisorError):
+                runtime.step(expected_view=expected_view)
+            assert not screen.events and not db.pending() and questions == ["主角人选"]
+            return
+        result = runtime.step(expected_view=expected_view)
+        assert screen.events == ([returning] if preview else []) + [ui.HALO_OPTION_POINTS[1], CONFIRM]
     assert result.status == "verified"
     assert questions == ["主角人选", "主角光环"]
     assert screen.events[-2:] == [ui.HALO_OPTION_POINTS[1], CONFIRM]
@@ -3750,3 +3800,255 @@ def test_r12_black_market_move_never_replays_or_verifies_by_dismissal(game, case
         _observe(backend, Op("mv", ("B1", "F1")), before, lambda: None, Wait(0, 0, 4),
                  recovery_stage=screen.stage if case == "recover" else None)
     assert screen.events == ([(1460, 700)] if case == "live" else [])
+
+
+@pytest.mark.parametrize("entry", ["preview", "halo_empty", "halo_other_hero", "halo_filled"])
+def test_halo_resume_target_cleared_falls_back_to_normal_hero_repick(monkeypatch, entry):
+    from tasks.weekly.currency_advisor import adapter as adapter_mod
+
+    unit = {"slot": "F1", "name": "景元", "stars": 1, "portrait": "ab" * 32}
+    record = SimpleNamespace(
+        status="verified", action={"pick": 1}, stage="2-7",
+        before={"choice_kind": "主角人选", "page": "BOARD", "stage": "2-7", "gold": 52,
+                "capacity": [8, 8], "choices": ["F1 景元"], "pieces": [unit]},
+        after={"page": "HALO", "halo_target": "F1", "stage": "2-7", "pieces": [unit]},
+    )
+    ret_btn = ui.Label("返回主角选择", (1772, 66))
+    back_btn = ui.Label("返回备战界面", (1772, 66))
+    confirm_btn = ui.Label("确认", (968, 954))
+
+    def preview_frame():
+        return SimpleNamespace(
+            page=ui.Page.BOARD, stage="2-7", halo_preview=lambda: True, preparation_banner=False,
+            gold=52, capacity=(8, 8), card_stars=lambda slot, separate_glow=True: 1,
+            find=lambda text, area=None: ret_btn if text == "返回主角选择" else None,
+        )
+
+    def halo_frame(*, target_key):
+        present = target_key is not None
+        return SimpleNamespace(
+            page=ui.Page.HALO, stage="2-7", halo_target_present=lambda: present,
+            has=lambda text, area=None: text == "尚未选择主角角色和光环" and not present,
+            find=lambda text, area=None: (
+                back_btn if text == "返回备战界面" else confirm_btn if text == "确认" else None
+            ),
+            halo_title_label=lambda i: ui.Label(("意志传承", "幸运勇者")[i], ui.HALO_OPTION_POINTS[i]),
+            enabled_button=lambda label: None,
+            _target_key=target_key,
+        )
+
+    preview = preview_frame()
+    current = {"frame": preview if entry == "preview" else halo_frame(
+        target_key=None if entry == "halo_empty" else "F2" if entry == "halo_other_hero" else "F1"
+    )}
+    events = []
+
+    class FakeIO:
+        def __init__(self, device, observe, roster, check, *, emit=None):
+            self.roster = roster
+
+        def frame(self):
+            return current["frame"]
+
+        def inspect(self, point):
+            events.append(("inspect", point))
+            current["frame"] = halo_frame(target_key=None)
+
+        def click(self, point):
+            events.append(("click", point))
+            if point == back_btn.point:
+                current["frame"] = preview
+
+        def wait(self, predicate, **kwargs):
+            assert predicate(current["frame"])
+            return current["frame"]
+
+    scanned = []
+    roster = SimpleNamespace(
+        stage="2-7", entries={"F1": (SimpleNamespace(portrait="ab" * 32), object())},
+        restore=lambda facts: None,
+        halo_target=lambda f: getattr(f, "_target_key", ""),
+        scan=lambda io, frame, front_only=False: scanned.append((frame.page, front_only)),
+    )
+    monkeypatch.setattr(adapter_mod, "Interaction", FakeIO)
+    monkeypatch.setattr(adapter_mod.edge_board, "available", lambda f: {"F1": SimpleNamespace(occupied=True)})
+    monkeypatch.setattr(adapter_mod.edge_board, "_matches", lambda *args: True)
+
+    backend = EdgeBackend(object(), lambda: current["frame"])
+    backend.roster = roster
+    backend.bind_hero_history(lambda: [record])
+
+    if entry == "halo_other_hero":
+        with pytest.raises(AdvisorError, match="光环页主角未与选人回执匹配"):
+            backend.prepare(lambda: None)
+        assert events == [] and scanned == []
+        return
+
+    backend.prepare(lambda: None)
+    if entry == "halo_filled":
+        assert events == [] and scanned == []
+        assert backend._verified_hero == "F1"
+        return
+
+    assert backend.returned_hero is None and backend._verified_hero is None
+    assert backend.roster is roster and scanned == [(ui.Page.BOARD, True)]
+    assert current["frame"].page == ui.Page.BOARD and current["frame"].halo_preview()
+    expected_events = ([("inspect", ret_btn.point)] if entry == "preview" else []) + [("click", back_btn.point)]
+    assert events == expected_events
+
+def _investment_market_screen(screen, label="已选择投资策略：精密拆装·彩", close_fails=False):
+    """模拟 3-2 投资策略页选择后进入黑市，关闭黑市后回到带投资结果标签的棋盘。"""
+    state = {"marked": False, "close_fails": close_fails}
+    screen.stage = None
+    screen.gold = 72
+    screen.level = 8
+    screen.experience = (20, 72)
+    screen.investment_groups = ((0,), (1,), (2,))
+    screen.investment_card_point = lambda i: (400 + 400 * i, 490)
+    screen.investment_refresh_points = ((400, 750), (1200, 750))
+    screen.investment_refresh_count = lambda p: 0
+    screen.investment_titles = lambda: ("精密拆装·彩", "手枪发烧友", "彩虹矿+")
+    screen.uncollected_investment_columns = frozenset()
+    screen.investment_confirm = lambda **kw: ui.Label("确认", (960, 940)) if state["marked"] else None
+    screen.texts = lambda area: (
+        (ui.Label(label, (600, 500)),)
+        if screen.page == ui.Page.BOARD and area == (100, 90, 1820, 980) and label
+        else ()
+    )
+    base_find = screen.find
+    screen.find = lambda *labels, area: (
+        ui.Label("已选择", (400, 200))
+        if state["marked"] and "已选择" in labels and area[0] <= 400 < area[2]
+        else base_find(*labels, area=area)
+    )
+    base_click = screen.click
+
+    def click(point, check):
+        check()
+        if point == (400, 490) and screen.page == ui.Page.CHOICE:
+            screen.events.append(point)
+            state["marked"] = True
+            return
+        if point == (960, 940) and screen.page == ui.Page.CHOICE:
+            screen.events.append(point)
+            state["marked"] = False
+            screen.page = ui.Page.BLACK_MARKET
+            screen.stage = None
+            return
+        if point == (1460, 700) and screen.page == ui.Page.BLACK_MARKET:
+            screen.events.append(point)
+            if not state["close_fails"]:
+                screen.page = ui.Page.BOARD
+                screen.stage = "3-2"
+            return
+        base_click(point, check)
+
+    screen.click = click
+    return state
+
+
+def test_investment_pick_live_black_market_closes_once_and_verifies(game):
+    screen, db = game
+    screen.page = ui.Page.CHOICE
+    screen.choice = "请选择投资策略"
+    _investment_market_screen(screen)
+    result = run(screen, db, {"pick": 1}).step()
+    assert result.status == "verified" and result.state.page == "BOARD"
+    assert screen.events == [(400, 490), (960, 940), (1460, 700)]
+    assert not db.pending()
+
+
+@pytest.mark.parametrize("mode", ["verified", "wrong_label", "close_fails", "non_investment", "old_label"])
+def test_investment_pick_black_market_recover(game, mode):
+    from tasks.weekly.currency_advisor.executor import recover
+
+    label = {"wrong_label": "已选择投资策略：手枪发烧友",
+             "old_label": "已选择投资策略：精密拆装·彩"}.get(mode, "已选择投资策略：精密拆装·彩")
+    screen, db = game
+    screen.page = ui.Page.BLACK_MARKET
+    _investment_market_screen(screen, label=label, close_fails=mode == "close_fails")
+    choice_kind = "简易武装箱" if mode == "non_investment" else "请选择投资策略"
+    choices = ["轮滑鞋", "和平手枪", "生命之花"] if mode == "non_investment" else ["精密拆装·彩", "手枪发烧友", "彩虹矿+"]
+    before = dict(page="CHOICE", stage="choice/CHOICE/" + choice_kind, choice_kind=choice_kind,
+                  choices=choices, gold=None, hp=None)
+    if mode == "old_label":
+        before["investment_results"] = ["已选择投资策略：精密拆装·彩"]
+        # 原选择结果已存在于交易前标签中，不能把旧标签重复当本次证据。
+        before["choices"] = ["精密拆装·彩", "手枪发烧友", "彩虹矿+"]
+    tx = db.plan("match", before["stage"], 1062, {"pick": 1}, before)
+    db.transition(tx, "attempted")
+    db.transition(tx, "unknown", reason="dispatch")
+
+    backend = EdgeBackend(screen, lambda: screen)
+    events = []
+    outcome = recover(backend, db, "match", lambda: None, Wait(0, 0, 4),
+                      emit=lambda name, **fields: events.append((name, fields)))
+
+    expected_clicks = [] if mode == "non_investment" else [(1460, 700)]
+    assert screen.events == expected_clicks
+    if mode == "verified":
+        assert outcome == "verified" and not db.pending()
+        assert db.history("match", before["stage"])[-1].after["page"] == "BOARD"
+    else:
+        assert outcome == "unknown" and db.pending().id == tx
+        assert not [fields for name, fields in events if name == "recover_poll" and fields["status"] == "unstable"]
+
+
+@pytest.mark.parametrize("fault", ["ok", "gear_noise", "shop", "no_wrench", "no_dice", "old_dice", "duplicate_frame",
+                                   "changed_board", "wrong_stage", "broken_chain", "other_pick", "conflict"])
+def test_precision_reward_pair_resume_only(game, fault):
+    from dataclasses import asdict, replace
+    from unittest.mock import Mock
+    from tasks.weekly.currency_advisor.checkpoints import Progress
+    from tasks.weekly.currency_advisor.match import MatchFlow, View
+    from tasks.weekly.currency_advisor.observation import PartialObservation
+    from tasks.weekly.currency_advisor.session import Lease
+    from tests.test_tasks.test_advisor_runtime import board, runtime, Advisor
+
+    screen, db = game
+    db.save_run(asdict(Progress("series", "match", "normal", "single", phase="playing",
+                                stage="3-2", last_node="3-1")))
+    dice, wrench = "随便骰子·特权", "精密拆装扳手"
+    old = board(stage="3-1", page="BOARD", shop=None, occupied=(("front", 1, 2, 1),),
+                inventory=("量产型装甲", "未知成品", "冶金炉"), tools=(("冶金炉", 4),), bag_space=10)
+    baseline = replace(old, inventory=old.inventory+(dice,)) if fault == "old_dice" else old
+    kind = "请选择投资策略"
+    choice = dict(page="CHOICE", stage="choice/CHOICE/"+kind, choice_kind=kind,
+                  choices=["精密拆装·彩", "手枪发烧友", "彩虹矿+"], investment_results=[])
+    for turn, (before, action, after) in enumerate([
+            (baseline.facts(), {"fight": True}, {"page":"BATTLE"}),
+            (choice, {"reroll":"right"}, {} if fault == "broken_chain" else choice),
+            (choice, {"pick":2 if fault == "other_pick" else 1}, None)], 1):
+        tx = db.plan("match", before["stage"], turn, action, before)
+        db.transition(tx, "attempted")
+        db.transition(tx, "unknown" if after is None else "verified", after=after, reason="dispatch")
+
+    current = replace(old, stage="3-2", tools=old.tools+((wrench,-1),), tool_details=((wrench,wrench),),
+                      inventory=old.inventory+(dice,wrench), bag_space=9)
+    current = replace(current, **{
+        "gear_noise": dict(occupied=(("front", 1, 2, 2),),
+                           tools=(("拆装扳手", 5), (wrench, -1), ("冶金炉", 4)),
+                           inventory=("量产型装甲", "未知成品", dice, "拆装扳手", wrench, "冶金炉")),
+        "shop":dict(page="SHOP"), "no_wrench":dict(tools=old.tools),
+        "no_dice":dict(inventory=old.inventory+(wrench,)), "changed_board":dict(occupied=()),
+        "wrong_stage":dict(stage="3-3"), "conflict":dict(investment_results=("已选择投资策略：手枪发烧友",)),
+    }.get(fault, {}))
+    driver = Mock()
+    driver.observe.return_value = View("SHOP", current.stage)
+    backend = EdgeBackend(screen, lambda: screen)
+    backend.read_receipt = Mock(side_effect=[PartialObservation(current, frame_digest=str(
+        0 if fault == "duplicate_frame" else i)) for i in range(3)])
+    rt = runtime(backend, Advisor(), db)
+    flow = MatchFlow(driver, db, lambda _: rt, Lease.acquire(PauseController(), 30),
+                     series="series", mode="normal", kind="resume")
+    if fault in ("ok", "gear_noise"):
+        flow._reconcile(rt)
+        assert not db.pending() and db.history("match", choice["stage"])[-1].status == "verified"
+        assert db.load_context("match")["investments"] == ["精密拆装·彩"]
+        assert backend.read_receipt.call_count == 2
+    else:
+        with pytest.raises(AdvisorError, match="未决"):
+            flow._reconcile(rt)
+        assert db.pending().id == tx
+    assert driver.close_shop.call_count == int(fault not in ("wrong_stage","old_dice","broken_chain","other_pick"))
+    assert not screen.events

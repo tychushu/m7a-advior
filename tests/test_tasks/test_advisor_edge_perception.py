@@ -847,3 +847,59 @@ def test_r9x_equipment_pair_needs_centered_seam_and_outer_edges(shift, expected)
     assert _aligned_equipment_pair(band, 110, gold) is expected
     gold[:, 55] = True
     assert not _aligned_equipment_pair(band, 110, gold)
+
+
+@pytest.mark.parametrize("count,side", [(2, -1), (2, 1), (3, -1), (3, 1)])
+def test_live10_mixed_equipment_row_counts_all_frames(count, side):
+    image = Image.new("RGB", (1920, 1080), (40, 35, 70))
+    draw = ImageDraw.Draw(image)
+    x, y = 745, 405
+    center = x + (x - 960) * .04
+    for i in range(count):
+        cx = round(center + side * (i - (count - 1) / 2) * 41.5)
+        edge = (232, 186, 70) if i == 0 else (185, 185, 190)
+        draw.rectangle((cx-19, y+60, cx+19, y+96), fill=(45, 38, 52), outline=edge, width=2)
+        draw.ellipse((cx-8, y+67, cx+8, y+89), fill=(195, 190, 200))
+        if i == 0:
+            draw.rectangle((cx-16, y+68, cx+16, y+90), fill=(215, 165, 75))
+    assert Frame(image, ()).card_equipment(Slot("front", 0, (x, y), True)) == count
+
+
+def test_live10_triple_frame_reconstruction_needs_both_seams_and_texture():
+    import numpy as np
+    from tasks.weekly.currency_advisor.edge_perception import _three_frame_edges
+    image = Image.new("RGB", (220, 52), (30, 35, 74))
+    draw = ImageDraw.Draw(image)
+    for x in (68, 110, 152):
+        draw.rectangle((x-19, 6, x+19, 42), fill=(45, 38, 52), outline=(200, 190, 170), width=2)
+        draw.ellipse((x-8, 13, x+8, 35), fill=(195, 190, 200))
+    assert _three_frame_edges(np.asarray(image), 110)
+    draw.rectangle((125, 0, 137, 51), fill=(45, 38, 52))
+    assert not _three_frame_edges(np.asarray(image), 110)
+
+
+@pytest.mark.parametrize("silver,precision", [(True, True), (True, False), (False, True), (False, False)])
+def test_live10_native_size_wrenches_are_distinct(silver, precision):
+    image = Image.new("RGB", (1920, 1080), (41, 43, 83))
+    for present, asset, x in [(silver, "s2_wrench.png", 1844), (precision, "s2_precision_wrench.png", 1767)]:
+        if present:
+            with Image.open("assets/images/screen/currency_wars/" + asset) as icon:
+                image.paste(icon.convert("RGB"), (x - icon.width // 2, 163 - icon.height // 2))
+    frame = Frame(image, ())
+    assert frame._toolbar_tool("s2_wrench.png") == ((1844, 163) if silver else None)
+    assert frame._toolbar_tool("s2_precision_wrench.png") == ((1767, 163) if precision else None)
+
+
+@pytest.mark.parametrize("side", [-1, 1])
+def test_live10_offset_double_gold_needs_third_frame(side):
+    image = Image.new("RGB", (1920, 1080), (45, 35, 75))
+    draw = ImageDraw.Draw(image)
+    slot = Slot("front", 0, (745, 405), True)
+    for offset in (-1, 0, 1):
+        x = round(736 + side * offset * 41.5)
+        border = (240, 181, 65) if offset < 1 else (160, 106, 165)
+        draw.rectangle((x-19, 464, x+19, 500), fill=(36, 31, 46), outline=border, width=3)
+        draw.ellipse((x-9, 470, x+9, 490), fill=(212, 215, 235))
+        if offset == 0:
+            assert Frame(image, ()).card_equipment(slot) != 3
+    assert Frame(image, ()).card_equipment(slot) == 3

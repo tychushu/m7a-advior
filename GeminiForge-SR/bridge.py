@@ -30,7 +30,7 @@ SIZE = (1280, 720)
 # Advisor transport (plan §3.1/§3.4). Unix socket only: no TCP, no HTTP.
 ADVISOR_SOCKET = HOME / "advisor.sock"
 ADVISOR_TIMEOUT = 45.0
-ADVISOR_TIMEOUT_MAX = 120.0
+ADVISOR_TIMEOUT_MAX = 180.0
 ADVISOR_MAX_FRAME = 2 * 1024 * 1024
 ADVISOR_TOOLS = {"advise_arm", "advise_stop", "advise_result", "page_health"}
 HEALTH_REASONS = ("ok", "draft_setup", "draft", "attachments", "generating", "no_editor", "page_changed")

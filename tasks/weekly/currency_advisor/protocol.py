@@ -63,7 +63,7 @@ def request(snapshot: Snapshot, *, turn: int, epoch: int, timeout: float, scene:
             state: dict | None = None, correction: str = "",
             image_b64: str | None = None) -> dict:
     scene = scene_for(snapshot, scene)
-    if not 0 < timeout <= 120:
+    if not 0 < timeout <= 180:
         raise AdvisorError("场景或超时参数无效")
     if correction:
         prompt = (f"V4 t={turn}。上一份计划未执行。{correction}。依据上次观测重新决策，"

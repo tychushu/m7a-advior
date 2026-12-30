@@ -312,7 +312,7 @@ def _equipment_elsewhere(op, before, state):
 
 
 def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=None, recovery_stage=None, panel=None,
-             dispatch_reconcile=False):
+             dispatch_reconcile=False, precision_reward=None, supply=None, archived_reward=None):
     """两次连续一致的业务回执才落定。动画、旧帧或单次 OCR 漏读均不算成功。"""
     start = monotonic()
     previous = current = None
@@ -322,6 +322,9 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
     move_streak = 0
     move_inspected = False
     market_checked = False
+    reward_frame = None
+    supply_frame = None
+    supply_market = supply is not None and recovery_stage is not None
     previous_bonus_frame = None
     refusal_frames = set()
     reforge_frames = set()
@@ -391,6 +394,7 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
                     and not market_checked and hasattr(game, "dismiss_move_market")):
                 market_checked = True
                 game.dismiss_move_market(before, check)
+            reward_frame = supply_frame = None
             progress("unstable")
             refusal_frames.clear()
             reforge_frames.clear()
@@ -400,6 +404,39 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
             move_streak = 0
             continue
         check()
+        if supply and current.page == "BLACK_MARKET":
+            supply_market = True
+            if not market_checked and hasattr(game, "dismiss_supply_market"):
+                market_checked = True
+                game.dismiss_supply_market(supply, check)
+            previous = supply_frame = None
+            progress("unknown", current)
+            continue
+        if supply_market:
+            # 仅对同局可追溯的单选补给跨节点核销，不能复用通用 pick 转场判据。
+            key = supply.board_key(current)
+            if key and obs and obs.frame_digest:
+                if supply_frame and supply_frame[0] == key and supply_frame[1] != obs.frame_digest:
+                    progress("verified", current)
+                    emit("receipt", op="pick", status="verified", tx=tx, stage=current.stage,
+                         page=current.page, polls=index + 1, trigger="supply_reward_pair",
+                         elapsed_ms=round((monotonic() - start) * 1000), tier=3)
+                    return "verified", current
+                supply_frame = key, obs.frame_digest
+                progress("candidate", current)
+            else:
+                supply_frame = None
+                progress("unknown", current)
+            continue
+        if (current.page == "BLACK_MARKET" and op.code == "pick"
+                and not market_checked and hasattr(game, "dismiss_investment_market")):
+            from .investment import KINDS as INVESTMENT_KINDS
+            if before.get("choice_kind") in INVESTMENT_KINDS:
+                market_checked = True
+                game.dismiss_investment_market(before, check)
+                reward_frame = None
+                previous = None
+                continue
         observed = before | {"_selection": evidence} if isinstance(evidence, Selection) else before
         if current.page == "INVESTMENT_INFO":
             actual = (current.stage, current.hp, *current.investment_results)
@@ -410,11 +447,29 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
             outcome = scoped if scoped is not None else game.verify(op, observed, current)
         else:
             outcome = game.verify(op, observed, current)
+        if precision_reward and outcome == "unknown":
+            from .investment import precision_reward_matches
+            if obs and obs.frame_digest and precision_reward_matches(precision_reward, current):
+                key = (current.gold, current.hp, current.exp, current.tools, current.inventory, current.occupied)
+                if reward_frame and reward_frame[0] == key and reward_frame[1] != obs.frame_digest:
+                    progress("verified", current)
+                    emit("receipt", op="pick", status="verified", tx=tx, stage=current.stage,
+                         page=current.page, polls=index + 1, trigger="precision_reward_pair",
+                         elapsed_ms=round((monotonic() - start) * 1000), tier=3)
+                    return "verified", current
+                reward_frame = (key, obs.frame_digest)
+                progress("candidate", current)
+                previous = None
+                continue
+        reward_frame = None
         bonus = ""
         if outcome == "unknown" and obs is not None and obs.frame_digest and op.code in ("xp", "rf"):
             from .receipt_reader import verify_reward_receipt
-            if verify_reward_receipt(op, before, obs):
-                bonus = obs.reward_notice
+            archived = (archived_reward is not None and not obs.reward_notice
+                        and current.facts() == archived_reward)
+            proof = replace(obs, reward_notice="secondhand_market") if archived else obs
+            if verify_reward_receipt(op, before, proof):
+                bonus = "secondhand_market_recovered" if archived else obs.reward_notice
                 outcome = "verified"
         if outcome in ("verified", "partial") and current.facts() == before:
             outcome = "unknown"
@@ -570,14 +625,21 @@ def _recover_one(game: Backend, journal: Journal, match: str, check: Check, wait
         raise AdvisorError("未决记录与当前对局不符，无法自动恢复")
     code, arg = next(iter(record.action.items()))
     op = Op(code, tuple(arg) if isinstance(arg, list) else arg)
-    panel = None
+    panel = precision_reward = None
     if op.code == "pick" and record.status == "unknown" and isinstance(game, InvestmentCheck):
         from ..currency_wars_ui import INVESTMENT_CHOICES
-        from .investment import expected_panel
+        from .investment import expected_panel, precision_reward_baseline
         if record.before.get("choice_kind") in INVESTMENT_CHOICES and not journal.interrupted_swap():
             panel = expected_panel(journal.history(match, record.stage, all_stages=True), record)
-    outcome, current = _observe(game, op, record.before, check, wait, emit=emit, tx=record.id,
-                                recovery_stage=record.stage, panel=panel)
+            if not panel:
+                precision_reward = precision_reward_baseline(journal, record)
+    from .supply_receipt import expected_reward
+    supply = expected_reward(journal, match, record.id, record.before, op)
+    from .refresh_reward import archived_secondhand
+    archived = archived_secondhand(journal, record) if op.code == "rf" else None
+    outcome, current = _observe(game, op, record.before, check, wait, emit=emit, tx=record.id, supply=supply,
+                                archived_reward=archived,
+                                recovery_stage=record.stage, panel=panel, precision_reward=precision_reward)
     transfer = False
     if outcome == "unknown" and op.code == "mv" and _recovered_transfer(record, journal.interrupted_swap(), current):
         check()
@@ -846,6 +908,10 @@ class Executor:
                           diagnosis="changed_" + "_".join(changed))
                 # 只交还同节点、尚未派发的计划。延迟出现的事件需由主循环重新观察和决策。
                 swap = self.journal.interrupted_swap()
+                if not swap and op == Op("pick", 1) and before.page == "TEA":
+                    from .edge_tea import dialogue_only_changed
+                    if dialogue_only_changed(before, fresh):
+                        raise ViewChanged("茶歇对白已变化，未发送点击，重新观察")
                 # 仅第一步尚未派发时可以放弃意图。第二步或补偿的预检失败必须保留锁。
                 first_move = (swap and swap["match"] == self.match and swap["turn"] == turn
                               and swap["before"] == facts and op == Op("mv", (swap["outgoing"], swap["spare"])))
@@ -917,7 +983,10 @@ class Executor:
             mark("unknown", reason="dispatch")
             raise
         try:
-            status, state = _observe(self.game, op, facts, self.check, self.wait, evidence, emit=self.emit, tx=tx)
+            from .supply_receipt import expected_reward
+            supply = expected_reward(self.journal, self.match, tx, facts, op)
+            status, state = _observe(self.game, op, facts, self.check, self.wait, evidence, emit=self.emit, tx=tx,
+                                     supply=supply)
         except BaseException:
             mark("unknown", reason="observation")
             raise

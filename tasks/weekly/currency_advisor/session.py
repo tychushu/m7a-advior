@@ -7,7 +7,7 @@ import json
 from time import monotonic
 from typing import Callable
 
-from . import AdvisorError, InvalidPlan, LeaseTimeout, PlacementRejected, StalePlan
+from . import AdvisorError, AdvisorTimeout, InvalidPlan, LeaseTimeout, PlacementRejected, StalePlan
 from . import affixes
 from .control import as_control
 from .context import board_summary
@@ -136,6 +136,14 @@ class Session:
             with suppress(Exception):
                 self.advisor.exchange(cancel, deadline=monotonic() + 0.3, check=lambda: None)
             code = getattr(error, "code", None)
+            # 必须在 lease.check() 之前识别请求超时，否则会被到期的 lease 覆盖成 LeaseTimeout。
+            if code == "advisor_timeout" or isinstance(error, AdvisorTimeout) or monotonic() >= deadline:
+                self.emit("failure", error="advisor_timeout")
+                if isinstance(error, AdvisorTimeout) and getattr(error, "code", None) == "advisor_timeout":
+                    raise
+                timeout_err = AdvisorTimeout(str(error))
+                timeout_err.code = "advisor_timeout"
+                raise timeout_err from error
             self.emit("failure", error=code if isinstance(code, str) and code in ERRORS else "exchange")
             lease.check()
             raise
@@ -270,7 +278,7 @@ class Session:
     def decide(self, snapshot: Snapshot, lease: Lease, *, scene=None, reason="", validate=None,
                timeout=45.0) -> tuple[int, Advice]:
         lease.check()
-        deadline = min(lease.deadline, monotonic() + min(120, timeout))
+        deadline = min(lease.deadline, monotonic() + min(180, timeout))
         lease = replace(lease, deadline=deadline)
         scene = scene_for(snapshot, scene)
         local = isinstance(self.advisor, LocalAdvisor)
@@ -307,6 +315,8 @@ class Session:
                     raise
                 except AdvisorError as error:
                     # 仅图片传输失败可退回文本。断线、页面忙或模型已作答时不重复提问。
+                    if isinstance(error, AdvisorTimeout):
+                        raise
                     code = getattr(error, "code", None)
                     image_error = code in ("advisor_image_rejected", "advisor_upload_failed", "advisor_upload_consent")
                     # 兼容不返回错误码的自定义顾问。Socket 读写中断时无法确认请求是否已送达。

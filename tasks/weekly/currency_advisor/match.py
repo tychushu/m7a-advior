@@ -1,11 +1,11 @@
 """整局调度。这里只认识页面事实、局内 Runtime 和持久化接口，不依赖浏览器或配置。"""
 
 from dataclasses import asdict, dataclass
-from time import monotonic
+from time import monotonic, sleep
 from typing import Callable, Protocol
 from uuid import uuid4
 
-from . import AdvisorError, BoardRewardsPending, PlacementRejected, UnstableFrame, ViewChanged
+from . import AdvisorError, AdvisorTimeout, BoardRewardsPending, PlacementRejected, UnstableFrame, ViewChanged
 from .controller import RECOVERY_SECONDS, Runtime
 from .ports import Journal, MultiView
 from .provider import LocalAdvisor
@@ -21,6 +21,8 @@ SHOP_PLAN_SECONDS = 240
 COMBINED_SHOP_PLAN_SECONDS = 360
 # 整局恢复还可能包含一次换人回滚。实机一次分段拖动曾耗时 40 秒。
 SWAP_RECOVERY_SECONDS = 120
+ADVISOR_TIMEOUT_WAIT_SECONDS = 120.0
+ADVISOR_HEALTH_RETRY_SECONDS = 2.0
 
 
 @dataclass(frozen=True)
@@ -124,6 +126,22 @@ class MatchFlow:
                 view = self.driver.observe()
                 if view.page == "BOARD" and view.stage == pending.stage:
                     self.driver.open_shop_for_reconcile(pending.stage)
+            if (pending and playing and not swap and pending.match == self.state.match
+                    and "pick" in pending.action):
+                from .investment import precision_reward_baseline
+                baseline = precision_reward_baseline(self.db, pending)
+                target_stage = baseline[0] if baseline else None
+                if pending.before.get("choice_kind") == "补给阶段":
+                    from .protocol import Op
+                    from .supply_receipt import expected_reward
+                    reward = expected_reward(self.db, pending.match, pending.id, pending.before,
+                                             Op("pick", pending.action["pick"]))
+                    target_stage = reward.stage if reward else None
+                if target_stage:
+                    view = self.driver.observe()
+                    if view.page == "SHOP" and view.stage == target_stage:
+                        # 仅在整局续跑时收起遮住工具栏的普通商店，不购买也不提交选项。
+                        self.driver.close_shop()
             budget = SWAP_RECOVERY_SECONDS if swap and playing else RECOVERY_SECONDS
             outcome = runtime.recover(timeout=self._time(budget), rollback_swap=playing)
             pending = self.db.pending()
@@ -188,6 +206,8 @@ class MatchFlow:
         placement_replans = set()
         reward_returns = 0
         changes = 0
+        prepare_changes = 0
+        advisor_timeouts = {}
         stalls = 0
         settlement = previous = None
         for _ in range(512):
@@ -252,8 +272,20 @@ class MatchFlow:
                 continue
             if "goal" not in runtime.session.context:
                 self._opening(runtime, view)
-            if page == "BOARD" and self.driver.prepare_board(visit_shop=bool(view.stage and s.shop != view.stage)):
-                continue
+            if page == "BOARD":
+                try:
+                    opened = self.driver.prepare_board(visit_shop=bool(view.stage and s.shop != view.stage))
+                except ViewChanged:
+                    if self.db.pending() or self.db.interrupted_swap():
+                        raise
+                    prepare_changes += 1
+                    if prepare_changes > 2:
+                        raise
+                    runtime.session.emit("replan", page=page, stage=view.stage, trigger="prepare_board_changed")
+                    continue
+                prepare_changes = 0
+                if opened:
+                    continue
             key = view.stage or s.stage or view.title
             if counts.get(key, 0) >= self.node_plans:
                 raise AdvisorError("当前节点已达决策次数上限，已停止继续操作")
@@ -261,7 +293,7 @@ class MatchFlow:
             runtime.session.blocked_orb_stage = (view.stage if page in ("BOARD", "SHOP")
                 and getattr(self.driver, "blocked_orbs", {}).get(view.stage) else None)
             try:
-                budget = BOARD_PLAN_SECONDS if page == "BOARD" else 120
+                budget = BOARD_PLAN_SECONDS if page == "BOARD" else 210
                 if page == "SHOP":
                     budget = COMBINED_SHOP_PLAN_SECONDS if isinstance(runtime.game, MultiView) else SHOP_PLAN_SECONDS
                 result = runtime.step(timeout=self._time(budget), expected_view=(page, view.stage))
@@ -289,6 +321,31 @@ class MatchFlow:
                     raise
                 runtime.refresh()
                 continue
+            except AdvisorTimeout:
+                # 仅处理本轮未派发任何动作（无未决账本）的顾问请求超时；先等网页生成空闲再重问。
+                if self.db.pending() or self.db.interrupted_swap():
+                    raise
+                used = advisor_timeouts.get(key, 0)
+                if used >= 1:
+                    raise
+                advisor_timeouts[key] = used + 1
+                runtime.session.emit("replan", page=page, stage=view.stage, trigger="advisor_timeout_wait_idle")
+                deadline = monotonic() + min(ADVISOR_TIMEOUT_WAIT_SECONDS, max(0.0, self.lease.deadline - monotonic()))
+                recovered_idle = False
+                while monotonic() < deadline:
+                    self.lease.check()
+                    try:
+                        runtime.session.health(self.lease)
+                        recovered_idle = True
+                        break
+                    except AdvisorError:
+                        sleep(min(ADVISOR_HEALTH_RETRY_SECONDS, max(0.0, deadline - monotonic())))
+                if not recovered_idle:
+                    raise
+                runtime.refresh()
+                previous = None
+                blocked_view = None
+                continue
             except UnstableFrame as exc:
                 if self.db.pending() or self.db.interrupted_swap():
                     raise
@@ -309,7 +366,7 @@ class MatchFlow:
                 if runtime.decision_started:
                     counts[key] = counts.get(key, 0) + 1
             blocked_view = None
-            changes = reward_returns = 0
+            changes = prepare_changes = reward_returns = 0
             if result.status in ("verified", "partial") or (result.status in ("no_effect", "rolled_back", "replan") and result.spent > 0):
                 previous = None
             if (result.status == "budget" and result.interrupted and page in ("BOARD", "SHOP")

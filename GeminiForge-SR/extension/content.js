@@ -50,7 +50,7 @@
     el.getAttribute("aria-disabled")!=="true" && el.getAttribute("aria-hidden")!=="true";
   function modelLabel(el) {
     const aria=(el.getAttribute("aria-label")||"").trim();
-    const selected=aria.match(/^Selected model:\s*(Neon|Helium)(?:\s+(Low|Medium|High|Fast|Extra High))?$/i);
+    const selected=aria.match(/^(?:Selected model:|Open mode picker, currently)\s*(?:Gemini\s+)?(Neon|Helium)(?:\s+(Low|Medium|High|Fast|Extra High))?$/i);
     const text=(el.innerText||"").trim() || aria || el.title || "";
     if (selected) {
       const family=selected[1].toLowerCase(), level=selected[2]?.toLowerCase();
@@ -63,7 +63,7 @@
   }
   const modelTarget = "neon medium";
   function modelButton() {
-    const primary=$$('button[data-test-id="bard-mode-menu-button"],button[aria-label^="Selected model:"]')
+    const primary=$$('button[data-test-id="bard-mode-menu-button"],button[aria-label^="Selected model:"],button[aria-label^="Open mode picker, currently"]')
       .filter(el=>el.getClientRects().length && !el.closest("article, [role=menu], [role=dialog]"));
     if (primary.length) return primary.length===1 ? primary[0] : null;
     const candidates=$$('button, [role="button"]').filter(el=>el.getClientRects?.().length &&
@@ -491,7 +491,7 @@
     function clampDeadline(v) {
       const n=Number(v);
       if (!Number.isFinite(n)) return 50000;
-      return Math.min(120000, Math.max(5000, Math.trunc(n)));
+      return Math.min(180000, Math.max(5000, Math.trunc(n)));
     }
     function clearAdviseWait() {
       clearTimeout(settleTimer);settleTimer=null;

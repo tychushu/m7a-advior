@@ -106,7 +106,7 @@ def run(control, log, limit=None, *, owner=None, takeover=True, weekly=False, lo
                 raise AdvisorError("证据不足，保留交易锁。请核对账号、对局与原页面")
             log.info(f"V4 对账已完成（{status}），未重放输入")
             return True
-        result = runtime.drive(max_plans=int(plans), timeout=min(90, limit or 90))
+        result = runtime.drive(max_plans=int(plans), timeout=min(180, limit or 180))
         if result.status == "partial" and result.state.choices:
             raise AdvisorError("事件已预选，尚未提交，请重新核对选项")
         if result.status == "partial":
@@ -125,7 +125,7 @@ def _step(saved, journal, control, log, limit, advisor, kb, stats):
     from .edge_input import input_guard
 
     step.check_run(saved, cfg.currencywars_type, journal)
-    lease = Lease.acquire(control, min(90, limit if limit is not None else 90))
+    lease = Lease.acquire(control, min(180, limit if limit is not None else 180))
     settings = _session_settings(journal.load_context(saved.match))
     with input_guard(lease.check):
         lease.check()
@@ -138,7 +138,7 @@ def _step(saved, journal, control, log, limit, advisor, kb, stats):
         game = adapter.edge_backend(expected_view=view)
         runtime = Runtime(game, advisor, control, journal, saved.match, kb=kb, emit=stats,
                           single_step=True, **settings)
-        result = runtime.step(expected_view=view, timeout=min(90, limit or 90))
+        result = runtime.step(expected_view=view, timeout=min(180, limit or 180))
     if result.status not in ("verified", "skipped"):
         raise AdvisorError(f"单步未完成（{result.status}），已停止，原整局断点保留")
     log.info(f"V4 单步结束（{result.status}），已核实支出 {result.spent} 金币，原整局断点保留")
