@@ -14,7 +14,7 @@ from .context import board_summary
 from .knowledge import KnowledgeSource, retrieve
 from .perception import VisionGate, choice_annotations
 from .ports import Advisor, Control
-from .protocol import Advice, parse_decision, placement_hint, request, scene_for
+from .protocol import Advice, format_error, parse_decision, placement_hint, request, scene_for
 from .provider import LocalAdvisor, Query
 from .snapshot import Snapshot
 from .telemetry import Stats
@@ -115,7 +115,9 @@ class Session:
                                        deadline=min(lease.deadline, monotonic() + 3), check=lease.check)
         lease.check()
         if not isinstance(health, dict) or health.get("ok") is not True or health.get("ready") is not True or health.get("pending") is not False:
-            raise AdvisorError("顾问尚未就绪或仍在处理其他请求")
+            reason = health.get("reason") if isinstance(health, dict) else ""
+            detail = f"（{reason}）" if isinstance(reason, str) and 0 < len(reason) <= 32 and reason.replace("_", "").isalnum() else ""
+            raise AdvisorError("顾问尚未就绪或仍在处理其他请求" + detail)
 
     def _send(self, message, deadline, lease, stage):
         start = monotonic()
@@ -137,12 +139,16 @@ class Session:
             self.emit("failure", error=code if isinstance(code, str) and code in ERRORS else "exchange")
             lease.check()
             raise
-        if response.get("model") in ("neon_medium", "neon_medium_restored"):
+        if response.get("model") in ("neon_medium", "neon_medium_restored", "neon_medium_submit_only"):
             self.emit("advisor_model", turn=message["turn"], stage=stage, status=response["model"])
         sent = json.dumps(message, ensure_ascii=False)
         received = json.dumps(response, ensure_ascii=False)
         self.emit("response", elapsed_ms=round((monotonic() - start) * 1000),
                   sent=len(sent), received=len(received), bytes_out=len(sent.encode()), bytes_in=len(received.encode()))
+        if "format_issue" in response:
+            if "decision" in response:
+                raise AdvisorError("纠错消息不能同时携带决策")
+            return format_error(response["format_issue"])
         return response.get("decision")
 
     def _image(self, plane, stage):
@@ -325,6 +331,8 @@ class Session:
                     continue
             image = None
             try:
+                if isinstance(value, InvalidPlan):
+                    raise value
                 plan = parse_decision(value, snapshot, turn)
                 if validate:
                     validate(plan, turn)
@@ -345,7 +353,8 @@ class Session:
                     correction += (f"。冲突步骤 {op.code} {src}→{dst}。原盘{src}的roles={roles}，"
                                    f"原始空格={','.join(snapshot.empty)}。按顺序更新位置，不能重复占位。"
                                    + placement_hint(snapshot) + "不确定落点就停在变化处。")
-                self.emit("correction")
+                self.emit("correction", turn=turn, stage=stage,
+                          trigger="protocol" if isinstance(value, InvalidPlan) else "validation")
                 continue
             if (not local and not self.single_step and not reviewed and attempt < 4 and stage
                     and self._reviewed_refresh != stage and len(plan.ops) == 1 and plan.ops[0].code == "rf"

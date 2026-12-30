@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import select
 import socket
@@ -31,7 +32,8 @@ ADVISOR_SOCKET = HOME / "advisor.sock"
 ADVISOR_TIMEOUT = 45.0
 ADVISOR_TIMEOUT_MAX = 120.0
 ADVISOR_MAX_FRAME = 2 * 1024 * 1024
-ADVISOR_TOOLS = {"advise_arm", "advise_stop", "advise_result"}
+ADVISOR_TOOLS = {"advise_arm", "advise_stop", "advise_result", "page_health"}
+HEALTH_REASONS = ("ok", "draft_setup", "draft", "attachments", "generating", "no_editor", "page_changed")
 DOCS = {"rules": "AGENTS.md", "workflow": "agent_workflow.md", "goals": "play_journal.md",
         "currency": "AGENT_PLAYBOOK.md", "strategy": "strategy_memory.md", "universe": "差分宇宙_速查.md"}
 LOOKUPS = {"role": cw_lookup.lookup_role, "recipe": cw_lookup.lookup_recipe,
@@ -198,6 +200,7 @@ class Adviser:
         self.pending: dict[str, dict] = {}
         self.state = threading.Condition(self.lock)
         self.rounds = 0
+        self.health_probe: dict | None = None
         self._socket_path: Path | None = None
         self._socket_inode: int | None = None
 
@@ -247,6 +250,9 @@ class Adviser:
             for req_id in list(self.pending):
                 entry = self.pending.pop(req_id)
                 entry["reply"] = {"ok": False, "fallback": True, "error": reason}
+            if self.health_probe is not None:
+                self.health_probe["entry"]["reply"] = {"page_ready": False, "reason": "page_status_unknown"}
+            self.health_probe = None
             self.state.notify_all()
 
     def property_free(self) -> bool:
@@ -282,9 +288,23 @@ class Adviser:
                 with self.lock:
                     armed = bool(self.armed)
                     pending_count = len(self.pending)
-                # One page can only answer one advisor request at a time.
-                ready = armed and pending_count == 0
-                reason = "ok" if ready else ("pending" if armed else "advisor_not_connected")
+                # 仅当宿主空闲时向页面确认草稿/生成状态，未确认页面空闲不得报 ready。
+                probe = self.probe_health() if (armed and pending_count == 0) else None
+                with self.lock:
+                    armed = bool(self.armed)
+                    pending_count = len(self.pending)
+                idle_host = armed and pending_count == 0
+                ready = bool(idle_host and probe and probe.get("page_ready") is True)
+                if ready:
+                    reason = "ok"
+                elif pending_count:
+                    reason = "pending"
+                elif not armed:
+                    reason = "advisor_not_connected"
+                elif probe:
+                    reason = probe.get("reason") or "page_not_ready"
+                else:
+                    reason = "page_status_unknown"
                 self._write_frame(conn, {
                     "ok": True,
                     "ready": ready, "model_guard": self.model_guard,
@@ -431,6 +451,41 @@ class Adviser:
         self.log("advise", req_id, scene, started, "timeout" if status == "advisor_timeout" else status)
         return reply
 
+    def probe_health(self, timeout: float = 1.5) -> dict | None:
+        """Ask the armed page (via background) for its live editor/generation state."""
+        with self.state:
+            if not self.armed or self.health_probe is not None:
+                return None
+            probe_id = secrets.token_hex(8)
+            entry = {"reply": None}
+            self.health_probe = {"id": probe_id, "entry": entry}
+        try:
+            try:
+                self.send({"kind": "health_probe", "probe_id": probe_id})
+            except Exception:
+                return None
+            deadline = time.monotonic() + timeout
+            with self.state:
+                while entry["reply"] is None:
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        return None
+                    self.state.wait(left)
+                return entry["reply"]
+        finally:
+            with self.state:
+                if self.health_probe and self.health_probe["id"] == probe_id:
+                    self.health_probe = None
+
+    def resolve_health(self, probe_id: str, page_ready: bool, reason: str) -> bool:
+        with self.state:
+            probe = self.health_probe
+            if not probe or probe["id"] != probe_id:
+                return False
+            probe["entry"]["reply"] = {"page_ready": page_ready is True, "reason": reason}
+            self.state.notify_all()
+            return True
+
     def resolve(self, msg: dict) -> bool:
         """Complete a pending request with the page's answer. True if matched."""
         req_id = msg.get("req_id")
@@ -446,8 +501,13 @@ class Adviser:
             if isinstance(decision, str):
                 with suppress(Exception):
                     decision = json.loads(decision)
-            if self.model_guard and decision and msg.get("model") not in ("neon_medium", "neon_medium_restored"):
+            issue = msg.get("error")
+            invalid = (self.model_guard and decision is None and isinstance(issue, str)
+                       and re.fullmatch(r"advisor_format:[a-z_]{1,20}(?::[0-9]{1,2})?", issue))
+            if self.model_guard and (decision or invalid) and msg.get("model") not in ("neon_medium", "neon_medium_restored", "neon_medium_submit_only"):
                 entry["reply"] = {"ok": False, "fallback": True, "error": "advisor_model_changed"}
+            elif invalid:
+                entry["reply"] = {"ok": True, "format_issue": issue.split(":", 1)[1], "model": msg["model"]}
             elif isinstance(decision, dict) and decision:
                 ok = dict(decision)
                 ok.pop("fallback", None)
@@ -533,12 +593,20 @@ class Session:
             self.previous = {}
             return {"ok": True, "status": "armed", "seat": self.owner,
                     "protocols": ["v4"]}
+        if tool == "page_health":
+            require(set(a) == {"probe_id", "page_ready", "reason"}, "参数不符合工具定义")
+            require(type(a["probe_id"]) is str and 0 < len(a["probe_id"]) <= 32, "参数不符合工具定义")
+            require(type(a["page_ready"]) is bool, "参数不符合工具定义")
+            require(a["reason"] in HEALTH_REASONS, "参数不符合工具定义")
+            matched = self.advisor.resolve_health(a["probe_id"], a["page_ready"], a["reason"])
+            return {"ok": True, "status": "resolved" if matched else "stale"}
         if tool == "advise_stop":
             self.advisor.stop()
             return {"ok": True, "status": "disarmed"}
         allowed = ({"req_id"}, {"req_id", "decision"}, {"req_id", "error"},
                    {"req_id", "session_epoch"},
                    {"req_id", "session_epoch", "decision", "model"},
+                   {"req_id", "session_epoch", "error", "model"},
                    {"req_id", "session_epoch", "decision"},
                    {"req_id", "session_epoch", "error"})
         require(set(a) in allowed, "参数不符合工具定义")

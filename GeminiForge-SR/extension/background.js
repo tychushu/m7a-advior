@@ -1,5 +1,5 @@
 // Session lives only while the explicitly armed Gemini document stays connected.
-const BUILD = "1.4.0";
+const BUILD = "1.4.3";
 const HOST = "local.geminiforge.starrail";
 const STOP_KEY = "gfsr_last_stop";
 const read = new Set(["sr_observe","sr_battle","sr_wait","sr_lookup","sr_guide"]);
@@ -63,6 +63,12 @@ function onPage(s,m) {
     expire(s, 3600);
     s.native.postMessage({seq:++s.seq,tool:"advise_result",
       args:{req_id:m.req_id,session_epoch:s.epoch,decision:m.decision,error:m.error,...(m.model?{model:m.model}:{})}});
+    return;
+  }
+  if (m.kind==="page_health") {
+    if (s.mode!=="advisor") return;
+    s.native.postMessage({seq:++s.seq,tool:"page_health",
+      args:{probe_id:String(m.probe_id||""),page_ready:!!m.page_ready,reason:String(m.reason||"ok").slice(0,32)}});
     return;
   }
   if (m.kind==="stop") return stop(s,m.reason || "会话结束或已暂停，请检查页面");
@@ -146,6 +152,11 @@ function begin(tab,mode,resume=false,opts={}) {
     if (active!==s) return;
     // A pushed advise task: no round of the pull protocol was consumed.
     if (result && result.kind==="advise") return advise(s,result);
+    if (result && result.kind==="health_probe") {
+      if (s.mode==="advisor" && typeof result.probe_id==="string" && result.probe_id.length<=32)
+        page.postMessage({kind:"health_probe",probe_id:result.probe_id});
+      return;
+    }
     if (result?.kind==="cancel" && s.mode==="advisor") {
       if (!s.handedTo || result.req_id!==s.handedTo || result.session_epoch!==s.epoch) return;
       s.handedTo=null;

@@ -4,6 +4,8 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, fields
 import math
+import subprocess
+import sys
 import time
 from typing import Callable
 
@@ -118,7 +120,28 @@ class CdpInput(BaseCdpInput):
                 self.check_viewport()
                 check()
                 return True
+        if sys.platform == "darwin" and self._activate_edge_window():
+            for _ in range(3):
+                check()
+                time.sleep(0.3)
+                if visible_state() == "visible":
+                    self.check_viewport()
+                    check()
+                    return True
         raise AdvisorError("Edge 游戏标签仍处于后台，已在扫描前停止，请恢复窗口可见")
+
+    def _activate_edge_window(self):
+        """macOS 遮挡检测下 bringToFront 不会把被完全盖住的窗口提到前台；仅做 OS 激活，不发游戏输入。"""
+        script = (
+            'tell application "Microsoft Edge" to activate\n'
+            'tell application "Microsoft Edge" to set miniaturized of every window to false'
+        )
+        try:
+            result = subprocess.run(["osascript", "-e", script], timeout=4,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            return result.returncode == 0
+        except Exception:
+            return False
 
     def check_viewport(self):
         check_input_guard()

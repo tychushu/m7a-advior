@@ -93,7 +93,10 @@ def close(io, stage, opened, *, slot="", resume=False, precheck=None):
         if frame.stage not in (None, stage):
             trace("changed")
             raise ViewChanged("关闭角色详情前节点已变化")
-        if _same_panel(frame, panel, stage, name) and (not resume or frame.stage == stage):
+        # 只核对仍是原节点的详情面板（名字 OCR 单帧抖动不影响固定空白点关闭），点击前仍需通过 _blank 校验
+        still_panel = (detail_page(frame) in PANELS and frame.stage in (None, stage)
+                       and (not resume or frame.stage == stage))
+        if still_panel:
             if not _blank(frame, point):
                 continue
             attempts += 1
@@ -109,7 +112,7 @@ def close(io, stage, opened, *, slot="", resume=False, precheck=None):
             if observe():
                 trace("verified")
                 return frame
-            if not _same_panel(frame, panel, stage, name) or (resume and frame.stage != stage) or not name:
+            if detail_page(frame) not in PANELS or (resume and frame.stage != stage):
                 retry = False
             if frame.stage not in (None, stage) or frame.page not in (*BOARDS, *PANELS, ui.Page.UNKNOWN):
                 retry = False

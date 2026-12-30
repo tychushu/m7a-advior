@@ -2837,6 +2837,61 @@ def test_scan_detail_recovers_only_unchanged_live_field(game, case):
     assert clicks == [slot.point] * (2 if case in ("dropped", "twice") else 1)
 
 
+def test_scan_detail_retries_when_equipment_count_flickers_none(game):
+    from copy import copy
+    from tasks.weekly.currency_advisor import edge_board
+    from tasks.weekly.currency_advisor.adapter import Interaction
+
+    screen, _ = game
+    slot = screen.slots()[0]
+    clicks = []
+    polls = 0
+
+    def capture():
+        nonlocal polls
+        fresh = copy(screen)
+        if clicks:
+            polls += 1
+        if polls == 2:
+            fresh.card_equipment = lambda s: None
+        if len(clicks) >= 2 and polls >= 5:
+            fresh.page = ui.Page.DETAIL
+        fresh.image = SimpleNamespace(size=(1920, 1080), tobytes=lambda p=polls: str(p).encode())
+        return fresh
+
+    screen.click = lambda point, check: clicks.append(point)
+    io = Interaction(screen, capture, None, lambda: None)
+    opened = edge_board._detail(io, screen, slot, scanning=True)
+    assert opened.page == ui.Page.DETAIL and clicks == [slot.point, slot.point]
+
+
+def test_detail_close_tolerates_name_ocr_variation_between_frames(game):
+    from copy import copy
+    from tasks.weekly.currency_advisor import detail
+    from tasks.weekly.currency_advisor.adapter import Interaction
+
+    screen, _ = game
+    screen.page, screen.selected = ui.Page.DETAIL, "B1"
+    reads = 0
+
+    def capture():
+        nonlocal reads
+        reads += 1
+        fresh = copy(screen)
+        if reads > 1 and screen.page == ui.Page.DETAIL:
+            fresh.employee_name = lambda **kw: "乙(变体)"
+        return fresh
+
+    def click(point, check):
+        screen.events.append(point)
+        screen.page = ui.Page.BOARD
+
+    screen.click = click
+    io = Interaction(screen, capture, None, lambda: None)
+    closed = detail.close(io, screen.stage, screen, slot="B1")
+    assert closed.page == ui.Page.BOARD and screen.events == [detail.DISMISS[0]]
+
+
 def test_detail_open_raises_view_changed_when_bench_box_opens_choice():
     from tasks.weekly.currency_advisor import ViewChanged, edge_board as eb
 

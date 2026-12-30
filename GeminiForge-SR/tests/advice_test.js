@@ -81,4 +81,16 @@ test("rejects legacy V1/V2/V3, old string-op V4, turn mismatch, disallowed ops a
   }
 });
 
+test("turn980 and other malformed replies expose only safe diagnostics", () => {
+  const {diagnose}=require("../extension/advice.js");
+  const turn980={t:980,ms:16,rg:25,ops:[{craft:["以太钻头","轮滑鞋"]},{b:5},{rf:[6,"风堇","雪衣","寒鸦","飞霄"]}]};
+  assert.strictEqual(diagnose(JSON.stringify(turn980),980,all),"craft_target:0");
+  assert.strictEqual(diagnose(JSON.stringify(turn980),981,all),null);
+  assert.strictEqual(diagnose("invalid JSON",7,all),"json");
+  for (const [ops,reason] of [
+    [[{s:[4]}],"s:0"], [[{b:1},{b:1}],"duplicate:1"], [[{rf:[1]},{fight:true}],"terminal:1"],
+    [[{unknown:"private"}],"unavailable:0"], [[{b:1,s:2}],"entry:0"], [[{b:2},{eq:["a"]}],"eq:1"]
+  ]) assert.strictEqual(diagnose(JSON.stringify(makeV4(ops)),7,all),reason);
+});
+
 if (passed) console.log("advice.js: " + passed + " tests passed");

@@ -74,10 +74,10 @@ class AdvisorHost(unittest.TestCase):
     def test_model_guard_requires_verified_neon_on_each_reply(self):
         self.adv.model_guard = "neon_medium"
         self.adv.start()
-        self.assertEqual(self._client_call({"kind": "advisor_health"})["model_guard"], "neon_medium")
+        self.assertEqual(self._health_with_page_reply(True, "ok")["model_guard"], "neon_medium")
         for n, model in enumerate((None, "helium", "neon_medium", "neon_medium_restored"), 1):
             out, thread = self.ask(req_id=f"test{n}", image_b64=None)
-            msg = self.wait_sent(n)
+            msg = self.wait_sent(n+1)
             self.assertTrue(self.adv.resolve({"req_id": msg["req_id"], "decision": {"t": n}, "model": model}))
             thread.join(3)
             if n <= 2:
@@ -85,6 +85,21 @@ class AdvisorHost(unittest.TestCase):
                 self.assertNotIn("decision", out)
             else:
                 self.assertEqual(out["model"], model)
+
+    def test_diagnostic_is_not_a_decision_and_requires_model_guard(self):
+        self.adv.model_guard = "neon_medium"
+        self.adv.start()
+        for n, model in enumerate(("neon_medium", "helium"), 1):
+            out, thread = self.ask(req_id=f"bad{n}", image_b64=None, session_epoch=3)
+            msg = self.wait_sent(n)
+            self.assertTrue(self.adv.resolve(dict(req_id=msg["req_id"], session_epoch=3,
+                                                  error="advisor_format:craft_target:0", model=model)))
+            thread.join(3)
+            self.assertNotIn("decision", out)
+            if n == 1:
+                self.assertEqual(out["format_issue"], "craft_target:0")
+            else:
+                self.assertEqual(out["error"], "advisor_model_changed")
 
     def test_arm_opens_0600_socket_and_disarm_closes_it(self):
         self.adv.start()
@@ -342,17 +357,77 @@ class AdvisorHost(unittest.TestCase):
         self.assertEqual(cancel, {"kind": "cancel", "req_id": "aborted", "session_epoch": 7})
         self.assertTrue(health["pending"])
         self.assertFalse(health["ready"])
+        self.assertFalse(any(m.get("kind") == "health_probe" for m in self.sent))
         self.assertFalse(self.adv.resolve({"req_id": "aborted", "decision": {"t": 1}}))
-        self.assertTrue(self._client_call({"kind": "advisor_health"})["ready"])
+        self.assertTrue(self._health_with_page_reply(True, "ok")["ready"])
         result = {}
         client = threading.Thread(target=lambda: result.update(
             self._client_call(dict(req, req_id="next", turn=2))))
         client.start()
-        self.assertEqual(self.wait_sent(3)["req_id"], "next")
+        end = time.monotonic() + 3
+        while not any(m.get("req_id") == "next" for m in self.sent) and time.monotonic() < end:
+            time.sleep(0.01)
+        self.assertTrue(any(m.get("req_id") == "next" for m in self.sent))
         decision = {"t": 2, "ms": 0, "rg": 0, "ops": [{"fight": True}]}
         self.assertTrue(self.adv.resolve({"req_id": "next", "session_epoch": 7, "decision": decision}))
         client.join(4)
         self.assertEqual(result, {"ok": True, "decision": decision})
+
+    def _health_with_page_reply(self, page_ready, reason):
+        def reply_once():
+            end = time.monotonic() + 3
+            while time.monotonic() < end:
+                for m in reversed(self.sent):
+                    if m.get("kind") == "health_probe":
+                        if self.adv.resolve_health(m["probe_id"], page_ready, reason):
+                            return
+                        break
+                time.sleep(0.01)
+        t = threading.Thread(target=reply_once)
+        t.start()
+        try:
+            return self._client_call({"kind": "advisor_health"})
+        finally:
+            t.join(3)
+
+    def test_advisor_health_checks_page_editor_and_probe_timeout(self):
+        self.adv.model_guard = "neon_medium"
+        self.adv.start()
+        busy = self._health_with_page_reply(False, "draft_setup")
+        self.assertTrue(busy["ok"])
+        self.assertFalse(busy["ready"])
+        self.assertFalse(busy["pending"])
+        self.assertEqual(busy["reason"], "draft_setup")
+        self.assertEqual(busy["model_guard"], "neon_medium")
+
+        ready = self._health_with_page_reply(True, "ok")
+        self.assertTrue(ready["ready"])
+        self.assertEqual(ready["reason"], "ok")
+
+        with patch.object(self.adv, "probe_health", return_value=None):
+            unknown = self._client_call({"kind": "advisor_health"})
+        self.assertFalse(unknown["ready"])
+        self.assertEqual(unknown["reason"], "page_status_unknown")
+
+    def test_page_health_tool_validates_and_resolves_only_active_probe(self):
+        self.adv.start()
+        out = {}
+        t = threading.Thread(target=lambda: out.update(self.adv.probe_health(timeout=2.0)))
+        t.start()
+        sent = self.wait_sent(1)
+        self.assertEqual(sent["kind"], "health_probe")
+        with self.assertRaises(Exception):
+            g.Session(self.adv).handle({"seq": 1, "tool": "page_health",
+                                        "args": {"probe_id": sent["probe_id"], "page_ready": True, "reason": "bogus"}})
+        from bridge import Session
+        sess = Session(self.adv)
+        stale = sess.handle({"seq": 1, "tool": "page_health",
+                             "args": {"probe_id": sent["probe_id"] + "x", "page_ready": True, "reason": "ok"}})
+        self.assertEqual(stale["status"], "stale")
+        ok = self.adv.resolve_health(sent["probe_id"], False, "draft")
+        self.assertTrue(ok)
+        t.join(2)
+        self.assertEqual(out, {"page_ready": False, "reason": "draft"})
 
     def test_socket_round_trip_over_the_real_transport(self):
         self.adv.start()

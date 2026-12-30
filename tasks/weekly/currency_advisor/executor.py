@@ -720,12 +720,13 @@ def recover(game: Backend, journal: Journal, match: str, check: Check, wait=Wait
         check()
         journal.end_swap()
         return "verified"
+    from .adapter import _same_snapshot
     if (state.stage != swap["stage"] or state.page != swap["before"]["page"] or not state.capacity
-            or list(state.capacity) != swap["before"]["capacity"] or state != game.read()):
+            or list(state.capacity) != swap["before"]["capacity"] or not _same_snapshot(state, game.read())):
         return "unknown"
     check()
-    positions = {p["slot"]: (p["name"], p["stars"], p["gear"]) for p in swap["before"]["pieces"]}
-    actual = {p.slot: (p.name, p.stars, p.gear) for p in state.pieces}
+    positions = {p["slot"]: (p["name"], p["stars"]) for p in swap["before"]["pieces"]}
+    actual = {p.slot: (p.name, p.stars) for p in state.pieces}
     if positions == actual and swap["spare"] in state.empty:
         journal.end_swap()
         return "no_effect"
@@ -745,8 +746,40 @@ def record_rejection(journal, match, state, turn, error):
         journal.transition(tx, "rejected", reason=error.reason)
 
 
+def _same_card_map(left, right):
+    """按槽位比对卡片身份（名字、星级、费用、角色、肖像），忽略随槽位抖动的装备图标计数与派生列表。"""
+    a, b = {p["slot"]: p for p in left}, {p["slot"]: p for p in right}
+    if len(left) != len(a) or len(right) != len(b) or a.keys() != b.keys():
+        return False
+    fields = (("name", "stars", "cost", "roles", "sale"))
+    for slot, pa in a.items():
+        pb = b[slot]
+        if any(pa.get(k) != pb.get(k) for k in fields):
+            return False
+        la, lb = pa.get("portrait"), pb.get("portrait")
+        if la or lb:
+            if not la or not lb:
+                return False
+            try:
+                if (int(la, 16) ^ int(lb, 16)).bit_count() > 24:
+                    return False
+            except ValueError:
+                if la != lb:
+                    return False
+    return True
+
+
+def _same_board_facts(left, right):
+    if left == right:
+        return True
+    keys = (left.keys() | right.keys()) - {"pieces"}
+    if any(left.get(k) != right.get(k) for k in keys):
+        return False
+    return _same_card_map(left.get("pieces", ()), right.get("pieces", ()))
+
+
 def _matches_swap_receipt(first, current, intent):
-    if current == first.after:
+    if _same_board_facts(current, first.after):
         return True
     # 旧版对账可能已核实第一步的移动，但漏记了待上场卡或未移动的原位后台卡。
     # 当前整盘已逐卡对上原换人意图。仅允许旧回执漏记这些原位未变卡，其余字段须完全一致。
@@ -935,26 +968,19 @@ class Executor:
         positions[spare] = dict(positions.pop(outgoing), slot=spare)
         current = state.facts()
         if first.reason == "recover:transfer":
-            # 仅接受刚才已核实的原位→备席快照；补偿输入仍由原有整局恢复入口授权。
+            # 仅接受刚才已核实的原位→备席快照（忽略跨槽位装备图标计数抖动）；补偿输入仍由原有整局恢复入口授权。
             confirmed = next((p for p in first.after["pieces"] if p["slot"] == spare), None)
-            if not confirmed or current != first.after:
+            if not confirmed or not _same_board_facts(current, first.after):
                 return "unknown"
             positions[spare] = confirmed
         if (len(positions) != len(current["pieces"])
-                or positions != {p["slot"]: p for p in current["pieces"]}
+                or not _same_card_map(positions.values(), current["pieces"])
                 or not _matches_swap_receipt(first, current, intent)):
             return "unknown"
         rollback = self._step(Op("mv", (spare, outgoing)), state, intent["turn"], 0, 0)
         restored = rollback.state.facts()
-        if first.reason == "recover:transfer":
-            # 原图标不可读，按中间两次核验的件数检查回滚，不能忽略装备的实际变化。
-            returned = next((p for p in restored["pieces"] if p["slot"] == outgoing), None)
-            old = expected[outgoing]
-            if not returned or returned["gear"] != confirmed["gear"] or returned["equipment"] not in ([], old["equipment"]):
-                return "unknown"
-            expected[outgoing] = dict(old, gear=confirmed["gear"], equipment=returned["equipment"])
         if (rollback.status != "verified" or restored["capacity"] != original["capacity"]
-                or {p["slot"]: p for p in restored["pieces"]} != expected
+                or not _same_card_map(restored["pieces"], expected.values())
                 or spare not in rollback.state.empty):
             return "unknown"
         self.journal.end_swap()

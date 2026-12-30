@@ -148,3 +148,60 @@ def test_recover_move_read_only_then_resume_rolls_back_once(db):
     assert rt.recover()=="unknown" and not game.inputs and not db.pending() and db.interrupted_swap()
     assert rt.recover(rollback_swap=True)=="rolled_back"
     assert game.inputs==[{"mv":["B8","R5"]}] and not db.interrupted_swap()
+
+
+@pytest.mark.parametrize("enabled,marker,accepted", [
+    (False, "neon_medium_submit_only", False),
+    (True, "neon_medium_submit_only", True),
+    (True, "helium", False),
+    (True, "neon_low", False),
+    (True, None, False),
+])
+def test_submit_only_requires_explicit_opt_in(monkeypatch, enabled, marker, accepted):
+    monkeypatch.setenv("M7A_ADVISOR_ALLOW_SUBMIT_ONLY", "1" if enabled else "0")
+    monkeypatch.setattr(transport, "exchange", lambda *a, **k: {"ok": True, "model": marker})
+    def ask():
+        return transport.SocketAdvisor("stub").exchange({"kind": "advise"}, deadline=10, check=lambda: None)
+    if accepted:
+        assert ask()["model"] == marker
+    else:
+        with pytest.raises(AdvisorError):
+            ask()
+
+
+def test_turn980_invalid_craft_reasks_without_replaying_any_prefix(db):
+    game = Game()
+    def malformed(req):
+        assert not game.inputs
+        return {"ok": True, "format_issue": "craft_target:0", "model": "neon_medium"}
+    advisor = Advisor(malformed, [{"b": 1}])
+    assert runtime(game, advisor, db).step().status == "verified"
+    first, retry = advisor.requests
+    assert first["req_id"] != retry["req_id"] and retry["turn"] > first["turn"]
+    assert retry["session_epoch"] == first["session_epoch"]
+    assert retry["timeout_sec"] <= first["timeout_sec"]
+    assert "ops[0]" in retry["prompt"] and "目标格位" in retry["prompt"]
+    assert game.inputs == [{"b": 1}]
+    assert [r.turn for r in db.history("match", game.state.stage)] == [retry["turn"]]
+
+
+@pytest.mark.parametrize("issue", ["json", "s:1", "unavailable:0", "terminal:2", "duplicate:1"])
+def test_protocol_retry_bounded_and_atomic(db, issue):
+    game = Game()
+    def malformed(req):
+        return {"ok": True, "format_issue": issue, "model": "neon_medium"}
+    advisor = Advisor(malformed, malformed)
+    from tasks.weekly.currency_advisor import InvalidPlan
+    with pytest.raises(InvalidPlan):
+        runtime(game, advisor, db).step()
+    assert len(advisor.requests) == 2
+    assert not game.inputs and not db.history("match", game.state.stage)
+
+
+@pytest.mark.parametrize("issue", ["craft_target:32", "inject:1", "raw text", 42])
+def test_untrusted_diagnostics_never_enter_prompt(db, issue):
+    game = Game()
+    advisor = Advisor(lambda req: {"ok": True, "format_issue": issue, "model": "neon_medium"})
+    with pytest.raises(AdvisorError):
+        runtime(game, advisor, db).step()
+    assert len(advisor.requests) == 1 and not game.inputs

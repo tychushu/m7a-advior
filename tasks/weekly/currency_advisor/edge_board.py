@@ -229,9 +229,10 @@ def _detail(io, frame, slot, *, scanning=False):
             return
         polls += 1
         try:
+            e1, e2 = f.card_equipment(slot), frame.card_equipment(slot)
             unchanged = (f.page == ui.Page.BOARD and not f.halo_preview() and same_target(f)
                          and f.card_stars(slot, separate_glow=True) == frame.card_stars(slot, separate_glow=True)
-                         and f.card_equipment(slot) == frame.card_equipment(slot))
+                         and (e1 is None or e2 is None or e1 == e2))
         except (UnstableFrame, KeyError, ValueError):
             unchanged = False
         if not unchanged:

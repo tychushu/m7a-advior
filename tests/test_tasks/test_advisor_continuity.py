@@ -251,7 +251,7 @@ def test_equipped_rescan_checks_only_changed_slot(db, monkeypatch):
 
 
 @pytest.mark.parametrize("states,expected", [(("visible",), False), (("hidden", "visible"), True),
-                                              (("hidden",) * 4, None), (("unknown",), None)])
+                                              (("hidden",) * 7, None), (("unknown",), None)])
 def test_slow_park_rechecks_visibility_without_game_input(monkeypatch, states, expected):
     from types import SimpleNamespace
     from unittest.mock import Mock
@@ -269,6 +269,9 @@ def test_slow_park_rechecks_visibility_without_game_input(monkeypatch, states, e
         assert command == "Page.bringToFront"
 
     monkeypatch.setattr(edge_input.time, "sleep", lambda seconds: None)
+    osascript_calls = []
+    monkeypatch.setattr(edge_input.subprocess, "run",
+                        lambda args, **kw: osascript_calls.append((args, kw)) or SimpleNamespace(returncode=0))
     device = edge_input.CdpInput(SimpleNamespace(execute_cdp_cmd=send), Mock())
     if expected is None:
         with pytest.raises(AdvisorError):
@@ -277,6 +280,58 @@ def test_slow_park_rechecks_visibility_without_game_input(monkeypatch, states, e
         assert device.recover_hidden_tab(lambda: None) is expected
     assert calls.count("Page.bringToFront") == int(states[0] == "hidden")
     assert ("Page.getLayoutMetrics" in calls) is (expected is True)
+
+
+def test_hidden_recovery_activates_macos_window_only_after_bring_to_front_fails(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from tasks.weekly.currency_advisor import edge_input
+
+    monkeypatch.setattr(edge_input.sys, "platform", "darwin")
+    monkeypatch.setattr(edge_input.time, "sleep", lambda seconds: None)
+    states = iter(("hidden", "hidden", "hidden", "hidden", "visible"))
+    calls, runs = [], []
+
+    def send(command, args):
+        calls.append(command)
+        if command == "Runtime.evaluate":
+            return {"result": {"value": next(states)}}
+        if command == "Page.getLayoutMetrics":
+            return {"cssVisualViewport": dict(clientWidth=1920, clientHeight=1080, scale=1, offsetX=0, offsetY=0)}
+        assert command == "Page.bringToFront"
+
+    def fake_run(args, **kw):
+        runs.append((args, kw))
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(edge_input.subprocess, "run", fake_run)
+    device = edge_input.CdpInput(SimpleNamespace(execute_cdp_cmd=send), Mock())
+    assert device.recover_hidden_tab(lambda: None) is True
+    assert calls.count("Page.bringToFront") == 1
+    assert len(runs) == 1 and runs[0][0][0] == "osascript" and runs[0][1].get("timeout")
+    assert runs[0][1].get("shell") is None
+    assert "Microsoft Edge" in runs[0][0][-1]
+
+
+def test_hidden_recovery_non_macos_does_not_invoke_osascript(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from tasks.weekly.currency_advisor import AdvisorError, edge_input
+
+    monkeypatch.setattr(edge_input.sys, "platform", "linux")
+    monkeypatch.setattr(edge_input.time, "sleep", lambda seconds: None)
+    states = iter(("hidden",) * 7)
+    monkeypatch.setattr(edge_input.subprocess, "run",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("non-macOS must not call osascript")))
+
+    def send(command, args):
+        if command == "Runtime.evaluate":
+            return {"result": {"value": next(states)}}
+        return {}
+
+    device = edge_input.CdpInput(SimpleNamespace(execute_cdp_cmd=send), Mock())
+    with pytest.raises(AdvisorError, match="Edge 游戏标签仍处于后台"):
+        device.recover_hidden_tab(lambda: None)
 
 
 def test_terminal_second_opinion_can_change_plan_and_clear_old_replan(db):

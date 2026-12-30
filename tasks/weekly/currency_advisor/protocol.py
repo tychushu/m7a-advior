@@ -66,7 +66,9 @@ def request(snapshot: Snapshot, *, turn: int, epoch: int, timeout: float, scene:
     if not 0 < timeout <= 120:
         raise AdvisorError("场景或超时参数无效")
     if correction:
-        prompt = f"V4 t={turn}。仅修正上一条回复的错误后重发完整决策：{correction}"
+        prompt = (f"V4 t={turn}。上一份计划未执行。{correction}。依据上次观测重新决策，"
+                  f"只用 allowed={','.join(snapshot.allowed)}，只回含 t,ms,rg,ops 的完整 JSON，t 必须为 {turn}。"
+                  "不猜格位，无法确认的动作请省略。")
     else:
         fields = dict(snapshot.public_facts() if state is None else state)
 
@@ -243,6 +245,34 @@ def valid_arg(code, arg):
     return False
 
 
+FORMAT_REASONS = {
+    "json": "无法解析为单个 JSON 对象，请检查双引号、括号和逗号，勿附说明",
+    "turn": "t 必须为本轮整数编号", "fields": "顶层必须且只能有 t,ms,rg,ops",
+    "ms": "ms 必须是 0 到 999 的整数", "rg": "rg 必须是 0 到 999 的整数",
+    "ops": "ops 必须为至多 32 项的数组", "entry": "每项必须是只含一个动作的对象",
+    "unavailable": "动作不在 allowed 内", "duplicate": "买卖列或升级动作重复",
+    "terminal": "刷新与出战只能选一个且只写一次", "exclusive": "选取、重选或跳过必须单独下发",
+    "craft_target": "craft 缺少第3项目标格位。必须写成 [材料甲,材料乙,目标格位]，先买再合成，刷新或出战置尾",
+    "craft": "craft 须为 [材料甲,材料乙,目标格位]，材料名和格位均为字符串",
+    "eq": "eq 须为 [装备名,目标格位]", "use": "use 须为 [工具名,目标格位]，冶金炉指定唯一物品名",
+    "mv": "mv 须为两个不同格位组成的数组", "swap": "swap 须为两个不同格位组成的数组",
+    "b": "b 须为商店原列号整数 1 到 5", "s": "s 须为备席编号整数，不要用数组或槽名",
+    "xp": "xp 须为目标等级整数 1 到 10", "rf": "rf 须为数组，首项为 1 到 30 的整数，后接至多 16 个目标名",
+    "fight": "fight 的值须为 true", "skip": "skip 的值须为 true",
+    "pick": "pick 须为选项序号整数 1 到 16", "reroll": "reroll 仅允许 left、right 或 all",
+}
+
+
+def format_error(issue):
+    # Only local wording enters the correction prompt.
+    if not isinstance(issue, str) or not re.fullmatch(r"[a-z_]{1,20}(?::[0-9]{1,2})?", issue):
+        raise AdvisorError("无效的协议错误标记")
+    code, _, index = issue.partition(":")
+    if code not in FORMAT_REASONS or (index and int(index) >= 32):
+        raise AdvisorError("未知协议错误或动作序号越界")
+    return InvalidPlan(f"ops[{index}]" if index else "decision", FORMAT_REASONS[code])
+
+
 def parse_decision(value: object, snapshot: Snapshot, turn: int) -> Advice:
     if not isinstance(value, dict) or value.keys() != {"t", "ms", "rg", "ops"}:
         raise InvalidPlan("decision", "必须只含 t,ms,rg,ops")
@@ -262,8 +292,11 @@ def parse_decision(value: object, snapshot: Snapshot, turn: int) -> Advice:
         code, arg = next(iter(entry.items()))
         if code == "s" and code in snapshot.allowed and not valid_arg(code, arg):
             raise InvalidPlan(field, 's 须为整数备席编号，如{"s":4}，不要使用数组或槽名')
-        if code not in snapshot.allowed or not valid_arg(code, arg):
-            raise InvalidPlan(field, "动作未开放或参数错误")
+        if code not in snapshot.allowed:
+            raise InvalidPlan(field, FORMAT_REASONS["unavailable"])
+        if not valid_arg(code, arg):
+            key = "craft_target" if code == "craft" and isinstance(arg, list) and len(arg) == 2 else code
+            raise InvalidPlan(field, FORMAT_REASONS.get(key, "参数错误"))
         op = Op(code, tuple(arg) if isinstance(arg, list) else arg)
         if code == "pick" and arg > len(snapshot.choices):
             raise InvalidPlan(field, "选项不存在")

@@ -590,6 +590,127 @@ def test_svarog_swap_second_step_recovers_and_clears_swap(journal, outgoing_slot
         assert not game.inputs and not journal.pending() and not journal.interrupted_swap()
 
 
+def test_move_receipt_gear_unreadable_with_portrait():
+    portrait = "ab" * 32
+    old = dict(slot="R5", name="赛飞儿", stars=2, gear=None, equipment=["未知成品"], portrait=portrait)
+    for src, dst, before_gear, after_gear, expected in [
+        ("B8", "R5", 1, None, "verified"),
+        ("R5", "B8", None, 1, "verified"),
+        ("B8", "R5", 1, 2, "unknown"),
+        ("B8", "R5", 0, 1, "unknown"),
+        ("B8", "R5", 1, 1, "verified"),
+    ]:
+        op = Op("mv", (src, dst))
+        before = {"page": "BOARD", "stage": "3-5", "capacity": (8, 9) if src.startswith("B") else (9, 9),
+                  "pieces": [dict(old, slot=src, gear=before_gear)]}
+        after = board(page="BOARD", stage="3-5",
+                      capacity=(9, 9) if dst.startswith("R") else (8, 9),
+                      empty=(src, "B9"),
+                      pieces=(Piece(dst, "赛飞儿", 2, after_gear, "R",
+                                    equipment=("未知成品",) if after_gear is None else (), portrait=portrait),))
+        assert move_receipt(op, before, after) == expected
+        other = replace(after.pieces[0], portrait="12" * 32)
+        assert move_receipt(op, before, replace(after, pieces=(other,))) == "unknown"
+
+
+def test_mv_step_receipt_converges_with_gear_alternating(journal):
+    from tasks.weekly.currency_advisor.observation import PartialObservation
+
+    class AlternatingGame(Game):
+        def __init__(self, **kw):
+            super().__init__(**kw)
+            self.moved = False
+            self.calls = 0
+
+        def dispatch(self, op, before, check):
+            super().dispatch(op, before, check)
+            self.moved = True
+            self.state = replace(self.state, capacity=(9, 9))
+            self._piece = next(p for p in self.state.pieces if p.slot == "R5")
+
+        def read_receipt(self, op, before):
+            state = self.read()
+            if self.moved:
+                self.calls += 1
+                gear = None if self.calls % 2 else 1
+                unit = replace(self._piece, gear=gear)
+                state = replace(state, pieces=tuple(u if u.slot != "R5" else unit for u in state.pieces))
+            return PartialObservation(state, tier=1)
+
+    piece = Piece("B8", "赛飞儿", 2, 1, "R", equipment=("未知成品",), cost=3, portrait="ab" * 32)
+    game = AlternatingGame(capacity=(8, 9), pieces=(piece,), empty=("R5", "B9"),
+                           occupied=(("bench", 8, 2, 1),))
+    run = runtime(game, Advisor([{"mv": ["B8", "R5"]}]), journal, wait=Wait(0, 0, 8))
+    result = run.step()
+    assert result.status == "verified"
+    assert game.calls >= 2 and not journal.pending()  # 前两帧 gear 分别为 None/1 也能收敛
+
+
+@pytest.mark.parametrize("reason", ["recover", "recover:transfer"])
+def test_restore_swap_clears_intent_with_cross_slot_gear_drift(journal, reason):
+    portrait_r5, portrait_b3 = "ab" * 32, "cd" * 32
+    r5 = Piece("R5", "赛飞儿", 2, None, "R", equipment=("未知成品",), cost=3, portrait=portrait_r5)
+    b3 = Piece("B3", "星期日", 1, 0, "FR", cost=2, portrait=portrait_b3)
+    initial = Game(stage="3-5", capacity=(9, 9), pieces=(r5, b3), empty=("B8", "B9"),
+                   occupied=(("back", 5, 2, None), ("bench", 3, 1, 0)), gold=3).state
+    journal.begin_swap(dict(match="match", stage="3-5", turn=898, before=initial.facts(),
+                           incoming="B3", outgoing="R5", spare="B8"))
+    moved_b8 = replace(r5, slot="B8", gear=1, equipment=())
+    mid = replace(initial, capacity=(8, 9), empty=("R5", "B9"),
+                  occupied=(("bench", 8, 2, 1), ("bench", 3, 1, 0)),
+                  pieces=(moved_b8, b3))
+    tx = journal.plan("match", "3-5", 898, {"mv": ["R5", "B8"]}, initial.facts())
+    journal.transition(tx, "attempted")
+    journal.transition(tx, "verified", after=mid.facts(), reason=reason)
+
+    game = Game(stage="3-5", capacity=(8, 9), pieces=(moved_b8, b3), empty=("R5", "B9"),
+                occupied=(("bench", 8, 2, 1), ("bench", 3, 1, 0)), gold=3)
+    game.state = mid
+
+    def rollback(op, before, check):
+        check()
+        game.inputs.append(op.wire())
+        returned = replace(moved_b8, slot="R5", gear=None, equipment=("未知成品",))
+        game.state = replace(before, capacity=(9, 9), empty=("B8", "B9"),
+                             occupied=(("back", 5, 2, None), ("bench", 3, 1, 0)),
+                             pieces=(returned, b3))
+
+    game.dispatch = rollback
+    run = runtime(game, Advisor([]), journal)
+    outcome = run.recover(rollback_swap=True)
+    assert outcome == "rolled_back"
+    assert game.inputs == [{"mv": ["B8", "R5"]}]
+    assert not journal.pending() and not journal.interrupted_swap()
+
+
+def test_restore_swap_rejects_wrong_returned_portrait_after_rollback(journal):
+    portrait = "ab" * 32
+    r5 = Piece("R5", "赛飞儿", 2, None, "R", equipment=("未知成品",), cost=3, portrait=portrait)
+    b3 = Piece("B3", "星期日", 1, 0, "FR", cost=2, portrait="cd" * 32)
+    initial = Game(stage="3-5", capacity=(9, 9), pieces=(r5, b3), empty=("B8", "B9"), gold=3).state
+    journal.begin_swap(dict(match="match", stage="3-5", turn=898, before=initial.facts(),
+                           incoming="B3", outgoing="R5", spare="B8"))
+    moved_b8 = replace(r5, slot="B8", gear=1, equipment=())
+    mid = replace(initial, capacity=(8, 9), empty=("R5", "B9"), pieces=(moved_b8, b3))
+    tx = journal.plan("match", "3-5", 898, {"mv": ["R5", "B8"]}, initial.facts())
+    journal.transition(tx, "attempted")
+    journal.transition(tx, "verified", after=mid.facts(), reason="recover:transfer")
+
+    game = Game(stage="3-5", capacity=(8, 9), pieces=(moved_b8, b3), empty=("R5", "B9"), gold=3)
+    game.state = mid
+
+    def bad_rollback(op, before, check):
+        game.inputs.append(op.wire())
+        other = replace(moved_b8, slot="R5", gear=None, portrait="12" * 32)
+        game.state = replace(before, capacity=(9, 9), empty=("B8", "B9"), pieces=(other, b3))
+
+    game.dispatch = bad_rollback
+    run = runtime(game, Advisor([]), journal)
+    with pytest.raises(AdvisorError, match="回执不明"):
+        run.recover(rollback_swap=True)
+    assert journal.interrupted_swap() is not None
+
+
 def test_swap_waits_for_matching_population(journal):
     game = Game()
     send = game.dispatch

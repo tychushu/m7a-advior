@@ -450,8 +450,8 @@ function loadAdvisorPage() {
     window:{__gfParseAdvice:require("../extension/advice.js"),getSelection:()=>({removeAllRanges(){},addRange(){}})},
     location:{pathname:"/app/original"},
     document:{
-      querySelector:s=>s==="rich-textarea .ql-editor"?ed:s==="button.send-button"?send:null,
-      querySelectorAll:s=>s.startsWith("button,")?[page.model]:s.startsWith('[role="menuitem"]')?page.options:s.startsWith("user-query,")?page.queries:s.startsWith("model-response,")?page.replies:s==="uploader-file-preview"?page.attachments:[],
+      querySelector:s=>s==="[data-chat-scrollport]"?page.virtual:s==="rich-textarea .ql-editor"?ed:s==="button.send-button"?send:null,
+      querySelectorAll:s=>s.includes("latest-turn-exchange")?(page.virtual?[page.virtual]:[]):s.includes("bard-mode-menu-button")?(page.virtual?[page.model]:[]):s.startsWith("button,")?[page.model]:s.startsWith('[role="menuitem"]')?page.options:s.startsWith("user-query,")?page.queries:s.startsWith("model-response,")?page.replies:s==="uploader-file-preview"?page.attachments:[],
       createElement:()=>({dataset:{},style:{},textContent:""}), documentElement:{append(node){page.notice=node;}},
       createRange:()=>({selectNodeContents(){},collapse(){}}),
     },
@@ -482,6 +482,46 @@ async function testContent() {
     await p.receive(ask);
     assert.strictEqual(p.clicks,1);
     assert.strictEqual(p.model.innerText,"Neon Medium");
+    passed++;
+  }
+  for (const outcome of ["ok","low","helium","wrong","generating","badcraft"]) {
+    const p=loadAdvisorPage();
+    p.model.innerText="Neon";
+    p.model.getAttribute=k=>k==="aria-label"?"Selected model: Neon Medium":null;
+    const q={textContent:"[SR-ADV-"+"a".repeat(32)+"] V4货币战争备战 t=976。"};
+    const body=makeMessageNode('{"t":976,"ms":0,"rg":0,"ops":[]}');
+    let id="previous", settled=true;
+    body.getAttribute=()=>id;
+    body.cloneNode=()=>body;
+    body.querySelector=()=>null;
+    q.querySelector=()=>q;
+    q.nextElementSibling={querySelector:()=>body,getAttribute:k=>k==="data-test-id"?"model-response":settled?"settled":"streaming"};
+    p.virtual={querySelector:()=>q};
+    p.queries.push(q);
+    await p.receive({kind:"start",mode:"advisor",externalKnowledge:true});
+    assert.strictEqual(p.editor.innerText,"");
+    await p.receive({...ask,turn:977,state:{allowed:["rf","craft"]}});
+    assert.strictEqual(p.clicks,1);
+    // Same virtual sections, new content, and unrelated rows loaded by scrolling.
+    p.queries.push({}, {});
+    q.textContent=outcome==="wrong"?"[SR-ADV-other] prep":"[SR-ADV-r1] prep";
+    body.textContent=body.innerText='{"t":977,"ms":2,"rg":0,"ops":[{"rf":[1]}]}';
+    if (outcome==="badcraft") body.textContent=body.innerText=JSON.stringify({t:977,ms:0,rg:0,ops:[{craft:["甲","乙"]}]});
+    id="new"; settled=outcome!=="generating";
+    if (outcome==="low") p.model.getAttribute=()=>"Selected model: Neon Low";
+    if (outcome==="helium") {p.model.innerText="Helium";p.model.getAttribute=()=>null;}
+    p.tick(); p.clock+=1500; p.tick();
+    if (["wrong","generating"].includes(outcome)) assert.strictEqual(p.sent.length,0);
+    else if (outcome==="badcraft") {
+      assert.strictEqual(p.sent.at(-1).error,"advisor_format:craft_target:0");
+      assert.strictEqual(p.sent.at(-1).model,"neon_medium");
+      assert.ok(!p.sent.at(-1).decision);
+    }
+    else if (outcome==="helium") assert.strictEqual(p.sent.at(-1).error,"advisor_model_changed");
+    else {
+      assert.strictEqual(p.sent.at(-1).model,outcome==="ok"?"neon_medium":"neon_medium_submit_only");
+      assert.strictEqual(p.sent.at(-1).decision.t,977);
+    }
     passed++;
   }
   for (const drift of [false,true]) {

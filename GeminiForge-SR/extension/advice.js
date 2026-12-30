@@ -109,7 +109,41 @@
     return null;
   }
 
-  const api = { pick, check, checkV4, parseAdviceV4, parseObject, strip, validateAdvice };
+  // Return only bounded protocol labels, never model-supplied text or executable steps.
+  function diagnose(raw, turn, allowed) {
+    const value=parseObject(raw);
+    if (!value) return "json";
+    if (Number.isSafeInteger(value.t) && value.t!==turn) return null;
+    if (!Number.isSafeInteger(value.t)) return "turn";
+    if (Object.keys(value).length!==4 || !["ms","rg","ops"].every(k=>Object.hasOwn(value,k))) return "fields";
+    for (const k of ["ms","rg"])
+      if (!Number.isInteger(value[k]) || value[k]<0 || value[k]>999) return k;
+    if (!Array.isArray(value.ops) || value.ops.length>32) return "ops";
+    const seen=new Set();
+    let terminal=false;
+    for (const [i,op] of value.ops.entries()) {
+      if (!isPlainObject(op) || Object.keys(op).length!==1) return "entry:"+i;
+      const k=Object.keys(op)[0];
+      if (!Array.isArray(allowed) || !allowed.includes(k)) return "unavailable:"+i;
+      if (!checkV4({...value,ops:[op]},turn,allowed)) {
+        if (k==="craft" && Array.isArray(op[k]) && op[k].length===2) return "craft_target:"+i;
+        return k+":"+i;
+      }
+      if (["pick","skip","reroll"].includes(k) && value.ops.length!==1) return "exclusive:"+i;
+      if (["fight","rf"].includes(k)) {
+        if (terminal) return "terminal:"+i;
+        terminal=true;
+      }
+      if (["s","b","xp"].includes(k)) {
+        const key=k==="xp"?k:k+op[k];
+        if (seen.has(key)) return "duplicate:"+i;
+        seen.add(key);
+      }
+    }
+    return "fields";
+  }
+
+  const api = { diagnose, pick, check, checkV4, parseAdviceV4, parseObject, strip, validateAdvice };
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.__gfParseAdvice = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);

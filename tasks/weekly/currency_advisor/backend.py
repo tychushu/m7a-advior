@@ -110,6 +110,15 @@ def economic_receipt(op: Op, before: dict, after: Snapshot) -> Outcome:
     return "unknown"
 
 
+def _portrait_close(left, right) -> bool:
+    if not left or not right:
+        return False
+    try:
+        return (int(left, 16) ^ int(right, 16)).bit_count() <= 24
+    except ValueError:
+        return left == right
+
+
 def move_receipt(op: Op, before: dict, after: Snapshot) -> Outcome:
     src, dst = op.arg
     if after.stage != before["stage"] or after.page != before["page"]:
@@ -120,7 +129,11 @@ def move_receipt(op: Op, before: dict, after: Snapshot) -> Outcome:
         return "unknown"
     old = next((u for u in before["pieces"] if u["slot"] == src), None)
     now = next((u for u in after.pieces if u.slot == dst), None)
-    if (old and now and src in after.empty
-            and (now.name, now.stars, now.gear) == (old["name"], old["stars"], old["gear"])):
-        return "verified"
-    return "unknown"
+    if not (old and now and src in after.empty
+            and (now.name, now.stars) == (old["name"], old["stars"])):
+        return "unknown"
+    # 装备图标计数 None 表示未读出（跨区常见），有肖像佐证时不作为身份冲突；双方都读到时须一致。
+    gear_ok = old["gear"] is None or now.gear is None or old["gear"] == now.gear
+    if old.get("portrait") and now.portrait:
+        return "verified" if (_portrait_close(old["portrait"], now.portrait) and gear_ok) else "unknown"
+    return "verified" if (now.gear is not None and now.gear == old["gear"]) else "unknown"

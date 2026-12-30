@@ -17,11 +17,30 @@
   }
 
   // ------------------------------------------------------------ Gemini page
-  const editor = () => $("rich-textarea .ql-editor")
+  const editor = () => $('[data-test-id="prompt-input"][contenteditable="true"]') || $("rich-textarea .ql-editor")
     || $('div[contenteditable="true"][role="textbox"]')
     || $('rich-textarea div[contenteditable="true"]');
   const queriesOnPage = () => $$('user-query, section.user-query, section[data-testid="user-query"], section[data-test-id="user-query"], section[data-message-author-role="user-query"]');
   const responses = () => $$('model-response, section.model-response, section[data-testid="model-response"], section[data-test-id="model-response"], section[data-message-author-role="model-response"]');
+  // A virtual list recycles sections. Only accept the latest matched request/reply pair.
+  function latestExchange() {
+    const latest=$$('[data-testid="latest-turn-exchange"]');
+    if (latest.length!==1) return null;
+    const q=latest[0].querySelector('section[data-test-id="user-query"]');
+    const r=q?.nextElementSibling;
+    const body=r?.querySelector('[data-model-response-turn-id]');
+    if (!q || r?.getAttribute("data-test-id")!=="model-response" ||
+        r.getAttribute("data-turn-status")!=="settled" || !body?.getAttribute("data-model-response-turn-id")) return null;
+    return {query:q.querySelector('[data-testid="user-prompt-content"]')?.textContent?.trim()||"",
+      reply:body, id:body.getAttribute("data-model-response-turn-id")};
+  }
+  function knownAdvisorThread(pair) {
+    const m=pair?.query.match(/^\[SR-ADV-[a-f0-9]{32}\]\s*V4[^\n]*?\bt=(\d+)[。.\s]/i);
+    if (!m) return false;
+    const answer=window.__gfParseAdvice?.parseObject(messageText(pair.reply));
+    return answer?.t===Number(m[1]) && Array.isArray(answer.ops) &&
+      Number.isInteger(answer.ms) && Number.isInteger(answer.rg);
+  }
   const form = () => editor()?.closest("form, input-area-v2, input-container");
   const buttons = () => [...(form()?.querySelectorAll("button") || [])];
   const stopButton = () =>
@@ -30,12 +49,23 @@
   const visibleControl = el => el?.getClientRects?.().length && !el.disabled &&
     el.getAttribute("aria-disabled")!=="true" && el.getAttribute("aria-hidden")!=="true";
   function modelLabel(el) {
-    const text=(el.innerText||"").trim() || el.getAttribute("aria-label") || el.title || "";
+    const aria=(el.getAttribute("aria-label")||"").trim();
+    const selected=aria.match(/^Selected model:\s*(Neon|Helium)(?:\s+(Low|Medium|High|Fast|Extra High))?$/i);
+    const text=(el.innerText||"").trim() || aria || el.title || "";
+    if (selected) {
+      const family=selected[1].toLowerCase(), level=selected[2]?.toLowerCase();
+      const shown=text.match(/^(neon|helium)(?:\s+(low|medium|high|fast|extra high))?\b/i);
+      if (shown && (shown[1].toLowerCase()!==family || (level && shown[2] && shown[2].toLowerCase()!==level))) return "conflict";
+      return family+(level?" "+level:"");
+    }
     return text.toLowerCase().replace(/keyboard_arrow_down|arrow_drop_down|expand_more|check_circle/g," ")
       .replace(/[▾▼⌄✓·]/g," ").replace(/\s+/g," ").trim();
   }
   const modelTarget = "neon medium";
   function modelButton() {
+    const primary=$$('button[data-test-id="bard-mode-menu-button"],button[aria-label^="Selected model:"]')
+      .filter(el=>el.getClientRects().length && !el.closest("article, [role=menu], [role=dialog]"));
+    if (primary.length) return primary.length===1 ? primary[0] : null;
     const candidates=$$('button, [role="button"]').filter(el=>el.getClientRects?.().length &&
       el.getAttribute("aria-hidden")!=="true" &&
       !el.closest('user-query, model-response, [role="menu"], [role="listbox"], [role="dialog"]') &&
@@ -50,47 +80,84 @@
     return $$('[role="menuitem"],[role="menuitemradio"],[role="option"],[role="radio"],[role="menu"] button,[role="listbox"] button,.cdk-overlay-pane button')
       .filter(el=>visibleControl(el) && !el.closest('model-response, user-query'));
   }
+  const optionFirstLine = el => (el.innerText || "").trim().split("\n")[0].trim().toLowerCase();
+  const isThinkingRow = el => {
+    const text = (el.innerText || "").trim();
+    return modelLabel(el).startsWith("thinking level") || /^思考(程度|级别|等级)/.test(text);
+  };
+  const modelMenuOpen = () => modelOptions().some(el => isThinkingRow(el) ||
+    modelLabel(el)===modelTarget || modelLabel(el)==="neon" || modelLabel(el).endsWith(" neon"));
+  function findMediumOption() {
+    const m = modelOptions().filter(el => !isThinkingRow(el) &&
+      (modelLabel(el)==="medium" || optionFirstLine(el)==="medium" || optionFirstLine(el)==="中等"));
+    return m.length===1 ? m[0] : null;
+  }
+  async function openThinkingSubmenu(safe) {
+    if (findMediumOption()) return true;
+    const rows = modelOptions().filter(isThinkingRow);
+    if (rows.length!==1 || !visibleControl(rows[0])) return false;
+    try { rows[0].dispatchEvent(new MouseEvent("mouseover", {bubbles:true})); } catch {}
+    rows[0].click();
+    for (let poll=0;poll<10;poll++) {
+      await sleep(100);
+      if (!safe()) return false;
+      if (findMediumOption()) return true;
+    }
+    return false;
+  }
   async function selectNeon(safe) {
     for (let pass=0;pass<2;pass++) {
       const button=modelButton();
-      if (!button || !safe()) return false;
-      if (modelLabel(button)===modelTarget) return true;
-      if (!visibleControl(button)) return false;
-      if (pass===0 || !modelOptions().some(el=>modelLabel(el)==="medium")) button.click();
-      let choice=null;
-      for (let poll=0;poll<12&&!choice;poll++) {
-        await sleep(120);
+      if (!button || !safe() || !visibleControl(button)) return false;
+      if (currentModel()===modelTarget) return true;
+      if (!modelMenuOpen()) button.click();
+      for (let poll=0;poll<10 && !modelMenuOpen();poll++) {
+        await sleep(100);
         if (!safe()) return false;
-        const options=modelOptions();
-        const matching=label=>options.filter(el=>modelLabel(el)===label ||
-          el.innerText?.trim().split("\n")[0].trim().toLowerCase()===label);
-        const direct=matching(modelTarget);
-        if (direct.length>1) return false;
-        const secondary=matching(modelLabel(button).startsWith("neon") ? "medium" : "neon");
-        choice=direct[0] || (secondary.length===1 ? secondary[0] : null);
       }
-      if (!choice || !safe() || !visibleControl(choice)) return false;
-      choice.click();
-      if (modelLabel(choice)==="neon") {
-        for (let poll=0;poll<5;poll++) {
-          await sleep(120);
+      if (!modelMenuOpen()) continue;
+      const activeFamily = modelButton();
+      if (activeFamily && !modelLabel(activeFamily).startsWith("neon")) {
+        const family = modelOptions().filter(el => !isThinkingRow(el) &&
+          (modelLabel(el)==="neon" || modelLabel(el).endsWith(" neon")));
+        if (family.length===1 && visibleControl(family[0])) {
+          family[0].click();
+          await sleep(150);
           if (!safe()) return false;
           if (currentModel()===modelTarget) return true;
-          const medium=modelOptions().filter(el=>modelLabel(el)==="medium");
-          if (medium.length===1) { medium[0].click(); break; }
+          if (findMediumOption()) {
+            findMediumOption().click();
+            await sleep(150);
+            return !!safe() && currentModel()===modelTarget;
+          }
+          const reopened = modelButton();
+          if (reopened && currentModel()!==modelTarget && !modelMenuOpen()) reopened.click();
+          for (let poll=0;poll<10 && !modelMenuOpen();poll++) {
+            await sleep(100);
+            if (!safe()) return false;
+          }
         }
+      }
+      // 新版菜单：模型族 Neon + Thinking level 子菜单 Medium；旧版单层 Neon Medium 作为回退
+      if (currentModel().startsWith("neon") && await openThinkingSubmenu(safe)) {
+        const medium = findMediumOption();
+        if (!medium || !safe() || !visibleControl(medium)) return false;
+        medium.click();
+      } else {
+        const direct = modelOptions().filter(el => modelLabel(el)===modelTarget);
+        if (direct.length!==1 || !safe() || !visibleControl(direct[0])) return false;
+        direct[0].click();
       }
       for (let poll=0;poll<12;poll++) {
         await sleep(120);
         if (!safe()) return false;
         if (currentModel()===modelTarget) return true;
-        if (currentModel().startsWith("neon") && pass===0 && poll>=3) break;
       }
     }
     return false;
   }
   function sendButton() {
-    return $("button.send-button") || $('button[aria-label*="Send message"]') ||
+    return $('button[data-test-id="send-button"]') || $('button[aria-label="Send"]') || $("button.send-button") || $('button[aria-label*="Send message"]') ||
       buttons().find(b=>/^(send|submit|傳送|发送|送信|보내기|전송)/i.test(b.ariaLabel||b.title||"") && b.getClientRects().length);
   }
   function uploadMenuButton() {
@@ -363,7 +430,7 @@
     // JSON arrived. Advisory rounds are independent of `turn`/`seq`.
     let advReq=null, advScene=null, advRounds=0, advStarted=0;
     let activeRequest=null, advReqEpoch=0, advTimeoutMs=50000, advGen=0;
-    let advProtoMeta=null;
+    let advProtoMeta=null, previousExchange=null;
     document.querySelectorAll("[data-gfsr-notice]").forEach(n=>n.remove());
     const notice=document.createElement("div");
     notice.dataset.gfsrNotice="1";
@@ -414,6 +481,7 @@
     port.onDisconnect.addListener(()=>halt("连接已关闭"));
     function arm(tag, scene=null) {
       const q=queriesOnPage(), r=responses();
+      previousExchange=latestExchange()?.id;
       baseline=r.length;queryCount=q.length;
       lastQueryNode=q.at(-1)||null;lastReplyNode=r.at(-1)||null;
       expected=tag;waiting=true;last="";lastBeat=Date.now();lastChange=Date.now();
@@ -444,18 +512,28 @@
       if (!waiting) return;
       if (advReq) {
         const observed=currentModel();
-        if (observed && observed!==modelTarget) advProtoMeta.drift=true;
+        if (observed && observed!==modelTarget) {
+          if (observed==="neon low" || observed==="neon") advProtoMeta.reset=true;
+          else advProtoMeta.drift=true;
+        }
       }
       if (resetStaleAdvise()) return;
       const queries=queriesOnPage(), replies=responses();
-      const qLast=queries.at(-1), rLast=replies.at(-1);
+      const qLast=queries.at(-1);
+      const virtual=advReq && ($('[data-chat-scrollport]') || $('[data-testid="latest-turn-exchange"]'));
+      const pair=virtual ? latestExchange() : null;
+      const rLast=virtual ? pair?.reply : replies.at(-1);
       if (waiting && stopButton() && Date.now()-lastBeat>=20000) {
         lastBeat=Date.now();
         try {port.postMessage({kind:"heartbeat"});} catch {}
       }
-      if (!qLast || !rLast || qLast===lastQueryNode || rLast===lastReplyNode) return;
-      if (queries.length>queryCount+1 || replies.length>baseline+1 ||
-          !qLast.textContent.includes(expected)) return halt("对话发生变化，请重新连接","stop");
+      if (virtual) {
+        if (!pair || pair.id===previousExchange || !pair.query.startsWith(expected+" ")) return;
+      } else {
+        if (!qLast || !rLast || qLast===lastQueryNode || rLast===lastReplyNode) return;
+        if (queries.length>queryCount+1 || replies.length>baseline+1 ||
+            !qLast.textContent.includes(expected)) return halt("对话发生变化，请重新连接","stop");
+      }
       const text=rLast.innerText.trim();
       const now=Date.now();
       if (!text || stopButton() || text!==last) {last=text;lastChange=now;return;}
@@ -471,24 +549,29 @@
         // bridge must see, because M7A would otherwise wait for its timeout.
         const reqId=advReq, reqEpoch=advReqEpoch, reqScene=advScene;
         const reqProtoMeta=advProtoMeta;
-        if (reqProtoMeta.drift || currentModel()!==modelTarget) {
+        const nowModel=currentModel();
+        const reset=!!(pair && reqProtoMeta.reset && ["neon","neon low",modelTarget].includes(nowModel));
+        if (reqProtoMeta.drift || (!reset && (reqProtoMeta.reset || nowModel!==modelTarget))) {
           clearAdviseWait();
           port.postMessage({kind:"advise_result",req_id:reqId,session_epoch:reqEpoch,error:"advisor_model_changed"});
           return status("模型已变化或不可确认，已丢弃本轮回复，请核对 Neon Medium");
         }
         const advice=parseAdvice(rLast, reqScene, reqProtoMeta);
         clearAdviseWait();
+        const model=reset?"neon_medium_submit_only":reqProtoMeta.switched?"neon_medium_restored":"neon_medium";
         if (!advice) {
-          const looksJson = text.includes('"ops"') || text.includes('"v"');
-          status("未收到有效的 V4 JSON 决策，请核对原对话的最新回复");
-          try {port.postMessage({kind:"advise_result",req_id:reqId,session_epoch:reqEpoch,
-            error:looksJson?"advisor_bad_json":"advisor_not_json"});} catch {}
+          const body=$("message-content",rLast)||rLast;
+          const raw=messageText(body).replace(/Gemini is AI and can make mistakes\.$/,"");
+          const issue=window.__gfParseAdvice?.diagnose?.(raw,reqProtoMeta.turn,reqProtoMeta.allowed);
+          status(issue?"顾问格式错误，已回传纠错原因":"回合不符或解析器不可用，已停止");
+          port.postMessage({kind:"advise_result",req_id:reqId,session_epoch:reqEpoch,
+            ...(issue?{model,error:"advisor_format:"+issue}:{error:"advisor_bad_json"})});
           return;
         }
         advRounds++;
-        status("顾问决策已回传");
+        status(reset?"提交时 Medium，提交后档位变化，生成模型未核实":"顾问决策已回传");
         try {port.postMessage({kind:"advise_result",req_id:reqId,session_epoch:reqEpoch,
-          decision:advice,rounds:advRounds,model:reqProtoMeta.switched?"neon_medium_restored":"neon_medium"});} catch {}
+          decision:advice,rounds:advRounds,model});} catch {}
         return;
       }
       const call=parseReply(rLast);
@@ -500,6 +583,17 @@
 
     port.onMessage.addListener(async msg=>{
       try {
+        if (msg.kind==="health_probe") {
+          const probeId=typeof msg.probe_id==="string" ? msg.probe_id : "";
+          let reason="ok", pageReady=true;
+          if (!current()) { pageReady=false; reason="page_changed"; }
+          else if (!editor()) { pageReady=false; reason="no_editor"; }
+          else if (stopButton()) { pageReady=false; reason="generating"; }
+          else if (draft()) { pageReady=false; reason=draft().startsWith("[SR-ADV-SETUP ") ? "draft_setup" : "draft"; }
+          else if (previews()) { pageReady=false; reason="attachments"; }
+          port.postMessage({kind:"page_health",probe_id:probeId,page_ready:pageReady,reason});
+          return;
+        }
         if (msg.kind==="cancel") {
           const owner=activeRequest;
           if (!owner || msg.req_id!==owner.id || msg.session_epoch!==owner.epoch) return;
@@ -638,7 +732,7 @@
           const stillUnsent = () => gen===advGen && current() && waiting && !stopButton() &&
             queriesOnPage().length===queryCount && canonical(draft())===canonical(text);
           await waitFor(() => !stillUnsent(), msg.image ? 3000 : 800, 250);
-          const maxRetries = msg.image ? 2 : 1;
+          const maxRetries = $('[data-chat-scrollport]') ? 0 : msg.image ? 2 : 1;
           for (let attempt = 0; attempt < maxRetries && stillUnsent(); attempt++) {
             const ed=editor();
             if (ed) {
@@ -697,6 +791,14 @@
             // A reconnect to the same visible, initialized chat needs no extra setup round.
             const prior=queriesOnPage().filter(q=>q.innerText?.includes("[SR-ADV-SETUP ")).at(-1);
             const normalizedSetup=text=>canonical(text.replace(/\d{4}-\d{2}-\d{2} \d{2}:\d{2}/g,""));
+            if (skipKnowledge && !prior && knownAdvisorThread(latestExchange()) && current() && !draft()) {
+              status("已根据最近的 V4 请求和同回合回复续接，未重复初始化");
+              startWatchers();
+              return;
+            }
+            if (!prior && $('[data-chat-scrollport]') && (queriesOnPage().length || /^\/app\/.+/.test(chat()))) {
+              return halt("已有虚拟对话，未确认顾问历史，不自动插入初始化草稿");
+            }
             if (skipKnowledge && prior?.innerText.includes("本对话已挂载 Notebook 外部知识库") &&
                 current() && sys.trim() && normalizedSetup(prior.innerText).includes(normalizedSetup(sys))) {
               status("已续接当前顾问对话");

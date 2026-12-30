@@ -117,6 +117,12 @@ class SocketAdvisor:
         result = exchange(self.path, message, deadline=deadline, check=check)
         if message.get("kind") == "advisor_health" and result.get("model_guard") != "neon_medium":
             raise AdvisorError("未连接新版 Neon Medium 顾问，请重新加载扩展并连接")
+        if message.get("kind") == "advise" and result.get("model") == "neon_medium_submit_only":
+            if os.environ.get("M7A_ADVISOR_ALLOW_SUBMIT_ONLY") == "1":
+                return result
+            error = AdvisorError("提交时为 Neon Medium，提交后档位重置，实际生成档位无法确认，未执行")
+            error.code = "advisor_model_changed"
+            raise error
         if message.get("kind") == "advise" and result.get("model") not in ("neon_medium", "neon_medium_restored"):
             raise AdvisorError(ERRORS["advisor_model_changed"])
         return result

@@ -165,6 +165,13 @@ def _piece_key(state: Snapshot, slot: str) -> tuple | None:
     return (piece.slot, piece.name, piece.stars, piece.gear, piece.portrait)
 
 
+def _move_piece_key(state: Snapshot, slot: str) -> tuple | None:
+    piece = next((p for p in state.pieces if p.slot == slot), None)
+    if piece is None:
+        return None
+    return (piece.slot, piece.name, piece.stars, piece.portrait)
+
+
 def _shop_slot_key(obs: PartialObservation | None, state: Snapshot, col: int) -> tuple:
     if obs is not None and obs.shop_slots:
         slot = obs.shop_slot(col)
@@ -234,8 +241,9 @@ def receipt_projection(op: Op, before: dict, obs: Snapshot | PartialObservation)
         if state.choices or state.choice_kind:
             return (*base, state.gold, state.level, state.exp, state.choice_kind, state.choices,
                     state.occupied, state.empty, state.move_refused)
+        # mv 装备图标计数随槽位/单帧抖动，身份由肖像、名字、星级及 empty/capacity 收敛
         return (*base, state.capacity, state.move_refused, src in state.empty, dst in state.empty,
-                _piece_key(state, src), _piece_key(state, dst))
+                _move_piece_key(state, src), _move_piece_key(state, dst))
 
     # pick / reroll / skip / fight
     if code == "pick" and state.page == "TEA":
