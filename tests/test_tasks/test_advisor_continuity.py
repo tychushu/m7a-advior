@@ -337,6 +337,9 @@ def test_hidden_recovery_activates_macos_window_only_after_bring_to_front_fails(
     assert len(runs) == 1 and runs[0][0][0] == "osascript" and runs[0][1].get("timeout")
     assert runs[0][1].get("shell") is None
     assert "Microsoft Edge" in runs[0][0][-1]
+    assert "https://sr.mihoyo.com/" in runs[0][0][-1]
+    assert "miniaturized of every window" not in runs[0][0][-1]
+    assert "ambiguous game window" in runs[0][0][-1]
 
 
 def test_hidden_recovery_non_macos_does_not_invoke_osascript(monkeypatch):

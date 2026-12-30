@@ -132,10 +132,22 @@ class CdpInput(BaseCdpInput):
 
     def _activate_edge_window(self):
         """macOS 遮挡检测下 bringToFront 不会把被完全盖住的窗口提到前台；仅做 OS 激活，不发游戏输入。"""
-        script = (
-            'tell application "Microsoft Edge" to activate\n'
-            'tell application "Microsoft Edge" to set miniaturized of every window to false'
-        )
+        # 只恢复唯一的星铁网页窗口，避免同时展开用户的其他 Edge 窗口。
+        script = """
+tell application "Microsoft Edge"
+    set targetWindow to missing value
+    repeat with win in windows
+        if (URL of active tab of win) starts with "https://sr.mihoyo.com/" then
+            if targetWindow is not missing value then error "ambiguous game window"
+            set targetWindow to contents of win
+        end if
+    end repeat
+    if targetWindow is missing value then error "missing game window"
+    set miniaturized of targetWindow to false
+    set index of targetWindow to 1
+    activate
+end tell
+"""
         try:
             result = subprocess.run(["osascript", "-e", script], timeout=4,
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
