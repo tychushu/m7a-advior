@@ -205,3 +205,36 @@ def test_untrusted_diagnostics_never_enter_prompt(db, issue):
     with pytest.raises(AdvisorError):
         runtime(game, advisor, db).step()
     assert len(advisor.requests) == 1 and not game.inputs
+
+
+@pytest.mark.parametrize("case", ["stable", "frozen", "changed", "free", "price", "missing",
+                                  "bench", "stage", "reward", "before_mismatch", "wrong_run"])
+def test_paid_refresh_recovery_requires_independent_unchanged_frames(db, case):
+    from tasks.weekly.currency_advisor.observation import PartialObservation, ShopSlotState
+    from tasks.weekly.currency_advisor.snapshot import Card
+    cards = tuple(Card(i, str(i), 2, 1) for i in range(1, 6))
+    game = Game(page="SHOP", gold=27, shop=cards, stage="3-4", free_refreshes=0,
+                empty=tuple(f"B{i}" for i in range(2, 10)), pieces=())
+    if case == "free":
+        game.state = replace(game.state, refresh_cost=0, free_refreshes=1)
+    db.save_run(dict(match="other" if case == "wrong_run" else "match", phase="playing", stage="3-4"))
+    before = game.state.facts()
+    tx = db.plan("match", "3-4", 1, {"rf": [10, "甲"]}, before)
+    db.transition(tx, "attempted")
+    db.transition(tx, "unknown", after=before if case != "before_mismatch" else dict(before, gold=28))
+    slots = tuple(ShopSlotState(c.column, "card", c) for c in cards)
+    def read(op, old):
+        i = next(ids)
+        state = replace(game.state, **{"price": dict(refresh_cost=3), "stage": dict(stage="3-5"),
+                        "changed": dict(gold=28)}.get(case, {}))
+        return PartialObservation(state, frame_digest="x" if case=="frozen" else str(i),
+                                  reward_bench=() if case=="bench" else ("B1",),
+                                  reward_notice="secondhand_market" if case=="reward" else "",
+                                  shop_slots=slots[:-1] if case=="missing" else slots)
+    from itertools import count
+    ids = count()
+    game.read_receipt = read
+    status = runtime(game, Advisor(), db, wait=Wait(0, 0, 5)).recover()
+    assert status == ("no_effect" if case == "stable" else "unknown")
+    assert bool(db.pending()) == (case != "stable")
+    assert not game.inputs

@@ -312,7 +312,7 @@ def _equipment_elsewhere(op, before, state):
 
 
 def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=None, recovery_stage=None, panel=None,
-             dispatch_reconcile=False, precision_reward=None, supply=None, archived_reward=None):
+             dispatch_reconcile=False, precision_reward=None, supply=None, archived_reward=None, check_refresh=False):
     """两次连续一致的业务回执才落定。动画、旧帧或单次 OCR 漏读均不算成功。"""
     start = monotonic()
     previous = current = None
@@ -328,6 +328,7 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
     previous_bonus_frame = None
     refusal_frames = set()
     reforge_frames = set()
+    refresh_frames = set()
 
     def progress(status, state=None):
         if recovery_stage is None:
@@ -398,6 +399,7 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
             progress("unstable")
             refusal_frames.clear()
             reforge_frames.clear()
+            refresh_frames.clear()
             previous = None
             unchanged_auto = 0
             item_consumed_streak = 0
@@ -471,6 +473,18 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
             if verify_reward_receipt(op, before, proof):
                 bonus = "secondhand_market_recovered" if archived else obs.reward_notice
                 outcome = "verified"
+        if check_refresh and op.code == "rf" and recovery_stage is not None:
+            from .receipt_reader import unchanged_paid_refresh
+            if outcome == "unknown" and obs and unchanged_paid_refresh(before, obs):
+                refresh_frames.add(obs.frame_digest)
+                if len(refresh_frames) >= 4:
+                    progress("no_effect", current)
+                    emit("receipt", op="rf", tx=tx, status="no_effect", polls=index+1,
+                         page=current.page, stage=current.stage, trigger="paid_refresh_unchanged",
+                         elapsed_ms=round((monotonic()-start)*1000), tier=2)
+                    return "no_effect", current
+            else:
+                refresh_frames.clear()
         if outcome in ("verified", "partial") and current.facts() == before:
             outcome = "unknown"
         other_slot = ""
@@ -637,8 +651,14 @@ def _recover_one(game: Backend, journal: Journal, match: str, check: Check, wait
     supply = expected_reward(journal, match, record.id, record.before, op)
     from .refresh_reward import archived_secondhand
     archived = archived_secondhand(journal, record) if op.code == "rf" else None
+    check_refresh = False
+    if (op.code == "rf" and record.status == "unknown" and record.after == record.before
+            and not journal.interrupted_swap() and hasattr(journal, "load_run")):
+        run = journal.load_run() or {}
+        check_refresh = (run.get("match") == match and run.get("stage") == record.stage
+                         and run.get("phase") == "playing")
     outcome, current = _observe(game, op, record.before, check, wait, emit=emit, tx=record.id, supply=supply,
-                                archived_reward=archived,
+                                archived_reward=archived, check_refresh=check_refresh,
                                 recovery_stage=record.stage, panel=panel, precision_reward=precision_reward)
     transfer = False
     if outcome == "unknown" and op.code == "mv" and _recovered_transfer(record, journal.interrupted_swap(), current):
@@ -649,7 +669,9 @@ def _recover_one(game: Backend, journal: Journal, match: str, check: Check, wait
             outcome, transfer = "verified", True
     if outcome != "unknown" or record.status == "attempted":
         reason = "recover:transfer" if transfer else "recover"
-        if outcome == "no_effect" and record.reason.startswith("dispatch:"):
+        if outcome == "no_effect" and check_refresh:
+            reason = "paid_refresh_unchanged"
+        elif outcome == "no_effect" and record.reason.startswith("dispatch:"):
             reason = "recover:" + record.reason[len("dispatch:"):]
         elif op.code == "eq" and outcome == "partial":
             other = _equipment_elsewhere(op, record.before, current)

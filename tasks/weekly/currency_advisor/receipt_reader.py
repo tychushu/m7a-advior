@@ -283,3 +283,33 @@ def verify_scoped_shop_receipt(op: Op, before: dict, obs: PartialObservation) ->
         for slot in confirmed_cards
     )
     return "verified" if changed else "unknown"
+
+
+def unchanged_paid_refresh(before, obs):
+    """仅用于既有 unknown 刷新的独立恢复窗口。五列、余额、报价及备席均须重新核实。"""
+    s = obs.snapshot
+    if (not obs.frame_digest or obs.reward_notice or obs.reward_bench is None
+            or s.page != "SHOP" or not s.stage or s.stage != before.get("stage")
+            or not s.shop_version or not s.level or not s.exp or s.gold is None
+            or not s.refresh_cost or not 0 < s.refresh_cost <= s.gold or s.free_refreshes != 0
+            or s.sold_out or "rf" not in s.allowed or not s.shop or len(s.shop) != 5
+            or [c.column for c in s.shop] != [1, 2, 3, 4, 5]
+            or any(not c.name or not c.cost or not c.stars for c in s.shop)
+            or len(obs.shop_slots) != 5 or any(slot.status != "card" or slot.card != c
+                                              for slot, c in zip(obs.shop_slots, s.shop))):
+        return False
+    occupied = set(obs.reward_bench)
+    if occupied & set(s.empty) or occupied | set(s.empty) != {f"B{i}" for i in range(1, 10)}:
+        return False
+    facts = s.facts()
+    # 商店遮挡部分肖像，禁止据此新增/删除可见交易证据。重连后可见姓名不能冲突。
+    old = {p["slot"]: p for p in before["pieces"]}
+    for p in facts["pieces"]:
+        if p["slot"] not in occupied:
+            return False
+        prior = old.get(p["slot"])
+        if prior and any(prior[k] != p[k] for k in ("name", "stars", "gear")):
+            return False
+    return all(facts[k] == before.get(k) for k in (
+        "page", "gold", "level", "exp", "shop", "shop_version", "sold_out", "empty",
+        "refresh_cost", "free_refreshes"))
