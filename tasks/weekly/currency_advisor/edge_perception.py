@@ -441,6 +441,20 @@ class Frame(ui.Frame):
 
         return digits((1039, 65, 1093, 102), 999), digits((962, 65, 1020, 102), 150)
 
+    def shop_slot_empty(self, column: int) -> bool:
+        """售空印章会让原空槽的低纹理测试失败。只采信本列内的完整印章和空白价格栏。"""
+        if super().shop_slot_empty(column):
+            return True
+        x = 367 + 269 * column
+        stamps = self.texts((x + 45, 145, x + 196, 242))
+        if not any(re.fullmatch(r"卖掉了[！!]?", re.sub(r"\s+", "", label.text)) for label in stamps):
+            return False
+        if self.texts((x - 10, ui.SHOP_ROW[1], x + 242, ui.SHOP_ROW[3])):
+            return False
+        footer = self.crop((x + 20, 287, x + 221, 321))
+        return bool(footer.size and self.shop_card_image(column).mean() < 44
+                    and footer.mean() < 44 and footer.std(axis=(0, 1)).max() < 13)
+
     def shop_stars(self, x):
         area = (x + 61, 61, x + 181, 125)
         if self.find("三星", "3星", "★★★", area=area):

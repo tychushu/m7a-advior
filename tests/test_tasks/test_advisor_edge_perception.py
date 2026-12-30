@@ -903,3 +903,37 @@ def test_live10_offset_double_gold_needs_third_frame(side):
         if offset == 0:
             assert Frame(image, ()).card_equipment(slot) != 3
     assert Frame(image, ()).card_equipment(slot) == 3
+
+
+@pytest.mark.parametrize("index", range(5))
+@pytest.mark.parametrize("stamp", ["卖掉了！", "卖掉了!", "卖掉了", "卖 掉 了 ！"])
+def test_sold_stamp_is_column_local_and_preserves_slot_numbers(index, stamp):
+    from tasks.weekly.currency_advisor.receipt_reader import inspect_shop_slots
+
+    image = Image.new("RGB", (1920, 1080), (20, 20, 20))
+    draw = ImageDraw.Draw(image)
+    for col in range(5):
+        x = 367 + 269 * col
+        draw.rectangle((x+40, 155, x+202, 225), fill=(95, 95, 95))
+    frame = Frame(image, (Label(stamp, (367 + 269 * index + 119, 196)),))
+    frame.__dict__["offers"] = ()
+    assert not super(Frame, frame).shop_slot_empty(index)
+    slots = inspect_shop_slots(frame)
+    assert [s.column for s in slots if s.status == "empty"] == [index + 1]
+    assert sum(s.status == "unknown" for s in slots) == 4
+
+
+@pytest.mark.parametrize("fault", ["missing", "partial", "other_text", "price", "name", "bright_card", "footer"])
+def test_sold_stamp_ambiguous_column_stays_unknown(fault):
+    image = Image.new("RGB", (1920, 1080), (20, 20, 20))
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((945, 155, 1107, 225), fill=(95, 95, 95))
+    text = {"missing": "", "partial": "卖掉", "other_text": "已经卖掉了！"}.get(fault, "卖掉了！")
+    marks = [Label(text, (1024, 196))]
+    if fault in ("price", "name"):
+        marks.append(Label("3" if fault == "price" else "风堇", (1080, 305)))
+    if fault == "bright_card":
+        draw.rectangle((935, 80, 1110, 150), fill="white")
+    if fault == "footer":
+        draw.rectangle((945, 295, 1110, 312), fill="white")
+    assert not Frame(image, tuple(marks)).shop_slot_empty(2)
