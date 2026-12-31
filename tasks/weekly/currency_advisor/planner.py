@@ -318,9 +318,11 @@ def validate(plan: Advice, state: Snapshot, history: History) -> list[dict]:
                 raise InvalidPlan(code, "背包材料不足")
             if code == "use":
                 if items[0].endswith("拆装扳手"):
-                    if not target.gear or bag is None or bag < target.gear:
+                    full_loadout = [x for x in target.equipment if x in FULL_LOADOUT_ITEMS]
+                    needed = 1 if target.gear == 3 and len(full_loadout) == 1 else target.gear
+                    if not target.gear or bag is None or bag < needed:
                         raise InvalidPlan(code, "拆卸需要足够的背包空位")
-                    bag -= target.gear
+                    bag -= needed
                     units[pos] = replace(target, gear=0, equipment=())
                 if tool == "投影仪":
                     bench = sorted(x for x in empty if x.startswith("B"))

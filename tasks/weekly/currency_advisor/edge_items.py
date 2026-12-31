@@ -209,6 +209,11 @@ def _same_tool(tool, name, before):
             and tool[0] == dict(before.tool_details).get(name))
 
 
+def _full_loadout_worn(equipment) -> str | None:
+    items = [x for x in (equipment or ()) if x in FULL_LOADOUT_ITEMS]
+    return items[0] if len(items) == 1 else None
+
+
 def send(op, before, frame, io):
     """每次拖放前复核画面。合成扣料确认后才尝试穿戴。"""
     from ..currency_wars_ui import Page
@@ -241,7 +246,8 @@ def send(op, before, frame, io):
         if not _same_tool(tool, args[0], before):
             raise NotSent("工具次数未确认")
         if args[0] in dict(WRENCHES):
-            if not piece.gear or before.bag_space is None or before.bag_space < piece.gear:
+            needed = 1 if piece.gear == 3 and _full_loadout_worn(piece.equipment) else piece.gear
+            if not piece.gear or before.bag_space is None or before.bag_space < needed:
                 raise NotSent("拆装所需背包空间不足")
         elif args[0] == "投影仪":
             name = tool[0]
@@ -485,8 +491,14 @@ def receipt(op, before, after):
         verified = (remaining == -1 if tool == "精密拆装扳手" and count == -1
                     else count and count > 0 and remaining == count - 1)
         if verified and _same_remaining_tool(tool, before, after):
-            if tool in dict(WRENCHES) and prior["gear"] and current.gear == 0 and not (old - new) and (new - old).total() == prior["gear"]:
-                return "verified"
+            if tool in dict(WRENCHES) and prior["gear"] and current.gear == 0 and not (old - new):
+                added = new - old
+                dice = _full_loadout_worn(prior.get("equipment")) if prior["gear"] == 3 else None
+                if dice is not None:
+                    if added == Counter({dice: 1}):
+                        return "verified"
+                elif added.total() == prior["gear"]:
+                    return "verified"
             if tool == "投影仪" and (current.stars > prior["stars"] or any(
                     p.slot.startswith("B") and p.name == prior["name"] and p.slot in before["empty"] for p in after.pieces)):
                 return "verified"
