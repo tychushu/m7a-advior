@@ -314,7 +314,7 @@ def equipment_count(frame, slot):
     center = x - left if slot.zone == "bench" else x + (x - 960) * 0.04 - left
     matches = [(start, end) for start, end in groups if start - 12 <= center <= end + 12]
     strip = None
-    if slot.zone == "front" and groups:
+    if slot.zone in ("front", "back") and groups:
         strip = frame.crop((left, y + 53, x + 110, y + 105))
         if mixed := _mixed_row_count(strip, center, groups):
             return mixed

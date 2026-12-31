@@ -92,7 +92,17 @@ def _matches(frame, slot, unit, mark):
     area = frame.crop((x - 46, y - 56, x + 46, y + 40))
     aligned = None
     if field_pair:
-        pass
+        if (slot.zone == "back" and unit.slot.startswith("F")
+                and frame.page in (ui.Page.BOARD, ui.Page.RAIL_SHOP)):
+            index = int(unit.slot[1:]) - 1
+            if 0 <= index < len(ui.FRONT_X):
+                aligned = _bench_as_front(_back_as_bench(area, x), ui.FRONT_X[index])
+        elif (slot.zone == "front" and unit.slot.startswith("R")
+                and hasattr(frame, "back_row")
+                and frame.page in (ui.Page.BOARD, ui.Page.RAIL_SHOP)):
+            source_x = next((cx for i, cx in enumerate(frame.back_row(), 1) if unit.slot == f"R{i}"), None)
+            if source_x is not None:
+                aligned = _bench_as_back(_front_as_bench(area, x), source_x)
     elif slot.zone == "back":
         aligned = _back_as_bench(area, x)
     elif slot.zone == "front" and (

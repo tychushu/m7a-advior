@@ -759,6 +759,37 @@ def test_back_to_bench_uses_source_perspective_for_move_receipt(restored, index)
     assert roster.identify(screen, slot) is None
 
 
+@pytest.mark.parametrize("src,dst", [("F2", "R1"), ("R1", "F2")])
+def test_field_pair_restored_portrait_uses_perspective_alignment(src, dst):
+    import cv2
+    from tasks.weekly.currency_advisor.edge_board import (
+        _back_as_bench, _bench_as_back, _bench_as_front, _front_as_bench, _matches, signature,
+    )
+    from tasks.weekly.currency_advisor.snapshot import Piece
+
+    row = (605, 747, 889, 1031, 1173, 1315)
+    area = cv2.GaussianBlur(
+        np.random.default_rng(23).integers(0, 256, (96, 92, 3), dtype=np.uint8), (5, 5), 0.9
+    )
+    if dst == "R1":
+        dst_slot = ui.Slot("back", 0, (row[0], 667), True)
+        expected_aligned = _bench_as_front(_back_as_bench(area, dst_slot.point[0]), ui.FRONT_X[1])
+    else:
+        dst_slot = ui.Slot("front", 1, (ui.FRONT_X[1], 405), True)
+        expected_aligned = _bench_as_back(_front_as_bench(area, dst_slot.point[0]), row[0])
+    sig = signature(expected_aligned[25:86, 16:76])
+    unit = Piece(src, "镜流", 2, 3, "FR", cost=3, portrait=sig)
+    frame = SimpleNamespace(
+        page=ui.Page.BOARD,
+        crop=lambda _box: area,
+        slot_mark=lambda _pt: area[25:86, 16:76],
+        back_row=lambda: row,
+    )
+    assert _matches(frame, dst_slot, unit, None) is True
+    other = Piece(src, "镜流", 2, 3, "FR", cost=3, portrait=format(int(sig, 16) ^ ((1 << 256) - 1), "064x"))
+    assert _matches(frame, dst_slot, other, None) is False
+
+
 @pytest.mark.parametrize("restored", [False, True])
 def test_identical_bench_copies_need_one_vacancy_and_all_other_copies_confirmed(restored):
     from dataclasses import asdict, replace

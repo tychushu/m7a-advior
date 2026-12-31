@@ -905,6 +905,23 @@ def test_live10_offset_double_gold_needs_third_frame(side):
     assert Frame(image, ()).card_equipment(slot) == 3
 
 
+@pytest.mark.parametrize("side", [-1, 1])
+def test_back_row_offset_double_gold_needs_third_frame(side):
+    image = Image.new("RGB", (1920, 1080), (45, 35, 75))
+    draw = ImageDraw.Draw(image)
+    x0, y0 = 605, 667
+    center = x0 + (x0 - 960) * 0.04
+    slot = Slot("back", 0, (x0, y0), True)
+    for offset in (-1, 0, 1):
+        x = round(center + side * offset * 41.5)
+        border = (240, 181, 65) if offset < 1 else (160, 106, 165)
+        draw.rectangle((x - 19, y0 + 59, x + 19, y0 + 95), fill=(36, 31, 46), outline=border, width=3)
+        draw.ellipse((x - 9, y0 + 65, x + 9, y0 + 85), fill=(212, 215, 235))
+        if offset == 0:
+            assert Frame(image, ()).card_equipment(slot) != 3
+    assert Frame(image, ()).card_equipment(slot) == 3
+
+
 @pytest.mark.parametrize("index", range(5))
 @pytest.mark.parametrize("stamp", ["卖掉了！", "卖掉了!", "卖掉了", "卖 掉 了 ！"])
 def test_sold_stamp_is_column_local_and_preserves_slot_numbers(index, stamp):
