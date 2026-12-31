@@ -1034,9 +1034,18 @@ class Frame:
             return ()
         gift = self.match("screen/currency_wars/s2_timed_gift.png", (1280, 112, 1570, 270), 0.86)
         # 奇遇的倒计时礼盒留在棋盘多轮，其缎带与徽记也会形成圆形边缘。
-        points = ((area[0] + int(x), area[1] + int(y)) for x, y, _ in circles[0])
-        return tuple((x, y) for x, y in points if gift is None
-                     or not (gift[0] - 83 <= x <= gift[0] + 83 and gift[1] - 51 <= y <= gift[1] + 112))
+        points = []
+        for cx, cy, radius in circles[0]:
+            x, y = area[0] + int(cx), area[1] + int(cy)
+            # 1920×1080 五件工具布局：左端图标和次数角标延伸至 x=1500、y=230。
+            # 只要横扫会经过该区域，或圆形轮廓与它相交，就不把该候选交给拾取逻辑。
+            _, (end_x, _) = reward_sweep_points(x, y)
+            if (end_x >= 1500 and y <= 230) or (x + radius >= 1500 and y - radius <= 230):
+                continue
+            if gift and gift[0] - 83 <= x <= gift[0] + 83 and gift[1] - 51 <= y <= gift[1] + 112:
+                continue
+            points.append((x, y))
+        return tuple(points)
 
     def opening_orbs(self) -> tuple[Point, ...]:
         return self._reward_orbs_in((1250, 203, 1640, 540))

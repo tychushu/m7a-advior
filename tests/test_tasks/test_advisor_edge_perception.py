@@ -937,3 +937,21 @@ def test_sold_stamp_ambiguous_column_stays_unknown(fault):
     if fault == "footer":
         draw.rectangle((945, 295, 1110, 312), fill="white")
     assert not Frame(image, tuple(marks)).shop_slot_empty(2)
+
+
+@pytest.mark.parametrize("opening", [False, True])
+def test_reward_ignores_extended_toolbar_and_unsafe_sweep(monkeypatch, opening):
+    import cv2
+    import numpy as np
+
+    frame = Frame(Image.new("RGB", (1920, 1080)), ())
+    left, top = (1250, 203) if opening else (1275, 202)
+    candidates = [(1550, 203, 19), (1510, 221, 15), (1460, 217, 13), (1540, 242, 22),
+                  (1360, 224, 15), (1550, 275, 26), (1500, 370, 32)]
+    circles = np.array([[(x-left, y-top, radius) for x, y, radius in candidates]], dtype=np.float32)
+    monkeypatch.setattr(cv2, "HoughCircles", lambda *args, **kwargs: circles)
+    monkeypatch.setattr(frame, "match", lambda *args: None)
+    read = frame.opening_orbs if opening else frame.reward_orbs
+    assert read() == ((1360, 224), (1550, 275), (1500, 370))
+    circles = circles[:, :4]
+    assert read() == ()
