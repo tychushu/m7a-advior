@@ -922,6 +922,31 @@ def test_back_row_offset_double_gold_needs_third_frame(side):
     assert Frame(image, ()).card_equipment(slot) == 3
 
 
+def test_equipment_count_detects_warm_bordered_item_inside_wide_ornament():
+    x0, y0 = 1244, 667
+    center = round(x0 + (x0 - 960) * 0.04)
+    slot = Slot("back", 5, (x0, y0), True)
+
+    def make_scene(*, dark_bg=True, broken_edge=False):
+        image = Image.new("RGB", (1920, 1080), (68, 50, 145))
+        draw = ImageDraw.Draw(image)
+        # 宽金色装饰带（如双龙吟祥云底纹）与居中装备暖香槟边框相连
+        draw.rectangle((center - 78, y0 + 59, center + 78, y0 + 98), fill=(195, 182, 130))
+        inner_fill = (20, 26, 40) if dark_bg else (160, 155, 135)
+        draw.rectangle((center - 20, y0 + 62, center + 20, y0 + 95), fill=inner_fill)
+        # 模拟天基轨道炮：蓝白高对比度图标在深黑宇宙底上
+        draw.polygon([(center - 14, y0 + 82), (center + 14, y0 + 68), (center + 10, y0 + 90)], fill=(120, 200, 255))
+        draw.ellipse((center - 6, y0 + 73, center + 6, y0 + 85), fill=(245, 250, 255))
+        if broken_edge:
+            # 模拟一条边完全断开，必须拒绝
+            draw.rectangle((center - 12, y0 + 58, center + 12, y0 + 63), fill=(68, 50, 145))
+        return Frame(image, ())
+
+    assert make_scene().card_equipment(slot) == 1
+    assert make_scene(dark_bg=False).card_equipment(slot) == 0
+    assert make_scene(broken_edge=True).card_equipment(slot) == 0
+
+
 @pytest.mark.parametrize("index", range(5))
 @pytest.mark.parametrize("stamp", ["卖掉了！", "卖掉了!", "卖掉了", "卖 掉 了 ！"])
 def test_sold_stamp_is_column_local_and_preserves_slot_numbers(index, stamp):

@@ -144,15 +144,44 @@ def _silver_equipment_boxes(strip):
             yield x, x + w
     # 浅金/暖香槟边框带层数角标的成品（如反重力皮靴左下「0」）：上边 ptp 可达 85–90 且角标深色描边会把外框切成 C 形。
     warm = np.uint8((strip.min(axis=2) >= 95) & (np.ptp(strip, axis=2) <= 90))
-    contours, _ = cv2.findContours(warm, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    for contour in contours:
+    contours, hierarchy = cv2.findContours(warm, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+    if hierarchy is None:
+        return
+    for i, contour in enumerate(contours):
+        parent = hierarchy[0, i, 3]
         x, y, w, h = cv2.boundingRect(contour)
         if not (34 <= w <= 44 and 32 <= h <= 42 and abs(w - h) <= 7 and 19 <= y + h / 2 <= 32):
             continue
-        if cv2.contourArea(cv2.convexHull(contour)) < w * h * 0.80:
-            continue
         cx = x + w / 2
         if any(abs((lo + hi) / 2 - cx) <= 8 for lo, hi in seen):
+            continue
+        if parent >= 0:
+            # 装备框与宽卡底装饰/光效连成一体时（如双龙吟祥云底纹下的天基轨道炮），仅核验宽父轮廓内的闭合深色内孔。
+            if cv2.boundingRect(contours[parent])[2] <= 60:
+                continue
+            if cv2.contourArea(cv2.convexHull(contour)) < w * h * 0.70:
+                continue
+            bx0, by0 = max(0, x - 2), max(0, y - 2)
+            bx1, by1 = min(strip.shape[1], x + w + 2), min(strip.shape[0], y + h + 2)
+            box_mask = warm[by0:by1, bx0:bx1] > 0
+            if box_mask.shape[0] < 12 or box_mask.shape[1] < 12:
+                continue
+            edge_cov = (
+                float(box_mask[:4, 4:-4].any(axis=0).mean()),
+                float(box_mask[-4:, 4:-4].any(axis=0).mean()),
+                float(box_mask[4:-4, :4].any(axis=1).mean()),
+                float(box_mask[4:-4, -4:].any(axis=1).mean()),
+            )
+            inner = strip[y + 4:y + h - 4, x + 4:x + w - 4]
+            if (min(edge_cov) >= 0.85 and inner.size
+                    and (inner.max(axis=2) < 95).mean() >= 0.20
+                    and inner.std(axis=(0, 1)).max() >= 35
+                    and np.ptp(inner, axis=2).max() >= 80
+                    and (np.ptp(inner, axis=2) >= 40).mean() >= 0.15):
+                seen.append((x, x + w))
+                yield x, x + w
+            continue
+        if cv2.contourArea(cv2.convexHull(contour)) < w * h * 0.80:
             continue
         box_mask = warm[y:y + h, x:x + w] > 0
         edge_cov = sorted((
