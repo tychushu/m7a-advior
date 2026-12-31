@@ -430,13 +430,17 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
                 supply_frame = None
                 progress("unknown", current)
             continue
-        if (current.page == "BLACK_MARKET" and op.code == "pick"
-                and not market_checked and hasattr(game, "dismiss_investment_market")):
+        if current.page == "BLACK_MARKET" and op.code == "pick" and not market_checked:
             from .investment import KINDS as INVESTMENT_KINDS
-            if before.get("choice_kind") in INVESTMENT_KINDS:
+            if before.get("choice_kind") in INVESTMENT_KINDS and hasattr(game, "dismiss_investment_market"):
                 market_checked = True
                 game.dismiss_investment_market(before, check)
                 reward_frame = None
+                previous = None
+                continue
+            if before.get("choice_kind") == "遭遇节点" and hasattr(game, "dismiss_encounter_market"):
+                market_checked = True
+                game.dismiss_encounter_market(before, check)
                 previous = None
                 continue
         observed = before | {"_selection": evidence} if isinstance(evidence, Selection) else before

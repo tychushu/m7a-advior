@@ -398,9 +398,11 @@ def send(op, before, frame, io):
     if not button:
         raise AdvisorError("未确认当前选项的提交按钮")
     click(button.point)
-    io.wait(lambda f: _changed(f, before) or (
-        f.page == ui.Page.CHOICE and f.choice == before.choice_kind
-        and tuple(name for name, _ in _options(f)) != before.choices))
+    # 遭遇确认后若黑市主理人叠层弹出，只表示确认页已离开，随后在回执中单次点空白关闭并按底层页面对账。
+    io.wait(lambda f: _changed(f, before)
+            or (before.choice_kind == "遭遇节点" and f.page == ui.Page.BLACK_MARKET)
+            or (f.page == ui.Page.CHOICE and f.choice == before.choice_kind
+                and tuple(name for name, _ in _options(f)) != before.choices))
 
 
 def receipt(op, before, after):

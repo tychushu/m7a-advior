@@ -4052,3 +4052,87 @@ def test_precision_reward_pair_resume_only(game, fault):
         assert db.pending().id == tx
     assert driver.close_shop.call_count == int(fault not in ("wrong_stage","old_dice","broken_chain","other_pick"))
     assert not screen.events
+
+
+def _encounter_market_screen(screen, *, close_to="board", non_blank=False):
+    state = {"confirmed": False}
+    screen.stage = "3-5"
+    screen.encounter_levels = ((1, ui.Label("遭遇其一", (667, 390))), (3, ui.Label("遭遇其三", (1253, 390))))
+    screen.encounter_refresh_count = 0
+    screen.choice_confirm = lambda: ui.Label("选择", (1083, 899)) if state["confirmed"] else None
+    base_crop = screen.crop
+
+    def crop(area):
+        if non_blank and screen.page == ui.Page.BLACK_MARKET:
+            h, w = area[3] - area[1], area[2] - area[0]
+            return np.arange(h * w * 3, dtype=np.uint8).reshape((h, w, 3))
+        return base_crop(area)
+
+    screen.crop = crop
+    base_click = screen.click
+
+    def click(point, check):
+        check()
+        if point == (667, 390) and screen.page == ui.Page.CHOICE:
+            screen.events.append(point)
+            state["confirmed"] = True
+            return
+        if point == (1083, 899) and screen.page == ui.Page.CHOICE:
+            screen.events.append(point)
+            state["confirmed"] = False
+            screen.page = ui.Page.BLACK_MARKET
+            screen.stage = None
+            return
+        if point == (1460, 700) and screen.page == ui.Page.BLACK_MARKET:
+            screen.events.append(point)
+            if close_to == "board":
+                screen.page = ui.Page.BOARD
+                screen.stage = "3-5"
+            elif close_to == "encounter":
+                screen.page = ui.Page.CHOICE
+                screen.choice = "遭遇节点"
+                screen.stage = "3-5"
+            return
+        base_click(point, check)
+
+    screen.click = click
+    return state
+
+
+def test_encounter_pick_live_black_market_closes_once_and_verifies(game):
+    screen, db = game
+    screen.page = ui.Page.CHOICE
+    screen.choice = "遭遇节点"
+    _encounter_market_screen(screen, close_to="board")
+    result = run(screen, db, {"pick": 1}).step()
+    assert result.status == "verified" and result.state.page == "BOARD"
+    assert screen.events == [(667, 390), (1083, 899), (1460, 700)]
+    assert not db.pending()
+
+
+@pytest.mark.parametrize("mode", ["verified", "still_encounter", "close_fails", "non_blank"])
+def test_encounter_pick_black_market_recover(game, mode):
+    from tasks.weekly.currency_advisor.executor import recover
+
+    screen, db = game
+    screen.page = ui.Page.BLACK_MARKET
+    close_to = {"verified": "board", "still_encounter": "encounter"}.get(mode, "stay")
+    _encounter_market_screen(screen, close_to=close_to, non_blank=mode == "non_blank")
+    before = dict(page="CHOICE", stage="choice/CHOICE/遭遇节点", choice_kind="遭遇节点",
+                  choices=["遭遇其一", "遭遇其三"], gold=None, hp=None)
+    tx = db.plan("match", before["stage"], 1083, {"pick": 1}, before)
+    db.transition(tx, "attempted")
+    db.transition(tx, "unknown", reason="dispatch")
+
+    backend = EdgeBackend(screen, lambda: screen)
+    events = []
+    outcome = recover(backend, db, "match", lambda: None, Wait(0, 0, 4),
+                      emit=lambda name, **fields: events.append((name, fields)))
+
+    expected_clicks = [] if mode == "non_blank" else [(1460, 700)]
+    assert screen.events == expected_clicks
+    if mode == "verified":
+        assert outcome == "verified" and not db.pending()
+        assert db.history("match", before["stage"])[-1].after["page"] == "BOARD"
+    else:
+        assert outcome == "unknown" and db.pending().id == tx

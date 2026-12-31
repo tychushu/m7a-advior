@@ -667,6 +667,20 @@ class EdgeBackend(BoundBackend):
         io.inspect(point)
         self.emit("navigation", op="market_close", status="click", stage=before["stage"])
 
+    def dismiss_encounter_market(self, before, check):
+        """遭遇选择后弹出的黑市只作一次空白点关闭，随后按底层页面原有回执对账。"""
+        if (self.device is None or before.get("page") != "CHOICE"
+                or before.get("choice_kind") != "遭遇节点"):
+            return
+        io = Interaction(self.device, self.reader.capture, self.roster, check, emit=self.emit)
+        point = (1460, 700)
+        for _ in range(2):
+            frame = io.frame()
+            if frame.page != ui.Page.BLACK_MARKET or not detail._blank(frame, point):
+                return
+        io.inspect(point)
+        self.emit("navigation", op="market_close", status="click", stage=before["stage"], trigger="encounter")
+
     def dismiss_supply_market(self, reward, check):
         """只允许点击两帧均为空白的遮挡区，不触碰商品、重选或确认按钮。"""
         if self.device is None:
