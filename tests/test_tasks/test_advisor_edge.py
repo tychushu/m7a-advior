@@ -2202,6 +2202,46 @@ def test_equipped_back_to_bench_needs_same_copy_and_unique_move(monkeypatch, fau
         assert result is None
 
 
+@pytest.mark.parametrize("equipment,expected", [
+    (("天基轨道炮",), True),
+    (("未知成品",), False),
+    ((), False),
+])
+def test_equipped_copy_accepts_back_underread_named_equipment_only(monkeypatch, equipment, expected):
+    from dataclasses import asdict, replace
+    from tasks.weekly.currency_advisor import edge_board as eb
+    from tasks.weekly.currency_advisor.snapshot import Piece
+    from tasks.weekly.currency_wars_strategy import Slot
+
+    rng = np.random.default_rng(111)
+    face, different = rng.integers(0, 256, (2, 61, 60, 3), dtype=np.uint8)
+    source = Piece("R1", "翡翠", 1, 0, "R", equipment=equipment, cost=5, portrait=eb.signature(different))
+    copy = Piece("B3", "翡翠", 1, 0, "R", cost=5, portrait=eb.signature(face))
+    roster = eb.Roster()
+    roster.restore(dict(stage="3-6", pieces=[asdict(source), asdict(copy)]))
+    slots = {
+        "R1": Slot("back", 0, (605, 667), False),
+        "B2": Slot("bench", 1, (565, 912), True),
+        "B3": Slot("bench", 2, (690, 912), True),
+    }
+    monkeypatch.setattr(eb, "available", lambda _: slots)
+    monkeypatch.setattr(eb, "_matches", lambda f, s, u, m: u.slot == "B3")
+    frame = SimpleNamespace(
+        page=ui.Page.BOARD, stage="3-6",
+        card_equipment=lambda s: 1 if s.index == 1 else 0,
+        card_stars=lambda s, **kw: 1,
+        card_cost=lambda s: 5,
+        card_role=lambda s: (False, True),
+        slot_mark=lambda p: face if p[0] in (564, 565, 566, 690) else different,
+        slot_portrait_score=lambda p, mark: 0.99,
+    )
+    result = roster.identify(frame, slots["B2"])
+    if expected:
+        assert result == replace(source, slot="B2", gear=1)
+    else:
+        assert result is None
+
+
 @pytest.mark.parametrize("fault", ["none", "far_distance", "other_close", "copy_moved", "copy_gear",
                                    "cost", "stars", "gear", "role", "overflow", "wrong_page"])
 def test_restored_back_retaining_bench_portrait_requires_same_slot_and_facts(monkeypatch, fault):

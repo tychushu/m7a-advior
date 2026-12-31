@@ -613,6 +613,35 @@ def test_move_receipt_gear_unreadable_with_portrait():
         assert move_receipt(op, before, replace(after, pieces=(other,))) == "unknown"
 
 
+@pytest.mark.parametrize("src,dst,old_eq,after_gear,same_portrait,has_portrait,expected", [
+    ("R1", "B2", ("天基轨道炮",), 1, True, True, "verified"),
+    ("R1", "B2", (), 1, True, True, "unknown"),
+    ("R1", "B2", ("未知成品",), 1, True, True, "unknown"),
+    ("R1", "B2", ("天基轨道炮",), 2, True, True, "unknown"),
+    ("B2", "R1", ("天基轨道炮",), 1, True, True, "unknown"),
+    ("R1", "B2", ("天基轨道炮",), 1, False, True, "unknown"),
+    ("R1", "B2", ("天基轨道炮",), 1, True, False, "unknown"),
+])
+def test_move_receipt_field_to_bench_underread_requires_named_equipment_and_portrait(
+        src, dst, old_eq, after_gear, same_portrait, has_portrait, expected):
+    portrait = "cd" * 32
+    op = Op("mv", (src, dst))
+    before = {
+        "page": "BOARD", "stage": "3-6",
+        "capacity": (9, 9) if dst.startswith("B") else (8, 9),
+        "pieces": [dict(slot=src, name="翡翠", stars=1, gear=0, equipment=list(old_eq),
+                        portrait=portrait if has_portrait else "")],
+    }
+    after = board(
+        page="BOARD", stage="3-6",
+        capacity=(8, 9) if dst.startswith("B") else (9, 9),
+        empty=(src, "B4"),
+        pieces=(Piece(dst, "翡翠", 1, after_gear, "R", equipment=old_eq,
+                      portrait=(portrait if same_portrait else "ef" * 32) if has_portrait else ""),),
+    )
+    assert move_receipt(op, before, after) == expected
+
+
 def test_mv_step_receipt_converges_with_gear_alternating(journal):
     from tasks.weekly.currency_advisor.observation import PartialObservation
 

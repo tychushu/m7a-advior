@@ -529,7 +529,10 @@ class Roster:
         if source not in slots or not source.startswith("R"):
             return None
         unit = self.entries[source][0]
-        if (unit.gear != 1 or len(unit.equipment) != 1 or unit.stars != stars or unit.cost is None
+        gear_confirmed = len(unit.equipment) == 1 and (
+            unit.gear == 1 or (unit.gear == 0 and unit.equipment[0] != "未知成品")
+        )
+        if (not gear_confirmed or unit.stars != stars or unit.cost is None
                 or "R" not in unit.roles or any(p.name != unit.name for p in matches)):
             return None
         copies = [p for p, _ in self.entries.values() if p.name == unit.name and p.slot != source]
@@ -686,9 +689,14 @@ class Roster:
         if unit is None:
             return None
         unchanged = gear == unit.gear and stars == unit.stars
+        keep_equipment = unchanged or (
+            stars == unit.stars and unit.slot.startswith("R") and slot.zone == "bench"
+            and unit.gear == 0 and gear == len(unit.equipment) == 1
+            and unit.equipment[0] != "未知成品"
+        )
         return replace(unit, slot=key, stars=stars, gear=gear,
                        sale=unit.sale if unit.slot == key and unchanged else None,
-                       equipment=unit.equipment if unchanged else ())
+                       equipment=unit.equipment if keep_equipment else ())
 
     def halo_target(self, frame):
         if frame.halo_target_face is None:
