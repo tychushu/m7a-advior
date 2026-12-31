@@ -430,6 +430,13 @@ def exact_craft_equipment(op, prior, current, product):
             and "未知成品" not in new and Counter(new) == Counter(old) + Counter([product]))
 
 
+def expected_equip_count(prior, item):
+    if item in FULL_LOADOUT_ITEMS and prior["gear"] == 0:
+        return 3
+    # 详情可数出未识别名称的装备，不能把未知成品当空位。
+    return max(prior["gear"], len(prior.get("equipment", ()))) + 1
+
+
 def receipt(op, before, after):
     """只用实际库存、次数和卡位变化核对，合成后未穿戴可返回 partial。"""
     if (op.code == "craft" and before.get("page") == "BOARD" and after.page == "INVENTORY_CRAFT"
@@ -476,7 +483,18 @@ def receipt(op, before, after):
         if not ((op.code == "use" and args[0] == "投影仪") or (op.code in ("eq", "craft") and same_portrait)):
             return "unknown"
     if op.code == "eq":
-        expected_gear = 3 if args[0] in FULL_LOADOUT_ITEMS and prior["gear"] == 0 else prior["gear"] + 1
+        expected_gear = expected_equip_count(prior, args[0])
+        if expected_gear > 3:
+            return "unknown"
+        if len(prior.get("equipment", ())) > prior["gear"]:
+            if (not prior.get("portrait") or current.portrait != prior["portrait"]
+                    or prior["stars"] != current.stars or before.get("bag_space") is None
+                    or after.bag_space != before["bag_space"] + 1
+                    or before.get("gold") is None or after.gold != before["gold"]
+                    or not before.get("capacity") or list(after.capacity or ()) != before["capacity"]
+                    or (current.equipment and Counter(current.equipment) !=
+                        Counter(prior["equipment"]) + Counter([args[0]]))):
+                return "unknown"
         if current.gear == expected_gear and old - new == Counter({args[0]: 1}) and not (new - old):
             return "verified"
     elif op.code == "craft":

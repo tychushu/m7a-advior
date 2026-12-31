@@ -326,6 +326,7 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
     supply_frame = None
     supply_market = supply is not None and recovery_stage is not None
     previous_bonus_frame = None
+    previous_special_frame = None
     refusal_frames = set()
     reforge_frames = set()
     refresh_frames = set()
@@ -570,6 +571,16 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
             if previous_bonus_frame == obs.frame_digest:
                 previous = None
             previous_bonus_frame = obs.frame_digest
+        # 连续投资或原装备计数有冲突时，重复截图不能作为第二份证据。
+        if outcome == "verified" and (
+                (op.code == "pick" and dict(current.choice_counts).get("golden_menu") == 3)
+                or (op.code == "eq" and any(p["slot"] == op.arg[-1] and p["gear"] is not None
+                    and len(p.get("equipment", ())) > p["gear"] for p in before["pieces"]))):
+            if not obs or not obs.frame_digest or obs.frame_digest == previous_special_frame:
+                previous = None
+                continue
+            previous_special_frame = obs.frame_digest
+            key = (*key, current.bag_space, current.capacity)
         if other_slot:
             key = (*key, other_slot)
         if outcome in ("verified", "no_effect", "partial") and previous == key:

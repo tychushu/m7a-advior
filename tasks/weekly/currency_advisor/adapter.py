@@ -814,7 +814,7 @@ class EdgeBackend(BoundBackend):
 
         if op.code == "eq":
             item = op.arg[0]
-            expected_gear = 3 if item in FULL_LOADOUT_ITEMS and prior["gear"] == 0 else prior["gear"] + 1
+            expected_gear = edge_items.expected_equip_count(prior, item)
         else:
             parts = op.arg[:-1]
             product = next((name for a, b, name in before["recipes"] if sorted((a, b)) == sorted(parts)), None)

@@ -158,6 +158,8 @@ def read_choice(frame):
         refresh = _refresh(frame)
         kind = "主角光环" if frame.page == ui.Page.HALO else frame.choice
         counts = [(f"reroll:{key}", value[0]) for key, value in refresh.items()]
+        if kind in ui.INVESTMENT_CHOICES and investment.golden_menu(frame):
+            counts.append(("golden_menu", 3))
         if kind in investment.KINDS and frame.investment_confirm(enabled_only=True):
             counts.append(("investment_preselected", 1))
         if kind == "补给阶段":
@@ -421,6 +423,8 @@ def receipt(op, before, after):
         return "verified" if after.page == "HALO" and after.halo_target == key else "unknown"
     if op.code in ("pick", "skip"):
         if op.code == "pick" and before.get("choice_kind") in investment.KINDS:
+            if investment.golden_transition(before, op.arg, after):
+                return "verified"
             if not investment.confirmed(op, before, after):
                 return "unknown"
         successors = {

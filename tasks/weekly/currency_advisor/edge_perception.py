@@ -306,6 +306,11 @@ def _mixed_row_count(strip, center, groups):
     """前台混色框：金色只占局部时，要求整排格位有独立的框证据。"""
     silver = [(lo + hi) / 2 for lo, hi in _silver_equipment_boxes(strip)]
     local = [(lo, hi) for lo, hi in groups if lo <= center + 63 and hi >= center - 63]
+    # 中间装备的金色图案会遮蔽两侧浅色边框；仍须独立验证三框外缘、中缝与纹理。
+    if (any(abs(cx - center) <= 6 for cx in silver)
+            and any(abs((lo + hi) / 2 - center) <= 6 and 29 <= hi-lo+1 <= 46 for lo, hi in local)
+            and _three_frame_edges(strip, center)):
+        return 3
     # 三件中两件相邻金框可能连成偏心的双件宽色带。仍需三格独立边缘或三个完整银框。
     if all(any(abs(cx - center - offset) <= 6 for cx in silver) for offset in (-41.5, 0, 41.5)):
         return 3

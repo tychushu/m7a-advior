@@ -52,6 +52,27 @@ def has_preselection(frame):
     return bool(frame.investment_confirm(enabled_only=True) or _marked(frame))
 
 
+def golden_menu(frame):
+    # S2 official_config.json「黄金投资」：立即三选一、3 次刷新。只读标记，不扩展刷新权限。
+    return (frame.page == ui.Page.CHOICE and frame.choice in ui.INVESTMENT_CHOICES
+            and len(frame.investment_groups) == 3 and all(frame.investment_titles())
+            and all(frame.find("刷新次数3", area=(x+18, y-31, x+176, y+31))
+                    for x, y in ui.INVESTMENT_REFRESH))
+
+
+def golden_transition(before, index, after):
+    original = [choice_annotations(c, 0) for c in before.get("choices", ())]
+    current = [choice_annotations(c, 0) for c in after.choices]
+    return (before.get("page") == "CHOICE" and before.get("choice_kind") in ui.INVESTMENT_CHOICES
+            and after.page == "CHOICE" and after.choice_kind == before["choice_kind"]
+            and after.stage == before["stage"] and not after.investment_results
+            and len(original) == len(set(original)) == 3 and 1 <= index <= 3
+            and original[index-1] == "黄金投资" and not dict(before.get("choice_counts", ())).get("golden_menu")
+            and dict(after.choice_counts).get("golden_menu") == 3
+            and not dict(after.choice_counts).get("investment_preselected")
+            and len(current) == len(set(current)) == 3 and all(current) and set(current).isdisjoint(original))
+
+
 def submit(index, before, frame, io, options, changed):
     groups = frame.investment_groups
     target = set(groups[index - 1])
@@ -85,7 +106,9 @@ def submit(index, before, frame, io, options, changed):
     if changed(fresh, before):
         return None  # 自动跳转仍需后续画面明确标明实际选项。
     io.click(previous[0])
-    io.wait(lambda f: changed(f, before) or f.page == ui.Page.BLACK_MARKET,
+    io.wait(lambda f: changed(f, before) or f.page == ui.Page.BLACK_MARKET
+            or (choice_annotations(before.choices[index-1], 0) == "黄金投资" and golden_menu(f)
+                and tuple(name for name, _ in options(f)) != before.choices),
             message="提交投资后未确认转场，已保留交易锁")
     return Selection(before.stage, before.choice_kind, before.choices, index)
 
