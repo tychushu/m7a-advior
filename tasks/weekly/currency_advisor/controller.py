@@ -9,6 +9,7 @@ import time
 from . import AdvisorError, InvalidPlan, StalePlan, ViewChanged, affixes, step as controlled
 from .control import as_control
 from .context import board_context
+from . import economy
 from .executor import Executor, Result, Wait, read_before_input, record_rejection, recover
 from .adapter import _same_snapshot
 from .planner import History, validate
@@ -103,7 +104,7 @@ class Runtime:
         self.session.emit("invalidate")
 
     def remember(self, *, result=None, **facts):
-        if facts.keys() - {"goal", "summary", "memo", "effects", "investments", "halo", "drops", "orb_drops", "hp_delta", "hp_history", "replan"}:
+        if facts.keys() - {"goal", "summary", "memo", "effects", "investments", "halo", "drops", "orb_drops", "hp_delta", "hp_history", "replan", "_budget", "_contract", "_economic_review", "_level_watch"}:
             raise AdvisorError("不支持的局内状态字段")
         context = self.session.context | facts
         if result is not None:
@@ -135,7 +136,8 @@ class Runtime:
         kind = before["choice_kind"]
         if kind in ("投资环境", "请选择投资策略", "投资策略"):
             name = before["choices"][index - 1]
-            self.remember(investments=[*self.session.context.get("investments", []), name][-12:])
+            extra = {"_contract": "pending"} if name.startswith("临时工合约") else {}
+            self.remember(investments=[*self.session.context.get("investments", []), name][-12:], **extra)
         elif before.get("page") == "DRAGON_CLEANSE":
             name = before["choices"][index - 1]
             self.remember(effects=affixes.cleanse(self.session.context.get("effects"), before, name))
@@ -263,6 +265,31 @@ class Runtime:
             if any(self.session.context.get(k) != v for k, v in updates.items()):
                 self.remember(**updates)
 
+        # 只在整局备战启用跨节点预算。单步、只读与选择页不继承可执行报价。
+        self.session.economy = {}
+        if (self.session.plans_left is not None and not self.session.single_step
+                and scene_for(state, scene) == "prep_plan"):
+            eco = economy.summarize(state, records, history, self.session.context.get("_budget"), quick=bool(quick))
+            if "cost" in eco:
+                watch = self.session.context.get("_level_watch")
+                if not watch or watch["to"] != eco["to"]:
+                    watch = dict(stage=state.stage, to=eco["to"], gap=eco["gap"])
+                    self.remember(_level_watch=watch)
+                if watch["stage"] != state.stage:
+                    eco["watch"] = [watch["stage"], watch["gap"], eco["gap"]]
+            contract = self.session.context.get("_contract")
+            if contract and eco and not quick:
+                if contract == "pending":
+                    contract = state.stage
+                    self.remember(_contract=contract)
+                if contract == state.stage:
+                    eco["contract"] = "已识别" if "project" in eco else "未识别，不能预支投影收益"
+                else:
+                    self.remember(_contract=None)
+            self.session.economy = eco
+            if eco:
+                self.session.emit("economy", stage=state.stage, gold=state.gold, **eco)
+
         def preflight(plan, turn):
             if quick and len(plan.ops) > 1 and any(op.code == "b" for op in plan.ops):
                 raise InvalidPlan("ops", "快速商店仅选一个购买列，购后重新核盘")
@@ -309,7 +336,7 @@ class Runtime:
         self.session.receipts = receipts
         if not prepared:
             self.session.health(lease)
-        # 长对话中的备战计划与事件选项可能超过 60 秒。在宿主 120 秒上限内使用 90 秒，不重发请求。
+        # 备战计划和选项请求受当前租约与宿主时限共同约束。
         socket_long = (not self.session.single_step and isinstance(self.session.advisor, SocketAdvisor)
                        and scene_for(advised_state, scene) in ("prep_plan", "choice_pick"))
         self.session.shop_only = bool(quick)
@@ -317,6 +344,16 @@ class Runtime:
         turn, plan = self.session.decide(advised_state, lease, scene=scene, reason=reason, validate=preflight,
                                          timeout=150 if socket_long else 45)
         lease.check()
+        eco = self.session.economy
+        changes = {}
+        if eco:
+            saved = self.session.context.get("_budget")
+            estimate = economy.roll_costs(plan, state)
+            if estimate and estimate[1] and state.level and (not saved or saved["stage"] != state.stage):
+                changes["_budget"] = dict(stage=state.stage, level=state.level, reserve=plan.reserve,
+                                           roll_cap=eco["roll"] + estimate[1])
+            if self.session._reviewed_refresh == state.stage and self.session.context.get("_economic_review") != state.stage:
+                changes["_economic_review"] = state.stage
         def remember_change(reason, **fields):
             goals = dict.fromkeys(op.code for op in plan.ops)
             refresh = next((list(op.arg[1:]) for op in plan.ops if op.code == "rf"), [])
@@ -358,6 +395,11 @@ class Runtime:
             if not self.journal.pending() and not self.journal.interrupted_swap():
                 remember_change("view_changed")
             raise
+        if changes:
+            if "_budget" in changes and economy.totals(self.journal.history(self.match, state.stage))["roll"] <= eco["roll"]:
+                changes.pop("_budget", None)
+            if changes:
+                self.remember(**changes)
         if result.status == "verified" and plan.ops and plan.ops[0].code == "pick":
             self._remember_pick(state.facts(), plan.ops[0].arg)
         if (result.status == "replan" and result.reason in ("refresh_limit", "batch_finished")

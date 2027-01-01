@@ -101,6 +101,11 @@ def request(snapshot: Snapshot, *, turn: int, epoch: int, timeout: float, scene:
         if fields.get("knowledge") and len((prefix + observation + data).encode("utf-16-le")) > 8000:
             fields["knowledge"] = None
             data = encode()
+        if len((prefix + observation + data).encode("utf-16-le")) > 8000:
+            for key in ("context", "context_patch"):
+                if (fields.get(key) or {}).get("eco"):
+                    fields[key] = dict(fields[key], eco=None)
+                    data = encode()
         # 旧 Notebook 对话仍沿用原始设定。只在本条列出材料且存在混穿风险时提示。
         if "eq" in snapshot.allowed and fields.get("inventory") and any(p.gear in (1, 2) for p in snapshot.pieces):
             materials = sorted((BASIC | FULL_LOADOUT_ITEMS).intersection(snapshot.inventory))
@@ -150,6 +155,10 @@ def request(snapshot: Snapshot, *, turn: int, epoch: int, timeout: float, scene:
             hint = "商店快查，阵容仅供参考。选有目标刷新或单笔购买，需核盘或整备返回空 ops。"
             if len((prefix + hint + observation + data).encode("utf-16-le")) <= 8000:
                 prefix += hint
+        if context.get("eco"):
+            hint = "eco按常态每次4经验估算；先比现货、升级补人、搜牌，留足命中购卡钱。预算跨轮累计，紧急止血可调整。"
+            if len((prefix + hint + observation + data).encode("utf-16-le")) <= 8000:
+                prefix += hint
         remaining = context.get("plans_left")
         if not fields.get("delta") and scene in ("prep_plan", "shop_decision") and type(remaining) is int:
             hint = f"本节点含本轮剩{remaining}份计划，搜牌用带目标的有界刷新，预留整备与出战计划。"
@@ -160,7 +169,8 @@ def request(snapshot: Snapshot, *, turn: int, epoch: int, timeout: float, scene:
             if len((prefix + hint + observation + data).encode("utf-16-le")) <= 8000:
                 prefix += hint
         if scene == "choice_pick" and snapshot.choice_kind in ("请选择投资策略", "投资策略"):
-            hint = ("summary.field列为位置、角色、星级、装备数。按最近确认的在场角色和装备核对各项触发条件。"
+            hint = ("限时工具须核对可复制费用、空备席、剩余次数及本轮能否兑现；未确认时比较直接增益。"
+                    "summary.field列为位置、角色、星级、装备数。按最近确认的在场角色和装备核对各项触发条件。"
                     "专属效果须有受益者或可行转型，"
                     "缺少证据时勿当作即时战力。比较全队收益、可用装备与当前生存风险。")
             if len((prefix + hint + observation + data).encode("utf-16-le")) <= 8000:

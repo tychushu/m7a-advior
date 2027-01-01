@@ -37,6 +37,13 @@ class Stats:
                     "src_x", "src_y", "dst_x", "dst_y", "src_index", "dst_index"):
             if type(values.get(key)) is int:
                 fields[key] = values[key]
+        if event == "economy":
+            for key in ("merge", "pair", "spot", "add", "project"):
+                if isinstance(values.get(key), list):
+                    fields[key + "_count"] = len(values[key])
+            for key in ("gold", "rolls", "roll", "buy", "sell", "xp", "to", "cost", "gap", "short", "left", "floor"):
+                if type(values.get(key)) is int:
+                    fields[key] = values[key]
         for key, pattern in (("page", r"[A-Z_]{2,32}"), ("slot", r"[FRB][1-9][0-9]?"),
                              ("stage", r"[1-3]-[1-9][0-9]?")):
             if isinstance(values.get(key), str) and re.fullmatch(pattern, values[key]):

@@ -8,7 +8,7 @@ from time import monotonic
 from typing import Callable
 
 from . import AdvisorError, AdvisorTimeout, InvalidPlan, LeaseTimeout, PlacementRejected, StalePlan
-from . import affixes
+from . import affixes, economy
 from .control import as_control
 from .context import board_summary
 from .knowledge import KnowledgeSource, retrieve
@@ -65,6 +65,7 @@ class Session:
     plans_left: int | None = None
     blocked_orb_stage: str | None = None
     shop_only: bool = False
+    economy: dict = field(default_factory=dict)
     _reviewed_refresh: str | None = field(default=None, init=False)
     _refresh: bool = field(default=False, init=False)
     _previous: dict | None = field(default=None, init=False)
@@ -85,7 +86,9 @@ class Session:
         return 40
 
     def _context(self, snapshot):
-        context = deepcopy(self.context)
+        context = deepcopy({k: v for k, v in self.context.items() if not k.startswith("_")})
+        if self.economy:
+            context["eco"] = dict(self.economy)
         if self.plans_left is not None and (snapshot.stage == "3-7" or (
                 snapshot.page in ("SHOP", "BOARD") and snapshot.occupied is not None)):
             context["plans_left"] = self.plans_left
@@ -366,8 +369,26 @@ class Session:
                 self.emit("correction", turn=turn, stage=stage,
                           trigger="protocol" if isinstance(value, InvalidPlan) else "validation")
                 continue
+            if (self.economy and not local and not self.single_step and not reviewed and attempt < 4
+                    and stage and self._reviewed_refresh != stage and self.context.get("_economic_review") != stage):
+                note = economy.review(plan, snapshot, self.economy, self.context.get("_budget"))
+                if (not note and self.economy.get("add") and self.economy.get("gap") == 0
+                        and plan.ops and plan.ops[-1].code == "fight" and len(plan.ops) == 1
+                        and stage != "3-7"):
+                    note = (f"现有余额可按常态花{self.economy['cost']}金升级，候补{self.economy['add']}。"
+                            "比较上场收益、损失利息和下一节点计划，若不值得可确认出战。")
+                if (not note and self.economy.get("project") and self.economy.get("contract")
+                        and plan.ops and plan.ops[-1].code == "fight"
+                        and not any(o.code == "use" and o.arg[0] == "投影仪" for o in plan.ops)):
+                    note = "临时工合约投影仪本节点可能失效，复核能否立即升星，不能兑现可确认出战。"
+                if note:
+                    self._reviewed_refresh = stage
+                    reviewed = True
+                    correction = note
+                    self.emit("review", stage=stage, turn=turn, trigger="economy")
+                    continue
             if (not local and not self.single_step and not reviewed and attempt < 4 and stage
-                    and self._reviewed_refresh != stage and len(plan.ops) == 1 and plan.ops[0].code == "rf"
+                    and self.context.get("_economic_review") != stage and self._reviewed_refresh != stage and len(plan.ops) == 1 and plan.ops[0].code == "rf"
                     and snapshot.refresh_cost and snapshot.gold is not None and not snapshot.free_refreshes):
                 count, *targets = plan.ops[0].arg
                 cap = min(plan.spend_limit, snapshot.gold - plan.reserve) // snapshot.refresh_cost
