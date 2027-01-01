@@ -579,6 +579,38 @@ async function testContent() {
     assert.deepStrictEqual(page.sent,[]);
     passed++;
   }
+  // live-12: the editor is still populated after the virtual list recycles rows.
+  for (const mode of ["cancel","stale","edited","partial","attachment","new","sent","missing"]) {
+    const p=loadAdvisorPage();
+    await p.receive({kind:"start",mode:"advisor",externalKnowledge:true});
+    p.editor.innerText="";
+    let id="turn1212";
+    const body={getAttribute:()=>id};
+    const q={textContent:"[SR-ADV-old] t=1212",querySelector:()=>q,
+      nextElementSibling:{querySelector:()=>body,getAttribute:k=>k==="data-test-id"?"model-response":"settled"}};
+    p.virtual={querySelector:()=>q};
+    p.queries.push(q);
+    p.onInsert=t=>t.replace(" prep","  prep");
+    p.onClick=()=>{
+      p.queries.unshift({innerText:"older"});
+      if (mode==="edited") p.editor.innerText+=" ";
+      if (mode==="partial") p.editor.innerText=p.editor.innerText.slice(0,-1);
+      if (mode==="attachment") p.attach();
+      if (mode==="new") id="turn1213";
+      if (mode==="sent") p.queries.push({innerText:"[SR-ADV-r1] prep"});
+      if (mode==="missing") p.virtual=null;
+    };
+    await p.receive(ask);
+    assert.strictEqual(p.clicks,1);
+    if (mode==="stale") { p.clock+=190000; p.tick(); }
+    else await p.receive(cancel);
+    const clean=mode==="cancel" || mode==="stale";
+    assert.strictEqual(p.editor.innerText==="",clean,mode);
+    await p.receive({kind:"health_probe",probe_id:"probe"});
+    assert.strictEqual(p.sent.at(-1).page_ready,clean,mode);
+    assert.strictEqual(p.removed,0);
+    passed++;
+  }
   // The send button can ignore the first click. A cancel in that window
   // must stop retries without leaving a stale draft that blocks the next turn.
   for (const edit of [false,true]) {

@@ -140,6 +140,12 @@ class Session:
                 self.advisor.exchange(cancel, deadline=monotonic() + 0.3, check=lambda: None)
             code = getattr(error, "code", None)
             # 必须在 lease.check() 之前识别请求超时，否则会被到期的 lease 覆盖成 LeaseTimeout。
+            if code in ("advisor_stale_reset", "advisor_send_failed"):
+                # 与超时共享一次空闲复核和新回合预算，保留传输错误分类。
+                self.emit("failure", error=code)
+                retry = AdvisorTimeout(str(error))
+                retry.code = code
+                raise retry from error
             if code == "advisor_timeout" or isinstance(error, AdvisorTimeout) or monotonic() >= deadline:
                 self.emit("failure", error="advisor_timeout")
                 if isinstance(error, AdvisorTimeout) and getattr(error, "code", None) == "advisor_timeout":

@@ -151,7 +151,8 @@ def test_prepare_board_view_changed_recovers_bounded(db, monkeypatch):
     assert len(bad_calls) == 3 and game2.actions == [{"pick": 2}]  # 仅开局到棋盘的那次 pick，prepare_board 失败期间无新增业务输入
 
 
-def test_advisor_timeout_waits_for_page_idle_and_reasks_without_replay(db, tmp_path, monkeypatch):
+@pytest.mark.parametrize("failure", ["advisor_timeout", "advisor_stale_reset", "advisor_send_failed"])
+def test_advisor_timeout_waits_for_page_idle_and_reasks_without_replay(db, tmp_path, monkeypatch, failure):
     from tasks.weekly.currency_advisor import AdvisorTimeout
 
     monkeypatch.setattr("tasks.weekly.currency_advisor.match.sleep", lambda _: None)
@@ -180,7 +181,9 @@ def test_advisor_timeout_waits_for_page_idle_and_reasks_without_replay(db, tmp_p
             self.req_ids.append(message["req_id"])
             if self.always or not self.timed_out:
                 self.timed_out = True
-                raise AdvisorTimeout("模拟首次顾问请求超时")
+                error = AdvisorError("模拟顾问传输失败")
+                error.code = failure
+                raise error
             ops = {"choice_pick": [{"pick": 2}], "prep_plan": [{"fight": True}]}.get(message["scene"], [])
             return {"ok": True, "decision": {"t": message["turn"], "ms": 6, "rg": 4, "ops": ops}}
 

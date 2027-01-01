@@ -302,6 +302,7 @@
   }
   function isOwnDraft(owner, current = draft()) {
     if (!owner || !owner.text || !current) return false;
+    if (owner.clicked && owner.raw) return editor()?.innerText===owner.raw && canonical(current)===canonical(owner.text);
     if (current === owner.text) return true;
     const cur = canonical(current), full = canonical(owner.text);
     return Boolean(owner.startedEmpty && cur.length >= 16 && cur.length < full.length && full.includes(cur));
@@ -498,10 +499,30 @@
       waiting=false;
       advReq=null;advScene=null;advStarted=0;advReqEpoch=0;advProtoMeta=null;
     }
+    // A virtual list can replace every DOM node while the last exchange stays put.
+    // Only expire the exact text captured before this click, never a partial match.
+    function expiredDraft(owner) {
+      if (!owner?.clicked || !current() || stopButton() || previews() || owner.filename ||
+          !owner.raw || editor()?.innerText!==owner.raw || !owner.text.startsWith("[SR-ADV-"+owner.id+"] ")) return false;
+      const queries=queriesOnPage();
+      if (queries.some(q=>(q.textContent||q.innerText||"").includes("[SR-ADV-"+owner.id+"]"))) return false;
+      if (owner.virtual) {
+        const pair=latestExchange();
+        return !!owner.previous && pair?.id===owner.previous && pair.query===owner.previousQuery &&
+          !!pair.query && !pair.query.includes("[SR-ADV-"+owner.id+"]");
+      }
+      return queries.length===queryCount && (queries.at(-1)||null)===lastQueryNode;
+    }
     function resetStaleAdvise(maxAgeMs=advTimeoutMs) {
       if (!waiting || advReq===null || !advStarted) return false;
       if (Date.now()-advStarted < maxAgeMs) return false;
       const staleId=advReq, staleEpoch=advReqEpoch;
+      const owner=activeRequest;
+      if (owner && owner.id===staleId && owner.epoch===staleEpoch) {
+        advGen++;
+        activeRequest=null;
+        if (expiredDraft(owner)) void clearOwnAdvisorDraft(owner);
+      }
       clearAdviseWait();
       status("顾问等待超时，已自动复位");
       try {port.postMessage({kind:"advise_result",req_id:staleId,session_epoch:staleEpoch,error:"advisor_stale_reset"});} catch {}
@@ -602,9 +623,7 @@
           if (!current()) return halt("对话已切换","stop");
           // A click may leave the exact draft unsent. Never touch a new or
           // edited draft, even if Gemini has not finished answering yet.
-          const queries=queriesOnPage();
-          const unsent=waiting && !stopButton() && draft()===owner.text &&
-            queries.length===queryCount && (queries.at(-1)||null)===lastQueryNode;
+          const unsent=waiting && expiredDraft(owner);
           clearAdviseWait();
           if (!owner.clicked || unsent) await clearOwnAdvisorDraft(owner);
           if (!activeRequest) status("顾问请求已取消");
@@ -727,6 +746,10 @@
           };
           arm(tag, msg.scene || null);
           status("等待顾问决策");
+          owner.virtual=!!($('[data-chat-scrollport]') || $('[data-testid="latest-turn-exchange"]'));
+          owner.previous=previousExchange;
+          owner.previousQuery=latestExchange()?.query;
+          owner.raw=editor()?.innerText;
           owner.clicked=true;
           btn.click(); // primary submit
           const stillUnsent = () => gen===advGen && current() && waiting && !stopButton() &&
@@ -748,7 +771,7 @@
             }
             await waitFor(() => !stillUnsent(), msg.image ? 2000 : 800, 250);
           }
-          if (stillUnsent()) {
+          if (stillUnsent() && expiredDraft(owner)) {
             clearAdviseWait();
             await clearOwnAdvisorDraft(owner);
             try {port.postMessage({kind:"advise_result",req_id:msg.req_id,
