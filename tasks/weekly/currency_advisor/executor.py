@@ -392,10 +392,11 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
             else:
                 current = game.read()
         except UnstableFrame as exc:
-            if (exc.diagnosis == "move_black_market" and op.code == "mv" and recovery_stage is None
+            if (exc.diagnosis == "move_black_market" and op.code == "mv"
+                    and (recovery_stage is None or recovery_stage == before.get("stage"))
                     and not market_checked and hasattr(game, "dismiss_move_market")):
                 market_checked = True
-                game.dismiss_move_market(before, check)
+                game.dismiss_move_market(before, check, recovery_move=op.arg if recovery_stage else None)
             reward_frame = supply_frame = None
             progress("unstable")
             refusal_frames.clear()

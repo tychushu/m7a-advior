@@ -3864,13 +3864,48 @@ def test_r12_black_market_move_never_replays_or_verifies_by_dismissal(game, case
     screen.page = ui.Page.BLACK_MARKET
     screen.click = lambda point, check: screen.events.append(point)
     if case == "obscured":
-        screen.texts = lambda area: [ui.Label("购买", (1460, 700))]
+        screen.texts = lambda area: [ui.Label("购买", (1550, 700))]
     before = dict(stage=screen.stage, page="BOARD", gold=9 if case == "gold_changed" else 10)
     backend = EdgeBackend(screen, lambda: screen)
     with pytest.raises(AdvisorError, match="保留交易锁"):
         _observe(backend, Op("mv", ("B1", "F1")), before, lambda: None, Wait(0, 0, 4),
                  recovery_stage=screen.stage if case == "recover" else None)
-    assert screen.events == ([(1460, 700)] if case == "live" else [])
+    assert screen.events == ([(1550, 700)] if case == "live" else [])
+
+
+@pytest.mark.parametrize("case", ["ok", "stage", "gold", "level", "exp", "bench", "source", "blocked", "blank", "page", "record"])
+def test_live12_market_recovery_requires_two_matching_frames(game, case):
+    from tasks.weekly.currency_advisor.executor import _observe
+    from tasks.weekly.currency_advisor.protocol import Op
+    from copy import copy
+
+    screen, _ = game
+    screen.stage, screen.page, screen.gold = None, ui.Page.BLACK_MARKET, 40
+    screen.level, screen.experience = 9, (6, 84)
+    screen.click = lambda point, check: screen.events.append(point)
+    occupied = {1, 2, 4, 6, 8}
+    def slots(indices, blocked=False):
+        return tuple(ui.Slot("bench", i-1, (0, 0), i in indices, blocked=blocked) for i in range(1, 10))
+    screen.bench_slots = lambda: slots(occupied)
+    second = copy(screen)
+    if case == "stage": second.stage = "3-5"
+    if case == "gold": second.gold = 39
+    if case == "level": second.level = 8
+    if case == "exp": second.experience = (10, 84)
+    if case == "bench": second.bench_slots = lambda: slots(occupied - {1})
+    if case == "source": second.bench_slots = lambda: slots(occupied | {3})
+    if case == "blocked": second.bench_slots = lambda: slots(occupied, True)
+    if case == "blank": second.texts = lambda area: [ui.Label("出战", (1550, 700))]
+    if case == "page": second.page = ui.Page.BOARD
+    before = dict(stage="3-4", page="BOARD", gold=40, level=9, exp=[6,84],
+                  occupied=[["bench", i, None if i == 8 else 1, 0] for i in occupied | {3}],
+                  pieces=[dict(slot="B3", name="翡翠")], empty=["R4","B5","B7","B9"])
+    frames = iter([screen, screen, second] + [screen]*5)
+    backend = EdgeBackend(screen, frames.__next__)
+    with pytest.raises(AdvisorError, match="保留交易锁"):
+        _observe(backend, Op("mv", ("B3", "R4")), before, lambda: None, Wait(0, 0, 4),
+                 recovery_stage="3-5" if case == "record" else "3-4")
+    assert screen.events == ([(1550, 700)] if case == "ok" else [])
 
 
 @pytest.mark.parametrize("entry", ["preview", "halo_empty", "halo_other_hero", "halo_filled"])

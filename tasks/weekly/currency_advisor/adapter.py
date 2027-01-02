@@ -639,19 +639,39 @@ class EdgeBackend(BoundBackend):
             return self.roster.collapsed_view(frame, state, self._garden_target)
         return state
 
-    def dismiss_move_market(self, before, check):
-        """仅在在线移动回执期间核实遮挡，点一次非商品空白区，之后仍按原移动证据对账。"""
+    def dismiss_move_market(self, before, check, *, recovery_move=None):
+        """仅收起遮挡。恢复时另核对备席到场上的移动痕迹，不据此核销。"""
         if self.device is None or before.get("page") != "BOARD" or before.get("gold") is None:
             return
+        expected = None
+        if recovery_move:
+            src, dst = recovery_move
+            # 未定名的占用格也必须保留，不能仅用已识别角色重建备席。
+            bench = {f"B{i}" for zone, i, _, _ in before.get("occupied") or () if zone == "bench"}
+            empty = set(before.get("empty", ()))
+            if (src not in bench or bench & empty or not dst.startswith(("F", "R")) or dst not in empty
+                    or not any(p["slot"] == src for p in before.get("pieces", ()))
+                    or not before.get("level") or not before.get("exp")
+                    or bench | {s for s in empty if s.startswith("B")} != {f"B{i}" for i in range(1, 10)}):
+                return
+            expected = bench - {src}
         io = Interaction(self.device, self.reader.capture, self.roster, check, emit=self.emit)
-        point = (1460, 700)
+        # 1920×1080 黑市面板下方，避开 R7 边框、装备和出战按钮。
+        point = (1550, 700)
         for _ in range(2):
             frame = io.frame()
             if (frame.page != ui.Page.BLACK_MARKET or frame.stage not in (None, before["stage"])
                     or frame.gold != before["gold"] or not detail._blank(frame, point)):
                 return
+            if expected is not None:
+                slots = frame.bench_slots()
+                if (frame.level != before["level"] or frame.experience != tuple(before["exp"])
+                        or len(slots) != 9 or any(s.blocked for s in slots)
+                        or {f"B{s.index+1}" for s in slots if s.occupied} != expected):
+                    return
         io.inspect(point)
-        self.emit("navigation", op="market_close", status="click", stage=before["stage"])
+        self.emit("navigation", op="market_close", status="click", stage=before["stage"],
+                  trigger="move_recover" if recovery_move else "move")
 
     def dismiss_investment_market(self, before, check):
         """投资选择后弹出的黑市只作一次空白点关闭，随后用棋盘投资结果标签对账。"""
