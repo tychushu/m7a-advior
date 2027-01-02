@@ -1869,3 +1869,64 @@ def test_secondhand_refresh_reward_requires_independent_evidence(journal, fault)
         assert status == ("verified" if fault == "restart" else "unknown")
         assert not game.inputs
     assert bool(journal.pending()) == (fault not in ("live", "restart"))
+
+
+@pytest.mark.parametrize("case", ["online", "return_one", "return_zero", "resume", "crash",
+                                  "wrong_gear", "wrong_item", "wrong_portrait", "changed_gold", "other_slot"])
+def test_swap_named_gear_underread_through_compensation(journal, case):
+    old = Piece("F4", "花火", 2, 0, "F", equipment=("折叠小刀",), cost=2, portrait="ab"*32)
+    new = Piece("B1", "椒丘", 1, 0, "FR", cost=3, portrait="cd"*32)
+    game = Game(stage="3-7", page="BOARD", shop=None, pieces=(old, new), empty=("B2",),
+                occupied=(("front", 4, 2, 0), ("bench", 1, 1, 0)))
+    original = game.state
+    moved = replace(old, slot="B2", gear=1)
+    mid = replace(original, pieces=(new, moved), capacity=(0, 1), empty=("F4",),
+                  occupied=(("bench", 1, 1, 0), ("bench", 2, 2, 1)))
+
+    def dispatch(op, before, check):
+        check()
+        if op.arg == ("B1", "F4") and case != "online":
+            raise NotSent("模拟第二步未派发")
+        game.inputs.append(op.wire())
+        if op.arg == ("F4", "B2"):
+            game.state = mid
+        elif op.arg == ("B1", "F4"):
+            game.state = replace(mid, capacity=(1, 1), empty=("B1",), pieces=(replace(new, slot="F4"), moved),
+                                 occupied=(("front", 4, 1, 0), ("bench", 2, 2, 1)))
+        else:
+            assert op.arg == ("B2", "F4")
+            back = replace(old, gear={"return_one": 1, "wrong_gear": 2}.get(case, 0))
+            if case == "wrong_item":
+                back = replace(back, equipment=("量产型装甲",))
+            if case == "wrong_portrait":
+                back = replace(back, portrait="ef"*32)
+            game.state = replace(original, pieces=(back, new), gold=9 if case == "changed_gold" else original.gold,
+                                 occupied=(("front", 4, 2, back.gear), ("bench", 1, 1, int(case == "other_slot"))))
+            if case == "crash":
+                raise RuntimeError("补偿中断")
+
+    game.dispatch = dispatch
+    run = runtime(game, Advisor([{"swap": ["B1", "F4"]}]), journal)
+    if case in ("resume", "crash"):
+        journal.begin_swap(dict(match="match", stage="3-7", turn=7, before=original.facts(),
+                                incoming="B1", outgoing="F4", spare="B2"))
+        tx = journal.plan("match", "3-7", 7, {"mv": ["F4", "B2"]}, original.facts())
+        journal.transition(tx, "attempted")
+        journal.transition(tx, "verified", after=mid.facts())
+        game.state = mid
+        if case == "crash":
+            with pytest.raises(RuntimeError, match="补偿中断"):
+                run.recover(rollback_swap=True)
+            assert run.recover(rollback_swap=True) == "no_effect"
+        else:
+            assert run.recover(rollback_swap=True) == "rolled_back"
+        assert game.inputs == [{"mv": ["B2", "F4"]}]
+    elif case in ("online", "return_zero", "return_one"):
+        assert run.step().status == ("verified" if case == "online" else "rolled_back")
+        assert game.inputs == [{"mv": ["F4", "B2"]}, {"mv": ["B1" if case == "online" else "B2", "F4"]}]
+    else:
+        with pytest.raises(AdvisorError, match="回执不明"):
+            run.step()
+        assert journal.pending() and journal.interrupted_swap()
+        return
+    assert not journal.pending() and not journal.interrupted_swap()

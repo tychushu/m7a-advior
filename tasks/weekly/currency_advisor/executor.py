@@ -313,7 +313,7 @@ def _equipment_elsewhere(op, before, state):
 
 def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=None, recovery_stage=None, panel=None,
              dispatch_reconcile=False, precision_reward=None, supply=None, archived_reward=None, check_refresh=False,
-             encounter_stage=None):
+             encounter_stage=None, rollback=None):
     """两次连续一致的业务回执才落定。动画、旧帧或单次 OCR 漏读均不算成功。"""
     start = monotonic()
     previous = current = None
@@ -461,6 +461,8 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
             outcome = scoped if scoped is not None else game.verify(op, observed, current)
         else:
             outcome = game.verify(op, observed, current)
+        if rollback and outcome == "unknown" and _restored_underread(rollback, before, current):
+            outcome = "verified"
         if precision_reward and outcome == "unknown":
             from .investment import precision_reward_matches
             if obs and obs.frame_digest and precision_reward_matches(precision_reward, current):
@@ -690,6 +692,7 @@ def _recover_one(game: Backend, journal: Journal, match: str, check: Check, wait
             encounter_stage = run.get("stage")
     outcome, current = _observe(game, op, record.before, check, wait, emit=emit, tx=record.id, supply=supply,
                                 encounter_stage=encounter_stage,
+                                rollback=_rollback_origin(journal, match, record.turn, op),
                                 archived_reward=archived, check_refresh=check_refresh,
                                 recovery_stage=record.stage, panel=panel, precision_reward=precision_reward)
     transfer = False
@@ -776,7 +779,10 @@ def recover(game: Backend, journal: Journal, match: str, check: Check, wait=Wait
             journal.end_swap()
             return "no_effect"
     if isinstance(game, Restoration) and (pending or swap):
-        game.restore(pending.before if pending else swap["before"])
+        # 补偿已派发后重启时，目标是原始场上格。保留原格肖像和装备详情做参照。
+        compensating = (pending and swap and pending.turn == swap["turn"]
+                        and pending.action == {"mv": [swap["spare"], swap["outgoing"]]})
+        game.restore(pending.before if pending and not compensating else swap["before"])
         # 仅在叠层使用原后台位置校正透视。普通战备页仍按首步完成后的卡位区分同名卡。
         if pending and swap and isinstance(game, RailRestoration) and _back_swap_second(journal, swap) == pending:
             game.restore_rail(swap["before"])
@@ -948,6 +954,50 @@ def _matches_swap_receipt(first, current, intent):
     return first.after == dict(current, pieces=[p for p in current["pieces"] if p["slot"] in after_slots])
 
 
+def _same_withdrawn_card(old, moved):
+    """仅允许已经由详情和备席双重确认的件数修正，其余身份字段严格一致。"""
+    from .backend import field_underread
+    if moved is None:
+        return False
+    if (old.slot.startswith(("F", "R")) and old.portrait
+            and (moved.slot.startswith("B") or moved.slot == old.slot)
+            and field_underread(old.gear, old.equipment, moved.gear)):
+        moved = replace(moved, gear=old.gear)
+    return replace(moved, slot=old.slot) == old
+
+
+def _rollback_origin(journal, match, turn, op):
+    if op.code != "mv" or not op.arg[0].startswith("B"):
+        return None
+    intent = journal.interrupted_swap()
+    if (not intent or intent["match"] != match or intent["turn"] != turn
+            or tuple(op.arg) != (intent["spare"], intent["outgoing"])):
+        return None
+    return intent
+
+
+def _restored_underread(intent, before, current):
+    """仅补偿原换人时允许复现原场上漏计，要求全盘复原且具名装备未变。"""
+    from .backend import field_underread
+    original = intent["before"]
+    dst, src = intent["outgoing"], intent["spare"]
+    old = next((p for p in original["pieces"] if p["slot"] == dst), None)
+    bench = next((p for p in before["pieces"] if p["slot"] == src), None)
+    target = next((p for p in current.pieces if p.slot == dst), None)
+    if (not old or not bench or not target or current.move_refused or current.page != "BOARD"
+            or current.stage != intent["stage"] or not original.get("occupied")
+            or src not in current.empty or dst not in before["empty"] or not old.get("portrait")
+            or not field_underread(old["gear"], old.get("equipment"), bench["gear"])
+            or target.gear != old["gear"] or list(target.equipment) != old["equipment"]
+            or bench.get("equipment") != old["equipment"]
+            or not _same_card_map([old], [dict(bench, slot=dst)])):
+        return False
+    facts = current.facts()
+    return (all(facts[k] == original[k] for k in
+                ("gold", "level", "exp", "capacity", "inventory", "tools", "bag_space", "occupied", "empty"))
+            and _same_card_map(facts["pieces"], original["pieces"]))
+
+
 class Executor:
     def __init__(self, game: Backend, journal: Journal, match: str, check: Check, *,
                  wait=Wait(), emit=lambda *a, **kw: None, remaining=None,
@@ -1061,7 +1111,7 @@ class Executor:
             from .supply_receipt import expected_reward
             supply = expected_reward(self.journal, self.match, tx, facts, op)
             status, state = _observe(self.game, op, facts, self.check, self.wait, evidence, emit=self.emit, tx=tx,
-                                     supply=supply)
+                                     supply=supply, rollback=_rollback_origin(self.journal, self.match, turn, op))
         except BaseException:
             mark("unknown", reason="observation")
             raise
@@ -1147,8 +1197,8 @@ class Executor:
         units = {p.slot: p for p in state.pieces}
         interim = {p.slot: p for p in first.state.pieces}
         moved = interim.get(spare)
-        if (interim.get(incoming) != units[incoming] or moved is None
-                or replace(moved, slot=outgoing) != units[outgoing] or outgoing not in first.state.empty):
+        if (interim.get(incoming) != units[incoming] or not _same_withdrawn_card(units[outgoing], moved)
+                or outgoing not in first.state.empty):
             raise AdvisorError("换人第一步后目标发生变化，等待对账")
         try:
             second = self._step(Op("mv", (incoming, outgoing)), first.state, turn, budget, reserve)
@@ -1169,8 +1219,12 @@ class Executor:
         if second.state != first.state:
             raise AdvisorError("换人后盘面不稳定，已停止回滚")
         rollback = self._step(Op("mv", (spare, outgoing)), second.state, turn, budget, reserve)
+        restored = {p.slot: p for p in rollback.state.pieces}
         if (rollback.status != "verified" or rollback.state.capacity != state.capacity
-                or set(rollback.state.pieces) != set(state.pieces) or spare not in rollback.state.empty):
+                or len(restored) != len(rollback.state.pieces) or restored.keys() != units.keys()
+                or any(restored[k] != u for k, u in units.items() if k != outgoing)
+                or not _same_withdrawn_card(units[outgoing], restored[outgoing])
+                or spare not in rollback.state.empty):
             raise AdvisorError("换人回滚未完成，已停止执行")
         self.journal.end_swap()
         return Result("rolled_back", rollback.state)

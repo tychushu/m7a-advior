@@ -4369,3 +4369,28 @@ def test_encounter_resume_uses_post_battle_stage(game, start):
         assert result == "verified" and not db.pending()
     else:
         assert result == "unknown" and db.pending().id == tx
+
+
+@pytest.mark.parametrize("x,shift", [(534, 50), (960, 44), (1386, 38)])
+def test_back_role_uses_perspective_for_both_indicators(x, shift):
+    from PIL import Image
+    from tasks.weekly.currency_advisor.edge_perception import Frame
+    pixels = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    pixels[613:620, x+shift-4:x+shift+3] = 255
+    pixels[623:631, x+shift-2:x+shift+5] = 255
+    frame = Frame(Image.fromarray(pixels), ())
+    assert frame.card_role(ui.Slot("back", 0, (x, 667), True)) == (True, True)
+
+
+def test_compensated_same_slot_lift_checks_original_portrait():
+    from tasks.weekly.currency_advisor import edge_board as eb
+    from tasks.weekly.currency_advisor.snapshot import Piece
+    rng = np.random.default_rng(2252)
+    normal, lifted = rng.integers(0, 256, (2, 61, 60, 3), dtype=np.uint8)
+    unit = Piece("F4", "花火", 2, 0, "F", portrait=eb.signature(lifted))
+    slot = ui.Slot("front", 3, (1173, 405), True)
+    frame = SimpleNamespace(page=ui.Page.BOARD, slot_mark=lambda pt: lifted if pt == (1173, 393) else normal,
+                            _card_lift=lambda s: 12)
+    assert eb._matches(frame, slot, unit, None)
+    frame._card_lift = lambda s: 0
+    assert not eb._matches(frame, slot, unit, None)

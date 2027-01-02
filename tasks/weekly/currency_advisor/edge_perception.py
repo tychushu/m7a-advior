@@ -537,6 +537,16 @@ class Frame(ui.Frame):
     def card_stars(self, slot, *, separate_glow=True):
         return super().card_stars(slot, separate_glow=separate_glow)
 
+    def card_role(self, slot):
+        if slot.zone != "back":
+            return super().card_role(slot)
+        # 1080p 后台卡面沿纵轴倾斜。按肖像校正同一斜率投影右上方两枚站位标记。
+        x, y = slot.point
+        shift = round(44 - 44 * (x - 960) / 3000)
+        projected = self._card_role((x, y - self._card_lift(slot)), shift)
+        # 巡海游侠等标识仍可能绘制在常规位置。两种读数不能拼成双区。
+        return projected if any(projected) else super().card_role(slot)
+
     def card_equipment(self, slot):
         return equipment_count(self, slot)
 

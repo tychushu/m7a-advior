@@ -9,7 +9,7 @@ import numpy as np
 from .. import currency_wars_ui as ui
 from ..currency_wars_strategy import SPECIAL
 from . import AdvisorError, UnstableFrame, ViewChanged
-from .backend import move_receipt
+from .backend import field_underread, move_receipt
 from .executor import NotSent
 from .detail import BOARDS, close as close_detail, detail_page
 from .perception import normalize_name
@@ -84,6 +84,13 @@ def _matches(frame, slot, unit, mark):
         if current and (int(current, 16) ^ int(unit.portrait, 16)).bit_count() <= 24:
             return True
     # 备席与前后台卡面缩放不同，前台与后台之间也有细微差异。仅对跨区候选作多尺度匹配。
+    if (mark is None and slot.zone in ("front", "back") and position(slot) == unit.slot
+            and frame.page == ui.Page.BOARD and hasattr(frame, "_card_lift") and (lift := frame._card_lift(slot))):
+        # 撤回后补偿到原位时，仍保留同一格的原始摘要，先消除白框上抬再比较。
+        x, y = slot.point
+        token = signature(frame.slot_mark((x, y - lift)))
+        if token and (int(token, 16) ^ int(unit.portrait, 16)).bit_count() <= 24:
+            return True
     source_zone = {"F": "front", "R": "back", "B": "bench"}.get(unit.slot[:1])
     if source_zone is None or source_zone == slot.zone:
         return False
@@ -715,9 +722,9 @@ class Roster:
             return None
         unchanged = gear == unit.gear and stars == unit.stars
         keep_equipment = unchanged or (
-            stars == unit.stars and unit.slot.startswith("R") and slot.zone == "bench"
-            and unit.gear == 0 and gear == len(unit.equipment) == 1
-            and unit.equipment[0] != "未知成品"
+            stars == unit.stars and unit.slot.startswith(("F", "R"))
+            and (slot.zone == "bench" or unit.slot == key)
+            and field_underread(unit.gear, unit.equipment, gear)
         )
         return replace(unit, slot=key, stars=stars, gear=gear,
                        sale=unit.sale if unit.slot == key and unchanged else None,

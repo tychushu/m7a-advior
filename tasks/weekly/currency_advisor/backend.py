@@ -119,6 +119,12 @@ def _portrait_close(left, right) -> bool:
         return left == right
 
 
+def field_underread(gear, equipment, bench_gear):
+    """场上漏计的装备必须有具名详情，且撤回后可见件数完全相符。"""
+    return (gear == 0 and bool(equipment) and bench_gear == len(equipment)
+            and all(name and name != "未知成品" for name in equipment))
+
+
 def move_receipt(op: Op, before: dict, after: Snapshot) -> Outcome:
     src, dst = op.arg
     if after.stage != before["stage"] or after.page != before["page"]:
@@ -135,13 +141,10 @@ def move_receipt(op: Op, before: dict, after: Snapshot) -> Outcome:
     # 装备图标计数 None 表示未读出（跨区常见），有肖像佐证时不作为身份冲突；双方都读到时须一致。
     # 场上（前台/后台）装备图标偶发漏读为 0、但详情已核实具名装备时，撤回备席后读数与详情件数吻合才放行。
     old_equipment = tuple(old.get("equipment") or ())
-    field_underread = (
-        not src.startswith("B") and dst.startswith("B")
-        and old["gear"] == 0 and now.gear is not None
-        and now.gear == len(old_equipment) > 0
-        and "未知成品" not in old_equipment
-    )
-    gear_ok = old["gear"] is None or now.gear is None or old["gear"] == now.gear or field_underread
+    corrected = (src.startswith(("F", "R")) and dst.startswith("B")
+                 and field_underread(old["gear"], old_equipment, now.gear)
+                 and (not now.equipment or now.equipment == old_equipment))
+    gear_ok = old["gear"] is None or now.gear is None or old["gear"] == now.gear or corrected
     if old.get("portrait") and now.portrait:
         return "verified" if (_portrait_close(old["portrait"], now.portrait) and gear_ok) else "unknown"
     return "verified" if (now.gear is not None and now.gear == old["gear"]) else "unknown"
