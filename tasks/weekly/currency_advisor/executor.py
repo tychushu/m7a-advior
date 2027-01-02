@@ -460,7 +460,10 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
             previous = None
             continue
         observed = before | {"_selection": evidence} if isinstance(evidence, Selection) else before
-        if current.page == "INVESTMENT_INFO":
+        if op.code == "rf" and before.get("free_label"):
+            from .receipt_reader import free_label_receipt
+            outcome = "verified" if free_label_receipt(before, obs) else "unknown"
+        elif current.page == "INVESTMENT_INFO":
             actual = (current.stage, current.hp, *current.investment_results)
             outcome = "verified" if panel == actual else "unknown"
         elif obs is not None and obs.unknown_fields and op.code in ("b", "rf") and before.get("page") == "SHOP":
@@ -582,6 +585,11 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
             key = (outcome, current)
         if op.code == "craft" and current.page == "INVENTORY_CRAFT":
             key = (*key, current.gold, current.recipes)
+        if op.code == "rf" and before.get("free_label") and outcome == "verified":
+            key = (*key, current.free_label, current.level, current.empty, current.shop, current.sold_out)
+            if previous_special_frame == obs.frame_digest:
+                continue
+            previous_special_frame = obs.frame_digest
         if bonus:
             key = (*key, bonus, current.level, current.exp, current.capacity, current.xp_cost,
                    current.empty, current.pieces, obs.reward_bench)
@@ -608,6 +616,8 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
                                       and not current.stage.startswith("choice/")):
                     outcome = "unknown"
             extra = {"trigger": bonus} if bonus else {}
+            if op.code == "rf" and before.get("free_label"):
+                extra["trigger"] = "free_label_pair"
             if op.code == "eq":
                 slot = op.arg[1]
                 target = next((p for p in current.pieces if p.slot == slot), None)
@@ -1309,6 +1319,9 @@ class Executor:
                 return self._halo_round(state, turn)
             count = op.arg[0] if op.code == "rf" else 64 if op.code == "xp" else 1
             for _ in range(count):
+                if op.code == "rf" and (state.refresh_cost != before.refresh_cost
+                                        or state.free_label != before.free_label):
+                    return Result("replan", state, spent, "refresh_state_changed", op)
                 if op.code == "rf" and any(c.name in op.arg[1:] or mergeable(state.pieces, c)
                                            or (idx == 0 and mergeable(before.pieces, c))
                                            for c in state.shop or ()):
@@ -1374,7 +1387,8 @@ class Executor:
                 if state.stage != before.stage or before.page == "BENCH_FULL":
                     return Result("replan", state, spent, "stage_or_bench_changed", op)
                 if op.code == "rf":
-                    if (state.refresh_cost != prev_state.refresh_cost or state.level != prev_state.level
+                    if (state.refresh_cost != prev_state.refresh_cost or state.free_label != prev_state.free_label
+                            or state.level != prev_state.level
                             or state.capacity != prev_state.capacity or state.empty != prev_state.empty
                             or state.exp != prev_state.exp or state.choices):
                         return Result("replan", state, spent, "refresh_state_changed", op)
@@ -1383,6 +1397,13 @@ class Executor:
                             or any(p.stars > old.stars for p in state.pieces for old in before.pieces
                                    if (p.slot, p.name) == (old.slot, old.name))):
                         return Result("replan", state, spent, "refresh_limit", op)
+                if (isinstance(self.game, MultiView) and not single_step and state.page == "BOARD"
+                        and any(o.code == "fight" for o in remaining_ops)
+                        and ((op.code == "xp" and state.level == op.arg)
+                             or (op.code == "s" and not any(k.startswith("B") for k in prev_state.empty)
+                                 and any(k.startswith("B") for k in state.empty)))):
+                    # 完成升级或腾出首个空位后，旧出战后缀失效；不能重放前缀。
+                    return Result("replan", state, spent, "shop_reassess", op)
                 if op.code == "xp" and state.level is not None and state.level >= op.arg:
                     if (any(o.code == "fight" for o in remaining_ops)
                             and not any(o.code in ("mv", "swap") for o in remaining_ops)

@@ -350,7 +350,11 @@ def validate(plan: Advice, state: Snapshot, history: History) -> list[dict]:
                 if bag is not None:
                     bag += len(items)
         elif code == "rf":
-            if not state.shop_version or (cost == 0 and (type(state.free_refreshes) is not int or state.free_refreshes <= 0)):
+            if state.free_label:
+                if (cost != 0 or state.free_refreshes is not None or not state.shop_version
+                        or len(plan.ops) != 1 or arg[0] != 1):
+                    raise InvalidPlan(code, "免费次数未标明，只能独立授权一次 rf，刷后重读报价")
+            elif not state.shop_version or (cost == 0 and (type(state.free_refreshes) is not int or state.free_refreshes <= 0)):
                 raise InvalidPlan(code, "刷新版本或免费次数未知")
         elif code == "pick" and arg > len(state.choices):
             raise InvalidPlan(code, "选项已变化")

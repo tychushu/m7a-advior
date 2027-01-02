@@ -616,21 +616,38 @@ class Frame(ui.Frame):
         return trait_terms(self, area, known)
 
     @cached_property
+    def _refresh_evidence(self):
+        # 不把孤立的数字（可能是刷新价格或其他 UI）当作免费次数。
+        labels = self.texts(ui.SHOP_REFRESH)
+        paid = [l for l in labels if l.text == "刷新"]
+        free = [l for l in labels if l.text.startswith("免费刷新")]
+        if not free:
+            return (paid[0] if len(paid) == 1 else None), None, False
+        button = free[0]
+        if paid or len(free) != 1 or any("自动刷新" in l.text for l in labels):
+            return button, None, False
+        text = button.text
+        if text == "免费刷新":
+            parts = [l.text for l in labels if l.text != text and ("次" in l.text or "还剩" in l.text)]
+            if not parts:
+                return button, None, True
+            if len(parts) != 1:
+                return button, None, False
+            text += parts[0]
+        match = re.fullmatch(r"免费刷新(?:还剩(\d{1,2})次|[（(]?(\d{1,2})次?[）)]?)", text)
+        return button, int(match[1] or match[2]) if match else None, False
+
+    @cached_property
     def shop_free_refreshes(self):
-        """只接受按钮区域明确显示的免费刷新次数。"""
-        counts = set()
-        for label in self.texts(ui.SHOP_REFRESH):
-            match = re.fullmatch(r"免费刷新(?:还剩(\d{1,2})次|[（(]?(\d{1,2})次?[）)]?)", label.text)
-            if match:
-                counts.add(int(match[1] or match[2]))
-        return next(iter(counts)) if len(counts) == 1 else None
+        return self._refresh_evidence[1]
+
+    @cached_property
+    def free_label(self):
+        return self._refresh_evidence[2]
 
     @cached_property
     def refresh_button(self):
-        label = self.find(*ui.SHOP_REFRESH_LABELS, area=ui.SHOP_REFRESH)
-        if label or self.shop_free_refreshes is None:
-            return label
-        return next((l for l in self.texts(ui.SHOP_REFRESH) if l.text.startswith("免费刷新")), None)
+        return self._refresh_evidence[0]
 
     @cached_property
     def shop_open(self):
@@ -639,9 +656,7 @@ class Frame(ui.Frame):
     @cached_property
     def shop_refresh_price(self):
         if self.refresh_button and self.refresh_button.text.startswith("免费刷新"):
-            return 0 if self.shop_free_refreshes != 0 else None
-        if self.shop_free_refreshes:
-            return None
+            return 0 if self.free_label or self.shop_free_refreshes else None
         return super().shop_refresh_price
 
     @cached_property

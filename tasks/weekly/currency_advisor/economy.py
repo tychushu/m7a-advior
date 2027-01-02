@@ -78,10 +78,62 @@ def _level(state, history):
     return level
 
 
+def shop_window(stage, records):
+    """用已核实的升级或满席腾位划分商店访问窗口，重启后仍可重建。"""
+    for r in reversed(records):
+        if r.status != "verified" or not r.after:
+            continue
+        if ("xp" in r.action and r.before.get("level") and r.after.get("level")
+                and r.before["level"] < r.after["level"]):
+            return [stage, r.id, "level_up"]
+        if ("s" in r.action and "empty" in r.before
+                and not any(k.startswith("B") for k in r.before["empty"])
+                and any(k.startswith("B") for k in r.after.get("empty", ()))):
+            return [stage, r.id, "bench_open"]
+    return [stage, 0, "terminal"] if stage == "3-7" else None
+
+
+def targets(state, history):
+    """只估算一星卡补到二星，按当前可见单价预留全部缺卡成本。"""
+    ones = [p for p in state.pieces if p.stars == 1 and p.name]
+    field = {p.name for p in ones if not p.slot.startswith("B")}
+    counts = Counter(p.name for p in ones)
+    rows = []
+    for name, count in counts.items():
+        if count not in (1, 2) or name in history.sold or (count == 1 and name not in field):
+            continue
+        prices = {p.cost for p in ones if p.name == name and p.cost}
+        prices.update(c.cost for c in state.shop or () if c.name == name and c.stars == 1)
+        if len(prices) != 1:
+            continue
+        need = 3 - count
+        total = need * prices.pop()
+        cap = None
+        if "rf" in state.allowed and state.refresh_cost and state.gold >= total:
+            cap = (state.gold - total) // state.refresh_cost
+        rows.append([name, need, total, cap])
+    rows.sort(key=lambda r: (r[1], r[0] not in field, r[2]))
+    return rows[:8]
+
+
 def summarize(state, records, history, saved, *, quick=False):
     if state.gold is None or state.occupied is None or state.page not in ("BOARD", "SHOP"):
         return {}
     result = totals(records)
+    if state.level == 10:
+        result["max"] = True
+    pairs = Counter((p.name, p.stars) for p in state.pieces if p.stars < 3)
+    at_risk = [p.slot for p in state.pieces if p.slot.startswith("B") and p.sale and not p.equipment
+               and p.gear == 0 and p.name not in history.bought and pairs[p.name, p.stars] == 2]
+    if at_risk and "s" in state.allowed:
+        result["split"] = at_risk
+    if state.shop is not None:
+        result["rf"] = ("blocked" if "rf" not in state.allowed else "free_once" if state.free_label
+                        else "free" if state.refresh_cost == 0 else "paid")
+        result["free_used"] = sum(r.status == "verified" and "rf" in r.action
+                                  and r.before.get("refresh_cost") == 0 for r in records)
+        if "rf" in state.allowed:
+            result["targets"] = targets(state, history)
     if not quick:
         result.update(_level(state, history))
     if records:
@@ -91,7 +143,7 @@ def summarize(state, records, history, saved, *, quick=False):
     if saved and saved["stage"] == state.stage:
         result["left"] = max(0, saved["roll_cap"] - result["roll"])
         result["floor"] = saved["reserve"]
-    elif saved and state.level == saved["level"]:
+    elif saved and state.level != 10 and state.level == saved["level"]:
         result["previous"] = [saved["stage"], saved["reserve"], saved["level"] + 1]
     if state.shop:
         held = Counter((p.name, p.stars) for p in state.pieces)
@@ -163,6 +215,9 @@ def review(plan, state, eco, saved):
         if available < eco["cost"]:
             return (f"升到{target}级预计需{eco['cost']}金，本计划仅可用{available}金，"
                     "只能预存部分经验。请比较保留现金或调整预算，仍需预存可确认原计划。")
+    splits = [f"B{op.arg}" for op in plan.ops if op.code == "s" and f"B{op.arg}" in eco.get("split", ())]
+    if splits and target:
+        return f"出售{splits}会拆散同星对子。请比较补一张升星与升级后实际补入成员的收益，仍值得可确认原计划。"
     estimate = roll_costs(plan, state)
     if not estimate or not eco:
         return ""
@@ -172,7 +227,7 @@ def review(plan, state, eco, saved):
         issues.append(f"含前序买卖最多可刷{cap}次")
     if "left" in eco and (budget > eco["left"] or remaining < eco["floor"]):
         issues.append(f"本节点已刷{eco['roll']}金，首份搜牌预算余{eco['left']}金，原计划留{eco['floor']}金")
-    if eco.get("short") == 0 and remaining < eco["cost"]:
+    if eco.get("short") == 0 and budget and remaining < eco["cost"]:
         issues.append("原盘可比较升人口补人，请先核算卖牌、拆对子和放弃现货的代价")
     if saved and saved["stage"] != state.stage and saved["level"] == state.level and remaining < saved["reserve"]:
         issues.append("将低于上一节点首份搜牌计划的留金，请比较下级缺口")
@@ -181,6 +236,10 @@ def review(plan, state, eco, saved):
         issues.append("按已见报价留足买卡钱时：" + "、".join(limits[:3]))
     if not plan.ops[:-1] and eco.get("spot") and (set(eco.get("merge", ())) & set(eco["spot"]) or budget > remaining):
         issues.append("先比较本店直接升星或可替代现货，再决定是否放弃")
+    for name, need, total, _ in eco.get("targets", ()):
+        if need > 1 and name in plan.ops[-1].arg[1:] and remaining < total and not plan.ops[:-1]:
+            issues.append(f"{name}补二星还差{need}张，估计需{total}金，最多约{max(0, (state.gold-total)//state.refresh_cost)}刷")
+            break
     if not issues:
         return ""
     gap = max(0, eco["cost"] - remaining) if "cost" in eco else None

@@ -114,6 +114,7 @@ def test_keep_alternative_and_partial_xp():
     assert "B2" not in slots
     ops = tuple(Op("s", int(x[1:])) for x in slots) + (Op("xp", 8),)
     validate(Advice(40, 0, ops), s, History())
-    assert not review(Advice(40, 0, ops), s, eco, None)
+    assert "拆散" in review(Advice(40, 0, ops), s, eco, None)
+    assert not review(Advice(40, 0, ops), s, dict(eco, split=[]), None)
     assert "部分经验" in review(Advice(32, 0, ops), s, eco, None)
     assert "无法确认" in review(Advice(40, 0, (Op("xp", 9),)), s, eco, None)

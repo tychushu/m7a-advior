@@ -104,7 +104,7 @@ class Runtime:
         self.session.emit("invalidate")
 
     def remember(self, *, result=None, **facts):
-        if facts.keys() - {"goal", "summary", "memo", "effects", "investments", "halo", "drops", "orb_drops", "hp_delta", "hp_history", "replan", "_budget", "_contract", "_economic_review", "_level_watch"}:
+        if facts.keys() - {"goal", "summary", "memo", "effects", "investments", "halo", "drops", "orb_drops", "hp_delta", "hp_history", "replan", "_budget", "_contract", "_economic_review", "_level_watch", "_shop_window", "_terminal_review"}:
             raise AdvisorError("不支持的局内状态字段")
         context = self.session.context | facts
         if result is not None:
@@ -131,6 +131,15 @@ class Runtime:
             return status
         finally:
             self._lock.release()
+
+    def revisit_shop(self, stage):
+        if not stage or not isinstance(self.game, MultiView):
+            return False
+        window = economy.shop_window(stage, self.journal.history(self.match, stage))
+        if not window or self.session.context.get("_shop_window") == window:
+            return False
+        self.session.emit("shop_revisit", stage=stage, trigger=window[2], tx=window[1])
+        return True
 
     def _remember_pick(self, before, index):
         kind = before["choice_kind"]
@@ -287,6 +296,10 @@ class Runtime:
                 else:
                     self.remember(_contract=None)
             self.session.economy = eco
+            if state.shop is not None:
+                self.session.emit("shop_opportunity", stage=state.stage, status=eco.get("rf", "blocked"),
+                                  gold=state.gold, refresh_cost=state.refresh_cost,
+                                  free_refreshes=state.free_refreshes, targets=len(eco.get("targets", ())))
             if eco:
                 self.session.emit("economy", stage=state.stage, gold=state.gold, **eco)
 
@@ -373,6 +386,13 @@ class Runtime:
                 record_rejection(self.journal, self.match, latest, turn, error)
                 self.session.emit("action", op="mv", status="rejected")
             raise ViewChanged("顾问响应期间盘面已变化")
+        if eco and state.shop is not None and not quick:
+            window = economy.shop_window(state.stage, records)
+            if window and self.session.context.get("_shop_window") != window:
+                self.remember(_shop_window=window)
+        if (self.session.terminal_reviewed
+                and self.session.context.get("_terminal_review") != self.session.terminal_reviewed):
+            self.remember(_terminal_review=self.session.terminal_reviewed)
         if quick and not plan.ops:
             self._last = None
             self.session.emit("shop_fast", stage=state.stage, status="return_board")

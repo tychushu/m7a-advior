@@ -33,7 +33,7 @@ class Stats:
             if type(values.get(key)) is bool:
                 fields[key] = values[key]
         for key in ("attempts", "polls", "scanned", "reused", "equipped_reused", "tx", "input_chars", "timeout_ms",
-                    "gear_before", "gear_now", "item_delta", "ms", "rg", "op_count",
+                    "refresh_cost", "free_refreshes", "rolls", "targets", "gold", "gear_before", "gear_now", "item_delta", "ms", "rg", "op_count",
                     "src_x", "src_y", "dst_x", "dst_y", "src_index", "dst_index"):
             if type(values.get(key)) is int:
                 fields[key] = values[key]
@@ -41,7 +41,7 @@ class Stats:
             for key in ("merge", "pair", "spot", "add", "project"):
                 if isinstance(values.get(key), list):
                     fields[key + "_count"] = len(values[key])
-            for key in ("gold", "rolls", "roll", "buy", "sell", "xp", "to", "cost", "gap", "short", "left", "floor"):
+            for key in ("free_used", "roll", "buy", "sell", "xp", "to", "cost", "gap", "short", "left", "floor"):
                 if type(values.get(key)) is int:
                     fields[key] = values[key]
         for key, pattern in (("page", r"[A-Z_]{2,32}"), ("slot", r"[FRB][1-9][0-9]?"),

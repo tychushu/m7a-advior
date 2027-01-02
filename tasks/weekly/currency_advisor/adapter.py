@@ -144,16 +144,21 @@ def _visible(frame, roster=None):
             pieces = tuple(u for slot in slots if not slot.blocked
                            and slot.point not in getattr(frame, "locked_bench_slots", ())
                            and (u := roster.identify(frame, slot)))
-        # 只有明确显示次数时，才能核对免费刷新是否已经生效。
+        # 裸免费按钮只能单刷。要求九个备席可见，供回执独立核对占用。
+        bare = state.refresh_cost == 0 and free is None and getattr(frame, "free_label", False) is True
+        if bare:
+            bench = frame.bench_slots()
+            bare = (len(bench) == 9 and {s.index for s in bench} == set(range(9))
+                    and not any(s.blocked or s.point in frame.locked_bench_slots for s in bench))
         actions = []
         if state.shop and (empty or any(mergeable(pieces, c) for c in state.shop)):
             actions.append("b")
-        if state.refresh_cost or (state.refresh_cost == 0 and free):
+        if state.refresh_cost or (state.refresh_cost == 0 and (free or bare)):
             actions.append("rf")
         version = "|".join(f"{c.column}/{c.name}/{c.stars}/{c.cost}" for c in state.shop)
         return replace(state, empty=empty, pieces=pieces, sold_out=sold, allowed=tuple(actions),
                        traits=getattr(frame, "board_traits", ()),
-                       shop_version=version or "empty", free_refreshes=free)
+                       shop_version=version or "empty", free_refreshes=free, free_label=bare)
     exp = state.exp or repair_experience(frame.read_local(ui.BOARD_EXP, recognition_only=True) or "")
     actions = ("xp",) if state.level and state.level < 10 and exp and frame.experience_cost else ()
     state = replace(state, exp=exp, traits=getattr(frame, "board_traits", ()),
@@ -480,6 +485,9 @@ def _economic(op, before, frame, io):
         point = next((o.point for o in frame.offers if o.column + 1 == op.arg), None)
     elif op.code == "rf":
         button = getattr(frame, "refresh_button", None) or frame.find(*ui.SHOP_REFRESH_LABELS, area=ui.SHOP_REFRESH)
+        if before.free_label and (not button or button.text != "免费刷新" or frame.shop_auto_refreshing
+                                  or not frame.free_label or frame.shop_refresh_price != 0):
+            raise NotSent("免费刷新按钮已改变")
         point = ui.point(button)
     else:
         point = ui.point(frame.find("购买经验", area=ui.BOARD_XP))
@@ -609,7 +617,7 @@ class EdgeBackend(BoundBackend):
         self.views.catalog = fresh
         # 只开放实时可见且已核实的经济操作。购买前另走完整盘面复核。
         view = replace(reference, gold=fresh.gold, shop=fresh.shop, shop_version=fresh.shop_version,
-                       refresh_cost=fresh.refresh_cost, free_refreshes=fresh.free_refreshes,
+                       refresh_cost=fresh.refresh_cost, free_refreshes=fresh.free_refreshes, free_label=fresh.free_label,
                        uncollected_columns=fresh.uncollected_columns, sold_out=fresh.sold_out,
                        allowed=tuple(k for k in fresh.allowed if k in ("b", "rf")))
         return fresh, view

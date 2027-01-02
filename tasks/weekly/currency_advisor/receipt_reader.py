@@ -90,6 +90,7 @@ def _build_partial_shop_snapshot(frame, before: dict, shop_slots: tuple[ShopSlot
         empty=empty,
         traits=getattr(frame, "board_traits", ()),
         free_refreshes=free,
+        free_label=refresh_cost == 0 and free is None and getattr(frame, "free_label", False) is True,
         page="SHOP",
         shop_version="",
         allowed=(),
@@ -155,6 +156,48 @@ def verify_reward_receipt(op, before, obs):
                 and _reward_bench_matches(before, obs))
 
 
+def _visible_bench(frame):
+    slots = frame.bench_slots()
+    if (slots and not any(s.blocked or s.point in getattr(frame, "locked_bench_slots", ()) for s in slots)):
+        return tuple(f"B{s.index + 1}" for s in slots if s.occupied)
+    return None
+
+
+def free_label_receipt(before, obs):
+    """无次数可递减时，要求独立的商店变化证据，完整和局部帧共用。"""
+    if not obs or not obs.frame_digest or obs.reward_bench is None:
+        return False
+    state = obs.snapshot
+    if (before.get("page") != "SHOP" or not before.get("stage") or state.page != "SHOP"
+            or state.stage != before["stage"] or before.get("refresh_cost") != 0
+            or before.get("free_refreshes") is not None or not before.get("free_label")
+            or state.gold is None or state.gold != before.get("gold")
+            or not state.level or state.level != before.get("level")
+            or state.refresh_cost is None or state.refresh_cost < 0):
+        return False
+    if state.refresh_cost == 0:
+        if not state.free_label and not (state.free_refreshes and state.free_refreshes > 0):
+            return False
+    elif state.free_refreshes != 0 or state.free_label:
+        return False
+    vacant = {s for s in before["empty"] if s.startswith("B")}
+    if set(state.empty) != vacant or set(obs.reward_bench) != {f"B{i}" for i in range(1, 10)} - vacant:
+        return False
+    known = {p["slot"]: p for p in before.get("pieces", ())}
+    for piece in state.pieces:
+        old_piece = known.get(piece.slot)
+        if old_piece and (piece.name, piece.stars) != (old_piece["name"], old_piece["stars"]):
+            return False
+    old = {c["column"]: c["name"] for c in before.get("shop") or ()}
+    sold = set(before.get("sold_out", ()))
+    if sold & old.keys() or sold | old.keys() != set(range(1, 6)):
+        return False
+    new = {c.column: c.name for c in state.shop or () if c.name}
+    # 同名同列不算变化。旧售空列须重新上货，不能凭单列购买或 OCR 抖动确认。
+    return (not state.sold_out and sold <= new.keys()
+            and sum(old.get(i) != name for i, name in new.items() if 1 <= i <= 5) >= 3)
+
+
 def read_partial_frame(frame, op: Op, before: dict, roster=None) -> PartialObservation:
     """单帧回执读取：优先走完整 read_visible；仅在 SHOP 局部列不可读时降级为局部观察。"""
     from .adapter import read_visible
@@ -176,6 +219,7 @@ def read_partial_frame(frame, op: Op, before: dict, roster=None) -> PartialObser
                 partial = _build_partial_shop_snapshot(frame, before, shop_slots)
                 return PartialObservation(
                     snapshot=partial,
+                    reward_bench=_visible_bench(frame) if op.code == "rf" else None,
                     unknown_fields=_unknown_fields_for(partial, shop_slots),
                     shop_slots=shop_slots,
                     frame_digest=digest,
@@ -187,9 +231,7 @@ def read_partial_frame(frame, op: Op, before: dict, roster=None) -> PartialObser
     notice = reward_notice(frame, op)
     bench = None
     if op.code == "rf" and state.page == "SHOP":
-        slots = frame.bench_slots()
-        if slots and not any(s.blocked or s.point in getattr(frame, "locked_bench_slots", ()) for s in slots):
-            bench = tuple(f"B{s.index + 1}" for s in slots if s.occupied)
+        bench = _visible_bench(frame)
     return PartialObservation(
         snapshot=state,
         unknown_fields=_unknown_fields_for(state, shop_slots),

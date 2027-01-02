@@ -66,6 +66,7 @@ class Session:
     blocked_orb_stage: str | None = None
     shop_only: bool = False
     economy: dict = field(default_factory=dict)
+    terminal_reviewed: list | None = field(default=None, init=False)
     _reviewed_refresh: str | None = field(default=None, init=False)
     _refresh: bool = field(default=False, init=False)
     _previous: dict | None = field(default=None, init=False)
@@ -378,6 +379,18 @@ class Session:
             if (self.economy and not local and not self.single_step and not reviewed and attempt < 4
                     and stage and self._reviewed_refresh != stage and self.context.get("_economic_review") != stage):
                 note = economy.review(plan, snapshot, self.economy, self.context.get("_budget"))
+                if (not note and stage != "3-7" and plan.ops and plan.ops[-1].code == "fight"
+                        and self.economy.get("rf") in ("free_once", "free")
+                        and not self.economy.get("free_used") and self.economy.get("targets")):
+                    note = ("当前商店可免费刷新，上一计划未执行。先核对现货，比较已有对子和目标缺张。"
+                            "无值得保留的现货时可先免费搜牌；次数未标明只能独立单刷。无收益可确认出战。")
+                if (not note and stage != "3-7" and plan.ops and plan.ops[-1].code == "fight"
+                        and self.economy.get("rf") == "paid" and not self.economy.get("rolls")
+                        and not any(o.code in ("b", "xp") for o in plan.ops)
+                        and (self.context.get("hp_delta") or {}).get("delta", 0) < 0
+                        and any(need == 1 and cap for _, need, _, cap in self.economy.get("targets", ()))):
+                    note = ("近期净掉血且有差一张升星的目标。复核现货、保留购卡钱后的有界搜牌与升级资金。"
+                            "不要为搜牌牺牲更确定的提升，可确认原计划。")
                 if (not note and self.economy.get("add") and self.economy.get("gap") == 0
                         and plan.ops and plan.ops[-1].code == "fight" and len(plan.ops) == 1
                         and stage != "3-7"):
@@ -408,15 +421,21 @@ class Session:
                                   "ms和rg，命中或可升星会提前停。仅打算单刷可原样确认，不得超预算。")
                     self.emit("review", stage=stage, turn=turn, trigger="refresh_budget")
                     continue
-            # 仅请求一次复核，顾问仍可判定没有合法增益并出战。绝不替顾问消费。
+            # 终局同一等级只复核一次，包含调位、装备、换人等出战前缀。
+            terminal_key = [stage, snapshot.level]
+            fighting = bool(plan.ops and plan.ops[-1].code == "fight")
+            funds = economy._funds(plan, snapshot) if fighting and snapshot.gold is not None else None
             if (not reviewed and not local and not self.single_step and scene == "prep_plan"
-                    and stage == "3-7" and snapshot.gold and snapshot.gold > 0
-                    and len(plan.ops) == 1 and plan.ops[0].code == "fight"
+                    and stage == "3-7" and fighting and funds and funds[0] > 0
+                    and not any(o.code == "xp" for o in plan.ops)
+                    and terminal_key != self.terminal_reviewed and terminal_key != self.context.get("_terminal_review")
                     and {"b", "rf", "s", "xp", "eq", "craft", "use"}.intersection(snapshot.allowed)
                     and lease.remaining() > 0 and attempt < 4):
                 reviewed = True
-                correction = (f"终战尚余{snapshot.gold}金，上一计划未执行。按当前观测复核升星、腾位收矿、"
-                              "升级补人及装备，勿为利息留金。若无可兑现提升可再次确认 fight。")
+                self.terminal_reviewed = terminal_key
+                correction = (f"终战尚余{funds[0]}金（按买卖估算），上一计划未执行。复核升星、腾位收矿、"
+                              "补人及装备，不为利息留金。若允许rf，先比较现货和免费刷新，按缺张留够购卡钱。"
+                              "次数不明的免费刷新只可单独发rf一次。若无可兑现提升可确认含前缀的完整出战计划。")
                 self.emit("review", stage=stage, turn=turn, trigger="terminal_gold")
                 continue
             lease.check()
@@ -426,5 +445,8 @@ class Session:
             self._previous = facts
             self.emit("valid", turn=turn, stage=stage, ms=plan.spend_limit, rg=plan.reserve,
                       op_count=len(plan.ops), op=plan.ops[-1].code if plan.ops else "none")
+            if plan.ops and plan.ops[-1].code == "rf":
+                self.emit("roll_plan", stage=stage, turn=turn, rolls=plan.ops[-1].arg[0],
+                          targets=len(plan.ops[-1].arg)-1, ms=plan.spend_limit, rg=plan.reserve)
             return turn, plan
         raise AdvisorError("本轮纠错和核图次数已用尽")

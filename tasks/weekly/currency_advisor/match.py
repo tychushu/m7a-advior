@@ -274,7 +274,8 @@ class MatchFlow:
                 self._opening(runtime, view)
             if page == "BOARD":
                 try:
-                    opened = self.driver.prepare_board(visit_shop=bool(view.stage and s.shop != view.stage))
+                    visit = bool(view.stage and (s.shop != view.stage or runtime.revisit_shop(view.stage)))
+                    opened = self.driver.prepare_board(visit_shop=visit)
                 except ViewChanged:
                     if self.db.pending() or self.db.interrupted_swap():
                         raise
@@ -369,6 +370,13 @@ class MatchFlow:
             changes = prepare_changes = reward_returns = 0
             if result.status in ("verified", "partial") or (result.status in ("no_effect", "rolled_back", "replan") and result.spent > 0):
                 previous = None
+            elif result.status == "replan" and result.interrupted and result.interrupted.code == "rf":
+                # 免费刷新没有支出；只有本轮确有核销记录才算进展，命中现货未发送不能重置。
+                rows = self.db.history(s.match, key)
+                turn = (runtime.session.context.get("replan") or {}).get("turn")
+                if (rows and rows[-1].status == "verified" and "rf" in rows[-1].action
+                        and rows[-1].turn == turn and rows[-1].before.get("refresh_cost") == 0):
+                    previous = None
             if (result.status == "budget" and result.interrupted and page in ("BOARD", "SHOP")
                     and result.state.stage == view.stage and not self.db.pending() and not self.db.interrupted_swap()):
                 # 已执行的前缀只认账本回执。保持原节点上限和无进展保护，重新计算余额。

@@ -72,6 +72,9 @@ class Snapshot:
     # 只供恢复日志定位整排核对失败的卡位，不参与盘面比较、账本或顾问协议。
     rail_issue: tuple[str, str] | None = field(default=None, compare=False, repr=False)
 
+    # 明确显示免费按钮、未显示可核实次数。与“次数未知且无按钮证据”分开。
+    free_label: bool = False
+
     def public_facts(self) -> dict:
         facts = self.facts()
         # 商品版本由原始列、名称、星级和价格拼成，只在本地防止重复购买。
@@ -95,6 +98,8 @@ class Snapshot:
         """与 SQLite JSON 读回的结构一致，空值也保留以表达字段删除。"""
         fields = asdict(self)
         fields.pop("rail_issue")
+        if not self.free_label:
+            fields.pop("free_label")
         if not self.uncollected_columns:
             fields.pop("uncollected_columns")
         if not self.investment_results:

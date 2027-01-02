@@ -267,7 +267,7 @@ class PreparationViews:
                        enemy_affixes=board.enemy_affixes or shop.enemy_affixes,
                        traits=board.traits or shop.traits,
                        shop_version=shop.shop_version, sold_out=shop.sold_out,
-                       refresh_cost=shop.refresh_cost, free_refreshes=shop.free_refreshes)
+                       refresh_cost=shop.refresh_cost, free_refreshes=shop.free_refreshes, free_label=shop.free_label)
 
     def focus(self, io, op, current):
         if not self.catalog:
@@ -281,7 +281,7 @@ class PreparationViews:
             if (fresh.shop != catalog.shop or fresh.sold_out != catalog.sold_out
                     or fresh.uncollected_columns != catalog.uncollected_columns
                     or fresh.refresh_cost != catalog.refresh_cost
-                    or fresh.free_refreshes != catalog.free_refreshes):
+                    or fresh.free_refreshes != catalog.free_refreshes or fresh.free_label != catalog.free_label):
                 raise ViewChanged("重新打开商店时商品或刷新报价已改变")
         else:
             # 买牌可能触发合成或自动换位，不能靠原坐标推断新成员。

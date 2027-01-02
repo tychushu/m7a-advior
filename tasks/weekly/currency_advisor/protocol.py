@@ -124,7 +124,11 @@ def request(snapshot: Snapshot, *, turn: int, epoch: int, timeout: float, scene:
             if len((prefix + hint + observation + data).encode("utf-16-le")) <= 2 * 4000:
                 prefix += hint
         if snapshot.shop is not None and "rf" in fields.get("allowed", ()):
-            hint = ('rf 为最多次数，命中目标或可合成即停，ms/rg 须覆盖预算。'
+            hint = ('免费次数未标明，只能单独授权一刷，如{"t":' + str(turn) +
+                    ',"ms":0,"rg":' + str(snapshot.gold) + ',"ops":[{"rf":[1,"目标名"]}]}。先比较现货，勿放弃可升星卡。'
+                    if snapshot.free_label else
+                    '明确免费的次数单独算，转付费停下重报预算。' if snapshot.free_refreshes else
+                    'rf 为最多次数，命中目标或可合成即停，ms/rg 须覆盖预算。'
                     if fields.get("delta") else
                     '搜牌按目标批量授权，如37金每刷2金且愿花10金时 ms=10,rg=27,ops=[{"rf":[5,"目标甲","目标乙"]}]。'
                     '每刷核价，目标或可合成出现立即停。仅确需单刷才用{"rf":[1]}。')
@@ -156,7 +160,10 @@ def request(snapshot: Snapshot, *, turn: int, epoch: int, timeout: float, scene:
             if len((prefix + hint + observation + data).encode("utf-16-le")) <= 8000:
                 prefix += hint
         if context.get("eco"):
-            hint = "eco按常态每次4经验估算；先比现货、升级补人、搜牌，留足命中购卡钱。预算跨轮累计，紧急止血可调整。"
+            hint = ("eco.targets为[角色,还缺一星卡数,补二星购卡总价,留够购卡钱后最多付费刷数]，null未知或不足。"
+                    "split是卖出会拆对的格位。先比现货、补人、搜牌，优先兑现对子。"
+                    + ("已满级，无需保留升级金。" if snapshot.level == 10 else "升一级按每次4经验估算。")
+                    + "预算跨轮累计，止血可调整。")
             if len((prefix + hint + observation + data).encode("utf-16-le")) <= 8000:
                 prefix += hint
         remaining = context.get("plans_left")
@@ -193,7 +200,7 @@ def request(snapshot: Snapshot, *, turn: int, epoch: int, timeout: float, scene:
             if context.get("replan"):
                 extra_hints.append("replan 为上轮中断信息，结合新盘面延续目标，不重放旧输入。")
             if snapshot.stage == "3-7" and (full or context.get("replan")):
-                extra_hints.append("终战无后续利息，先评估腾位收矿、升星、补人及穿装，勿为留金放弃提升。")
+                extra_hints.append("终战不为利息留金。先比较现货、升星、补人、装备与有目标搜牌；若允许rf，评估免费刷新并留足补齐缺张的钱。")
             hp_delta = context.get("hp_delta")
             if ((isinstance(hp_delta, dict) and isinstance(hp_delta.get("delta"), int) and hp_delta["delta"] <= -20)
                     or ("hp" in fields and isinstance(snapshot.hp, int) and snapshot.hp <= 40)):
