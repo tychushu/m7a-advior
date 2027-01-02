@@ -1139,14 +1139,26 @@ class Executor:
     def restore_swap(self):
         """仅整局续跑可补偿已确认的第一步。第二步或补偿曾派发时绝不重做。"""
         intent = self.journal.interrupted_swap()
-        if not intent or self.journal.pending() or intent["match"] != self.match:
+
+        def blocked(reason, reference=None, observed=None):
+            changed = []
+            if reference and observed:
+                changed = sorted(k for k in reference.keys() | observed.keys()
+                                 if k != "pieces" and reference.get(k) != observed.get(k))
+                if not _same_card_map(reference.get("pieces", ()), observed.get("pieces", ())):
+                    changed.append("pieces")
+            self.emit("swap_recovery", status="blocked", stage=(intent or {}).get("stage"),
+                      trigger=reason, diagnosis="changed_" + "_".join(changed) if changed else reason)
             return "unknown"
+
+        if not intent or self.journal.pending() or intent["match"] != self.match:
+            return blocked("intent")
         records = [r for r in self.journal.history(self.match, intent["stage"]) if r.turn == intent["turn"]]
         spare, outgoing = intent["spare"], intent["outgoing"]
         first = next((r for r in records if r.before == intent["before"]
                       and r.action == {"mv": [outgoing, spare]} and r.status == "verified"), None)
         if not first or any(r.id > first.id and r.status != "rejected" for r in records):
-            return "unknown"
+            return blocked("history")
         self.check()
         state = self.game.read()
         original = intent["before"]
@@ -1154,10 +1166,10 @@ class Executor:
                 or outgoing not in state.empty or not state.capacity or not original["capacity"]
                 or state.capacity != (original["capacity"][0] - 1, original["capacity"][1])
                 or state.gold != original["gold"] or state.move_refused):
-            return "unknown"
+            return blocked("board", first.after, state.facts())
         expected = {p["slot"]: p for p in original["pieces"]}
         if outgoing not in expected or intent["incoming"] not in expected or spare in expected:
-            return "unknown"
+            return blocked("slots")
         positions = dict(expected)
         positions[spare] = dict(positions.pop(outgoing), slot=spare)
         current = state.facts()
@@ -1165,18 +1177,18 @@ class Executor:
             # 仅接受刚才已核实的原位→备席快照（忽略跨槽位装备图标计数抖动）；补偿输入仍由原有整局恢复入口授权。
             confirmed = next((p for p in first.after["pieces"] if p["slot"] == spare), None)
             if not confirmed or not _same_board_facts(current, first.after):
-                return "unknown"
+                return blocked("transfer", first.after, current)
             positions[spare] = confirmed
         if (len(positions) != len(current["pieces"])
                 or not _same_card_map(positions.values(), current["pieces"])
                 or not _matches_swap_receipt(first, current, intent)):
-            return "unknown"
+            return blocked("receipt", first.after, current)
         rollback = self._step(Op("mv", (spare, outgoing)), state, intent["turn"], 0, 0)
         restored = rollback.state.facts()
         if (rollback.status != "verified" or restored["capacity"] != original["capacity"]
                 or not _same_card_map(restored["pieces"], expected.values())
                 or spare not in rollback.state.empty):
-            return "unknown"
+            return blocked("rollback", original, restored)
         self.journal.end_swap()
         return "rolled_back"
 

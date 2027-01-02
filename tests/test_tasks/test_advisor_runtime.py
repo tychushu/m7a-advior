@@ -1930,3 +1930,51 @@ def test_swap_named_gear_underread_through_compensation(journal, case):
         assert journal.pending() and journal.interrupted_swap()
         return
     assert not journal.pending() and not journal.interrupted_swap()
+
+
+@pytest.mark.parametrize("x,count", [(1844, 5), (1460, 5), (1460, 4), (1320, 5)])
+def test_restore_swap_toolbar_reorders_without_changing_stock(journal, x, count):
+    from PIL import Image
+    from tasks.weekly.currency_advisor import edge_items
+    from tasks.weekly.currency_advisor.edge_perception import Frame
+    from tasks.weekly.currency_wars_ui import Label, Page
+
+    def toolbar(cx, charges):
+        image = Image.new("RGB", (1920, 1080), (41, 43, 83))
+        with Image.open("assets/images/screen/currency_wars/s2_wrench.png") as icon:
+            image.paste(icon.convert("RGB"), (cx - icon.width // 2, 163 - icon.height // 2))
+        frame = Frame(image, (Label(str(charges), (cx + 25, 185)),))
+        frame.__dict__["page"] = Page.BOARD
+        return edge_items._tools(frame)
+
+    def stock(tools):
+        return dict(inventory=tuple(tools), tools=tuple((k, v[2]) for k, v in tools.items()),
+                    tool_details=tuple((k, v[0]) for k, v in tools.items()))
+
+    original = board(page="BOARD", shop=None, empty=("B2",),
+                     occupied=(("front", 1, 1, 0), ("bench", 1, 1, 0), ("bench", 8, None, 0)),
+                     **stock(toolbar(1844, 5)))
+    assert original.tools == (("拆装扳手", 5),)
+    journal.begin_swap(dict(match="match", stage="1-2", turn=7, incoming="B1", outgoing="F1",
+                            spare="B2", before=original.facts()))
+    tx = journal.plan("match", "1-2", 7, {"mv": ["F1", "B2"]}, original.facts())
+    journal.transition(tx, "attempted")
+    mid = replace(original, capacity=(0, 1), empty=("F1",),
+                  occupied=(("bench", 1, 1, 0), ("bench", 2, 1, 0), ("bench", 8, None, 0)),
+                  pieces=(original.pieces[1], replace(original.pieces[0], slot="B2")))
+    journal.transition(tx, "verified", after=mid.facts())
+    game = Game()
+    visible = toolbar(x, count)
+    if x != 1320:
+        assert visible["拆装扳手"][1] == (x, 163)
+    game.state = replace(mid, **stock(visible))
+    events = []
+    run = runtime(game, Advisor([]), journal, emit=lambda name, **fields: events.append((name, fields)))
+    result = run.recover(rollback_swap=True)
+    if x == 1320 or count != 5:
+        assert result == "unknown" and journal.interrupted_swap() and not game.inputs
+        assert any(name == "swap_recovery" and fields["trigger"] == "receipt"
+                   and "tools" in fields["diagnosis"] for name, fields in events)
+    else:
+        assert result == "rolled_back" and not journal.interrupted_swap()
+        assert game.inputs == [{"mv": ["B2", "F1"]}]

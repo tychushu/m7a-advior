@@ -48,6 +48,8 @@ BOARD_CAPACITY = (850, 215, 1050, 290)
 BOARD_CAPACITY_DIGITS = (894, 219, 1047, 290)
 BOARD_SHOP = (1548, 945, 1696, 1012)
 BOARD_GOLD = (1612, 890, 1686, 946)
+# 1920×1080 棋盘重连后工具顺序可变。六格布局最左图标位于 x≈1460。
+BOARD_TOOLBAR = (1420, 106, 1896, 213)
 BOARD_GOLD_DIGITS = (1617, 897, 1686, 941)
 BOARD_GOLD_SINGLE = (1635, 897, 1686, 941)
 BOARD_COIN = (1548, 890, 1640, 947)
@@ -1488,13 +1490,13 @@ class Frame:
         return self.has("无法上阵同名角色", "同名角色无法上阵", area=(500, 150, 1420, 480), contains=True)
 
     def disassembly_tool(self) -> Point | None:
-        area = (1540, 111, 1890, 206)
+        area = BOARD_TOOLBAR
         return (self.match("screen/currency_wars/s2_wrench.png", area, 0.82)
                 or self.match("screen/currency_wars/s2_precision_wrench.png", area, 0.82))
 
     def _toolbar_tool(self, asset: str) -> Point | None:
-        left, top = 1536, 106
-        toolbar = self.crop((left, top, 1896, 213))
+        left, top = BOARD_TOOLBAR[:2]
+        toolbar = self.crop(BOARD_TOOLBAR)
         art = template(f"screen/currency_wars/{asset}")
         best = (0.85, None)
         widths = (32, 36, 40, 44, 48)
@@ -1513,8 +1515,8 @@ class Frame:
     def good_fortune_tokens(self) -> tuple[Point, ...]:
         if self.page != Page.BOARD:
             return ()
-        left, top = 1536, 106
-        toolbar = self.crop((left, top, 1896, 213))
+        left, top = BOARD_TOOLBAR[:2]
+        toolbar = self.crop(BOARD_TOOLBAR)
         art = template("screen/currency_wars/s2_live_good_fortune_token.png")
         matches = cv2.matchTemplate(toolbar, art, cv2.TM_CCOEFF_NORMED)
         points = []
