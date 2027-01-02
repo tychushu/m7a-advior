@@ -1368,6 +1368,13 @@ class Executor:
                 if op.code in ("b", "rf") and not state.allowed:
                     # 局部回执快照不含完整可操作权限，交还整局调度重新取全量决策快照。
                     return Result("replan", state, spent, "partial_view", op)
+                # 终战单买后留在商店取新盘，避免收起后只剩棋盘权限。保留已授权的
+                # 连续购买、升级和刷新；若计划以出战收尾，先让顾问看到购后的对子。
+                if (op.code == "b" and isinstance(self.game, MultiView) and state.page == "SHOP"
+                        and state.stage == "3-7" and state.gold and state.gold > 0
+                        and (not remaining_ops or (remaining_ops[-1].code == "fight"
+                             and not any(o.code in ("b", "xp") for o in remaining_ops)))):
+                    return Result("replan", state, spent, "terminal_buy", op)
                 if op.code == "b" and any(o.code == "fight" for o in remaining_ops):
                     bought_card = next((c for c in (prev_state.shop or ()) if c.column == op.arg), None)
                     merged = (

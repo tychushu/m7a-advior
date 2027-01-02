@@ -295,3 +295,22 @@ def test_paid_review_only_when_pair_affordable_after_loss(journal):
     run.remember(hp_delta={"from":"3-1","to":"3-2","delta":-6})
     run.step()
     assert "差一张升星" in adv.requests[1]["prompt"] and not g.inputs
+
+
+@pytest.mark.parametrize("fight", [False, True])
+def test_terminal_buy_keeps_free_shop_for_pair(journal, fight):
+    # tx2255 后应重读商店，不能在没有 rf 的棋盘上直接决定是否继续找雪衣。
+    g = Game(stage="3-7", level=10, exp=None, gold=21, page="SHOP", refresh_cost=0,
+             free_label=True, shop=(Card(5,"雪衣",5,1),Card(3,"白厄",5,1)),
+             pieces=(Piece("F3","雪衣",1,1,"F",cost=5),),empty=("B2","B3"),occupied=())
+    g.focus = lambda op, state, check: state
+    g.planning_view = lambda state: state
+    ops = (Op("b",5),) + ((Op("fight",True),) if fight else ())
+    result = Executor(g,journal,"match",lambda:None,wait=NOW).run(Advice(5,16,ops),g.state,1247)
+    assert result.status == "replan" and result.reason == "terminal_buy"
+    assert result.state.page == "SHOP" and result.state.gold == 16
+    assert g.inputs == [{"b":5}]
+    assert runtime(g, Advisor([]), journal).revisit_shop("3-7")
+    paired = replace(result.state, pieces=(*result.state.pieces, Piece("B2","雪衣",1,0,"F",cost=5)))
+    assert economy.targets(paired, History()) == [["雪衣",1,5,None]]
+    assert not journal.pending()

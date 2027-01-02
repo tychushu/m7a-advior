@@ -83,6 +83,9 @@ def shop_window(stage, records):
     for r in reversed(records):
         if r.status != "verified" or not r.after:
             continue
+        if ("b" in r.action and stage == "3-7" and r.after.get("page") == "SHOP"
+                and (r.after.get("gold") or 0) > 0):
+            return [stage, r.id, "terminal_buy"]
         if ("xp" in r.action and r.before.get("level") and r.after.get("level")
                 and r.before["level"] < r.after["level"]):
             return [stage, r.id, "level_up"]
