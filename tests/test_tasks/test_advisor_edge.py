@@ -4041,7 +4041,7 @@ def _investment_market_screen(screen, label="已选择投资策略：精密拆�
             screen.page = ui.Page.BLACK_MARKET
             screen.stage = None
             return
-        if point == (1460, 700) and screen.page == ui.Page.BLACK_MARKET:
+        if point == (1550, 700) and screen.page == ui.Page.BLACK_MARKET:
             screen.events.append(point)
             if not state["close_fails"]:
                 screen.page = ui.Page.BOARD
@@ -4060,7 +4060,7 @@ def test_investment_pick_live_black_market_closes_once_and_verifies(game):
     _investment_market_screen(screen)
     result = run(screen, db, {"pick": 1}).step()
     assert result.status == "verified" and result.state.page == "BOARD"
-    assert screen.events == [(400, 490), (960, 940), (1460, 700)]
+    assert screen.events == [(400, 490), (960, 940), (1550, 700)]
     assert not db.pending()
 
 
@@ -4090,7 +4090,7 @@ def test_investment_pick_black_market_recover(game, mode):
     outcome = recover(backend, db, "match", lambda: None, Wait(0, 0, 4),
                       emit=lambda name, **fields: events.append((name, fields)))
 
-    expected_clicks = [] if mode == "non_investment" else [(1460, 700)]
+    expected_clicks = [] if mode == "non_investment" else [(1550, 700)]
     assert screen.events == expected_clicks
     if mode == "verified":
         assert outcome == "verified" and not db.pending()
@@ -4189,7 +4189,7 @@ def _encounter_market_screen(screen, *, close_to="board", non_blank=False):
             screen.page = ui.Page.BLACK_MARKET
             screen.stage = None
             return
-        if point == (1460, 700) and screen.page == ui.Page.BLACK_MARKET:
+        if point == (1550, 700) and screen.page == ui.Page.BLACK_MARKET:
             screen.events.append(point)
             if close_to == "board":
                 screen.page = ui.Page.BOARD
@@ -4212,7 +4212,7 @@ def test_encounter_pick_live_black_market_closes_once_and_verifies(game):
     _encounter_market_screen(screen, close_to="board")
     result = run(screen, db, {"pick": 1}).step()
     assert result.status == "verified" and result.state.page == "BOARD"
-    assert screen.events == [(667, 390), (1083, 899), (1460, 700)]
+    assert screen.events == [(667, 390), (1083, 899), (1550, 700)]
     assert not db.pending()
 
 
@@ -4235,7 +4235,7 @@ def test_encounter_pick_black_market_recover(game, mode):
     outcome = recover(backend, db, "match", lambda: None, Wait(0, 0, 4),
                       emit=lambda name, **fields: events.append((name, fields)))
 
-    expected_clicks = [] if mode == "non_blank" else [(1460, 700)]
+    expected_clicks = [] if mode == "non_blank" else [(1550, 700)]
     assert screen.events == expected_clicks
     if mode == "verified":
         assert outcome == "verified" and not db.pending()
@@ -4316,3 +4316,56 @@ def test_recover_swap_after_bench_deployment_with_lifted_target(tmp_path, monkey
         else:
             assert result == "unknown" and journal.interrupted_swap()
             assert bool(journal.pending()) == (fault != "missing_stationary")
+
+
+@pytest.mark.parametrize("case", ["common", "alternate", "disjoint", "changed", "blocked"])
+def test_market_requires_same_blank_in_both_frames(game, case):
+    from copy import copy
+    screen, _ = game
+    screen.page = ui.Page.BLACK_MARKET
+    second = copy(screen)
+    if case == "changed":
+        second.page = ui.Page.BOARD
+    first_safe, second_safe = {
+        "common": ({700, 755}, {700, 755}), "alternate": ({700, 755}, {755}),
+        "disjoint": ({700}, {755}), "changed": ({700}, {700}), "blocked": (set(), set()),
+    }[case]
+
+    def labels(safe, area):
+        x, y = (area[0] + area[2]) // 2, (area[1] + area[3]) // 2
+        return [] if x == 1550 and y in safe else [ui.Label("遮挡", (x, y))]
+
+    screen.texts = lambda area: labels(first_safe, area)
+    second.texts = lambda area: labels(second_safe, area)
+    screen.click = lambda point, check: screen.events.append(point)
+    backend = EdgeBackend(screen, iter([screen, second]).__next__)
+    events = []
+    backend.emit = lambda event, **fields: events.append((event, fields))
+    backend.dismiss_encounter_market(dict(page="CHOICE", stage="choice/CHOICE/遭遇节点",
+                                         choice_kind="遭遇节点"), lambda: None)
+    expected = {"common": [(1550, 700)], "alternate": [(1550, 755)]}.get(case, [])
+    assert screen.events == expected
+    assert events[-1][1]["status"] == ("click" if expected else "skipped")
+
+
+@pytest.mark.parametrize("start", ["market", "board", "previous", "wrong"])
+def test_encounter_resume_uses_post_battle_stage(game, start):
+    from tasks.weekly.currency_advisor.executor import recover
+
+    screen, db = game
+    _encounter_market_screen(screen)
+    screen.page = ui.Page.BLACK_MARKET if start == "market" else ui.Page.BOARD
+    screen.stage = {"previous": "3-4", "wrong": "3-6", "market": None}.get(start, "3-5")
+    before = dict(page="CHOICE", stage="choice/CHOICE/遭遇节点", choice_kind="遭遇节点",
+                  choices=["遭遇其一", "遭遇其三"], gold=None, hp=None)
+    db.save_run(dict(match="match", phase="playing", stage="3-5", last_node="3-4"))
+    tx = db.plan("match", before["stage"], 1240, {"pick": 1}, before)
+    db.transition(tx, "attempted")
+    db.transition(tx, "unknown", after={"page": "BLACK_MARKET"})
+    result = recover(EdgeBackend(screen, lambda: screen), db, "match", lambda: None, Wait(0, 0, 4))
+    assert screen.events == ([(1550, 700)] if start == "market" else [])
+    assert len(db.history("match", before["stage"])) == 1
+    if start in ("market", "board"):
+        assert result == "verified" and not db.pending()
+    else:
+        assert result == "unknown" and db.pending().id == tx

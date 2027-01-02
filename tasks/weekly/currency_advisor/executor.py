@@ -312,7 +312,8 @@ def _equipment_elsewhere(op, before, state):
 
 
 def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=None, recovery_stage=None, panel=None,
-             dispatch_reconcile=False, precision_reward=None, supply=None, archived_reward=None, check_refresh=False):
+             dispatch_reconcile=False, precision_reward=None, supply=None, archived_reward=None, check_refresh=False,
+             encounter_stage=None):
     """两次连续一致的业务回执才落定。动画、旧帧或单次 OCR 漏读均不算成功。"""
     start = monotonic()
     previous = current = None
@@ -445,6 +446,11 @@ def _observe(game, op, before, check, wait, evidence=None, *, emit=silent, tx=No
                 game.dismiss_encounter_market(before, check)
                 previous = None
                 continue
+        if (encounter_stage and current.page in ("BOARD", "SHOP", "PREP_COLLAPSED")
+                and current.stage != encounter_stage):
+            progress("unknown", current)
+            previous = None
+            continue
         observed = before | {"_selection": evidence} if isinstance(evidence, Selection) else before
         if current.page == "INVESTMENT_INFO":
             actual = (current.stage, current.hp, *current.investment_results)
@@ -673,7 +679,17 @@ def _recover_one(game: Backend, journal: Journal, match: str, check: Check, wait
         run = journal.load_run() or {}
         check_refresh = (run.get("match") == match and run.get("stage") == record.stage
                          and run.get("phase") == "playing")
+    # 遭遇选择的交易节点可能只有 choice/...。若整局已记录战后新节点，
+    # 不能把上一战的棋盘或其他节点当成本次选择的后继画面。
+    encounter_stage = None
+    if (op.code == "pick" and record.before.get("choice_kind") == "遭遇节点"
+            and record.stage.startswith("choice/") and hasattr(journal, "load_run")):
+        run = journal.load_run() or {}
+        if (run.get("match") == match and run.get("phase") == "playing" and run.get("last_node")
+                and run.get("stage") != run["last_node"]):
+            encounter_stage = run.get("stage")
     outcome, current = _observe(game, op, record.before, check, wait, emit=emit, tx=record.id, supply=supply,
+                                encounter_stage=encounter_stage,
                                 archived_reward=archived, check_refresh=check_refresh,
                                 recovery_stage=record.stage, panel=panel, precision_reward=precision_reward)
     transfer = False

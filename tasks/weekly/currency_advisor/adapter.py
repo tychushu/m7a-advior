@@ -639,6 +639,32 @@ class EdgeBackend(BoundBackend):
             return self.roster.collapsed_view(frame, state, self._garden_target)
         return state
 
+    def _dismiss_market(self, check, stage, trigger, validate=None):
+        """所有黑市回执共用同一关闭路径。取两帧空白点交集，只派发一次导航。"""
+        if self.device is None:
+            return False
+        io = Interaction(self.device, self.reader.capture, self.roster, check, emit=self.emit)
+        # 1920×1080 黑市下沿与备席之间，避开 R7 边框、商品及出战按钮。
+        points = [(1550, 700), (1550, 755)]
+        for _ in range(2):
+            frame = io.frame()
+            if frame.page != ui.Page.BLACK_MARKET:
+                reason = "changed_page"
+            elif validate and not validate(frame):
+                reason = "evidence_mismatch"
+            else:
+                points = [point for point in points if detail._blank(frame, point)]
+                if points:
+                    continue
+                reason = "no_common_blank"
+            self.emit("navigation", op="market_close", status="skipped", stage=stage,
+                      trigger=trigger, diagnosis=reason)
+            return False
+        io.inspect(points[0])
+        self.emit("navigation", op="market_close", status="click", stage=stage,
+                  trigger=trigger, dst_x=points[0][0], dst_y=points[0][1])
+        return True
+
     def dismiss_move_market(self, before, check, *, recovery_move=None):
         """仅收起遮挡。恢复时另核对备席到场上的移动痕迹，不据此核销。"""
         if self.device is None or before.get("page") != "BOARD" or before.get("gold") is None:
@@ -655,64 +681,34 @@ class EdgeBackend(BoundBackend):
                     or bench | {s for s in empty if s.startswith("B")} != {f"B{i}" for i in range(1, 10)}):
                 return
             expected = bench - {src}
-        io = Interaction(self.device, self.reader.capture, self.roster, check, emit=self.emit)
-        # 1920×1080 黑市面板下方，避开 R7 边框、装备和出战按钮。
-        point = (1550, 700)
-        for _ in range(2):
-            frame = io.frame()
-            if (frame.page != ui.Page.BLACK_MARKET or frame.stage not in (None, before["stage"])
-                    or frame.gold != before["gold"] or not detail._blank(frame, point)):
-                return
-            if expected is not None:
-                slots = frame.bench_slots()
-                if (frame.level != before["level"] or frame.experience != tuple(before["exp"])
-                        or len(slots) != 9 or any(s.blocked for s in slots)
-                        or {f"B{s.index+1}" for s in slots if s.occupied} != expected):
-                    return
-        io.inspect(point)
-        self.emit("navigation", op="market_close", status="click", stage=before["stage"],
-                  trigger="move_recover" if recovery_move else "move")
+
+        def matches(frame):
+            if frame.stage not in (None, before["stage"]) or frame.gold != before["gold"]:
+                return False
+            if expected is None:
+                return True
+            slots = frame.bench_slots()
+            return (frame.level == before["level"] and frame.experience == tuple(before["exp"])
+                    and len(slots) == 9 and not any(s.blocked for s in slots)
+                    and {f"B{s.index+1}" for s in slots if s.occupied} == expected)
+
+        return self._dismiss_market(check, before["stage"], "move_recover" if recovery_move else "move", matches)
 
     def dismiss_investment_market(self, before, check):
-        """投资选择后弹出的黑市只作一次空白点关闭，随后用棋盘投资结果标签对账。"""
-        if (self.device is None or before.get("page") != "CHOICE"
-                or before.get("choice_kind") not in investment.KINDS):
-            return
-        io = Interaction(self.device, self.reader.capture, self.roster, check, emit=self.emit)
-        point = (1460, 700)
-        for _ in range(2):
-            frame = io.frame()
-            if frame.page != ui.Page.BLACK_MARKET or not detail._blank(frame, point):
-                return
-        io.inspect(point)
-        self.emit("navigation", op="market_close", status="click", stage=before["stage"])
+        if before.get("page") == "CHOICE" and before.get("choice_kind") in investment.KINDS:
+            return self._dismiss_market(check, before["stage"], "investment")
 
     def dismiss_encounter_market(self, before, check):
-        """遭遇选择后弹出的黑市只作一次空白点关闭，随后按底层页面原有回执对账。"""
-        if (self.device is None or before.get("page") != "CHOICE"
-                or before.get("choice_kind") != "遭遇节点"):
-            return
-        io = Interaction(self.device, self.reader.capture, self.roster, check, emit=self.emit)
-        point = (1460, 700)
-        for _ in range(2):
-            frame = io.frame()
-            if frame.page != ui.Page.BLACK_MARKET or not detail._blank(frame, point):
-                return
-        io.inspect(point)
-        self.emit("navigation", op="market_close", status="click", stage=before["stage"], trigger="encounter")
+        if before.get("page") == "CHOICE" and before.get("choice_kind") == "遭遇节点":
+            return self._dismiss_market(check, before["stage"], "encounter")
 
     def dismiss_supply_market(self, reward, check):
-        """只允许点击两帧均为空白的遮挡区，不触碰商品、重选或确认按钮。"""
-        if self.device is None:
-            return False
         from collections import Counter
-        io = Interaction(self.device, self.reader.capture, self.roster, check, emit=self.emit)
-        point = (1460, 700)
         added = None
-        for _ in range(2):
-            frame = io.frame()
-            if (frame.page != ui.Page.BLACK_MARKET or frame.stage not in (None, reward.stage)
-                    or not detail._blank(frame, point)):
+
+        def matches(frame):
+            nonlocal added
+            if frame.stage not in (None, reward.stage):
                 return False
             stock = Counter(name or "未知成品" for _, name in edge_items.inventory(frame))
             bench = [(s.index + 1, frame.card_stars(s)) for s in frame.bench_slots() if s.occupied and not s.blocked]
@@ -720,9 +716,9 @@ class EdgeBackend(BoundBackend):
             if not slot or added not in (None, slot) or stock != Counter(reward.stock + (reward.gear,)):
                 return False
             added = slot
-        io.inspect(point)
-        self.emit("navigation", op="market_close", status="click", stage=reward.stage, trigger="supply")
-        return True
+            return True
+
+        return self._dismiss_market(check, reward.stage, "supply", matches)
 
     def read_receipt(self, op, before):
         from .observation import PartialObservation
