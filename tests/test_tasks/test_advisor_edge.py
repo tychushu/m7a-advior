@@ -4242,3 +4242,77 @@ def test_encounter_pick_black_market_recover(game, mode):
         assert db.history("match", before["stage"])[-1].after["page"] == "BOARD"
     else:
         assert outcome == "unknown" and db.pending().id == tx
+
+
+@pytest.mark.parametrize("fault", ["none", "restart", "partial_restart", "identity", "other_close", "lift", "gold",
+                                   "other_slot", "cost", "gear", "role", "source", "missing_stationary"])
+def test_recover_swap_after_bench_deployment_with_lifted_target(tmp_path, monkeypatch, fault):
+    """真实账本状态机，模拟备席视角的前台原位摘要、上抬后台和已撤回的旧成员。"""
+    from dataclasses import replace
+    from tasks.weekly.currency_advisor import adapter, edge_board as eb
+    from tasks.weekly.currency_advisor.executor import recover
+    from tasks.weekly.currency_advisor.snapshot import Piece, Snapshot
+
+    rng = np.random.default_rng(2222)
+    front, back = [rng.integers(0, 256, (96, 92, 3), dtype=np.uint8) for _ in range(2)]
+
+    def digest(area, dx, dy, noise):
+        token = eb.signature(area[25+dy:86+dy, 16+dx:76+dx])
+        return format(int(token, 16) ^ ((1 << noise) - 1), "064x")
+
+    fixed = Piece("F3", "雪衣", 1, 0, "F", cost=5, portrait=digest(front, 3, 0, 25))
+    incoming = Piece("B3", "翡翠", 1, 0, "R", sale=5, cost=5, portrait=digest(back, 0, -4, 28))
+    outgoing = Piece("R4", "桂乃芬", 1, 1, "FR", cost=1, portrait="af"*32)
+    if fault == "other_close":
+        outgoing = replace(outgoing, portrait=digest(back, 0, -4, 35))
+    original = Snapshot("3-4", 40, 47, 9, (6, 84), (2, 2),
+                        (("front", 3, 1, 0), ("back", 4, 1, 1), ("bench", 3, 1, 0)), None, None,
+                        pieces=(fixed, incoming, outgoing), empty=("B2",), page="BOARD")
+    spare = replace(outgoing, slot="B2")
+    mid = replace(original, pieces=(fixed, incoming, spare), capacity=(1, 2), empty=("R4",),
+                  occupied=(("front", 3, 1, 0), ("bench", 2, 1, 1), ("bench", 3, 1, 0)))
+    end = replace(original, pieces=(fixed, replace(incoming, slot="R4", sale=None), spare), empty=("B3",),
+                  occupied=(("front", 3, 1, 0), ("bench", 2, 1, 1), ("back", 4, 1, 0)))
+    if fault == "identity": back[:] = 0
+    if fault == "missing_stationary": front[:] = 0
+    if fault == "gold": end = replace(end, gold=39)
+    if fault == "other_slot": end = replace(end, occupied=(*end.occupied, ("bench", 4, 1, 0)))
+    slots = {"F3": ui.Slot("front", 2, (1030, 405), True),
+             "R4": ui.Slot("back", 3, (960, 667), True),
+             "B3": ui.Slot("bench", 2, (700, 910), fault == "source")}
+    frame = SimpleNamespace(
+        page=ui.Page.BOARD, stage="3-4", image=np.zeros((2, 2), dtype=np.uint8),
+        _card_lift=lambda s: 12 if s.zone == "back" and fault != "lift" else 0,
+        crop=lambda box: {(984, 349): front, (914, 599): back}.get(box[:2], np.zeros_like(back)),
+        card_stars=lambda s, **kw: 1, card_role=lambda s: (s.zone == "front" or fault == "role", s.zone == "back"),
+        card_cost=lambda s: 4 if fault == "cost" else 5, card_equipment=lambda s: int(fault == "gear"),
+    )
+    monkeypatch.setattr(eb, "available", lambda f: slots)
+    monkeypatch.setattr(eb, "_matches", lambda *args: False)
+    monkeypatch.setattr(eb, "_front_as_bench", lambda area, x: area)
+    monkeypatch.setattr(eb, "_back_as_bench", lambda area, x: area)
+
+    def decode(frame, roster):
+        units = [roster.identify(frame, slots[k]) for k in ("F3", "R4")]
+        return replace(end, pieces=tuple(u for u in units if u) + (spare,))
+
+    monkeypatch.setattr(adapter, "read_visible", decode)
+    with Ledger(tmp_path / "state", "test") as journal:
+        journal.begin_swap(dict(match="m", stage="3-4", turn=7, incoming="B3", outgoing="R4",
+                                spare="B2", before=original.facts()))
+        for src, dst, before, after in [("R4", "B2", original, mid), ("B3", "R4", mid, end)]:
+            tx = journal.plan("m", "3-4", 7, {"mv": [src, dst]}, before.facts())
+            journal.transition(tx, "attempted")
+            known = src == "R4" or fault in ("restart", "partial_restart")
+            if src == "B3" and fault == "partial_restart":
+                after = replace(after, pieces=after.pieces[1:])
+            journal.transition(tx, "verified" if known else "unknown", after=after.facts() if known else None)
+        game = EdgeBackend(None, lambda: frame)
+        result = recover(game, journal, "m", lambda: None, Wait(0, 0, 4))
+        assert len(journal.history("m", "3-4")) == 2
+        if fault in ("none", "restart", "partial_restart"):
+            assert result == "verified" and not journal.pending() and not journal.interrupted_swap()
+            assert {p.slot: p.name for p in game.read().pieces} == {"R4": "翡翠", "F3": "雪衣", "B2": "桂乃芬"}
+        else:
+            assert result == "unknown" and journal.interrupted_swap()
+            assert bool(journal.pending()) == (fault != "missing_stationary")

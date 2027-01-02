@@ -13,7 +13,7 @@ from .preparation import PreparationViews, switch_panel
 from . import AdvisorError, UnstableFrame, ViewChanged, detail, investment, step
 from . import edge_board, edge_choices, edge_events, edge_items
 from .backend import Binding, BoundBackend, economic_receipt
-from .executor import DispatchChanged, NotSent
+from .executor import DispatchChanged, NotSent, _move_occupancy_matches
 from .perception import repair_experience, verify_hp
 from .snapshot import Piece, Snapshot
 from .telemetry import silent
@@ -735,6 +735,12 @@ class EdgeBackend(BoundBackend):
             raise UnstableFrame("黑市遮挡移动回执", diagnosis="move_black_market")
         roster = self._active_roster(frame)
         obs = read_partial_frame(frame, op, before, roster=roster)
+        if (op.code == "mv" and op.arg[0].startswith("B") and op.arg[1].startswith(("F", "R"))
+                and not obs.snapshot.move_refused and _move_occupancy_matches(op, before, obs.snapshot)):
+            unit = roster.restored_deployment(frame, *op.arg)
+            if unit:
+                # 每帧独立识别，不在候选阶段改写 roster。
+                obs = replace(obs, snapshot=replace(obs.snapshot, pieces=(*obs.snapshot.pieces, unit)))
         if (self._garden_target and frame.page == ui.Page.PREP_COLLAPSED
                 and obs.snapshot.page == "PREP_COLLAPSED"):
             state = self.roster.collapsed_view(frame, obs.snapshot, self._garden_target)

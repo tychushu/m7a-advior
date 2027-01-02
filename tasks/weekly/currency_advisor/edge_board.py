@@ -591,14 +591,27 @@ class Roster:
                    if u.portrait and (int(token, 16) ^ int(u.portrait, 16)).bit_count() <= 24]
         return unit if matches == [unit] else None
 
-    def _restored_back(self, frame, slot, stars):
-        """重启后保留了原备席肖像摘要的后台卡，用透视还原后核对原位和唯一性。"""
-        if self.overflow or frame.page not in (ui.Page.BOARD, ui.Page.RAIL_SHOP) or slot.zone != "back":
+    def restored_deployment(self, frame, src, dst):
+        """仅在整盘占用符合预期后，用原备席摘要独立验证上场格。"""
+        if self.stage != frame.stage or not src.startswith("B") or src not in self.entries:
+            return None
+        slots = available(frame)
+        if (src not in slots or slots[src].occupied or dst not in slots or not slots[dst].occupied
+                or dst in self.entries or frame.page != ui.Page.BOARD):
+            return None
+        slot = slots[dst]
+        return self._restored_field(frame, slot, frame.card_stars(slot, separate_glow=True), source=src)
+
+    def _restored_field(self, frame, slot, stars, *, source=None):
+        """把场上卡还原到备席视角。跨格只核对已通过全盘占用检查的指定来源。"""
+        if self.overflow or frame.page not in (ui.Page.BOARD, ui.Page.RAIL_SHOP) or slot.zone not in ("front", "back"):
             return None
         key = position(slot)
-        unit, mark = self.entries[key]
+        if slot.zone == "front" and frame.page != ui.Page.BOARD:
+            return None
+        unit, mark = self.entries[source or key]
         if (mark is not None or not unit.portrait or unit.stars != stars or unit.gear is None
-                or not unit.roles or "R" not in unit.roles or unit.cost is None
+                or not unit.roles or key[0] not in unit.roles or unit.cost is None
                 or frame.card_equipment(slot) != unit.gear or frame.card_cost(slot) != unit.cost
                 or not hasattr(frame, "card_role") or not hasattr(frame, "crop")):
             return None
@@ -606,9 +619,11 @@ class Roster:
         if ("F" if front else "") + ("R" if back else "") != unit.roles:
             return None
         x, y = slot.point
+        # 上抬量来自当前格的上下白框，与星级和站位读数使用相同坐标系。
+        y -= frame._card_lift(slot) if hasattr(frame, "_card_lift") else 0
         area = frame.crop((x - 46, y - 56, x + 46, y + 40))
-        aligned = _back_as_bench(area, x)
-        tokens = [token for dy in (-4, 0, -8, -12, 4, 8) for dx in (0, -1, 1, -2, 2)
+        aligned = (_back_as_bench if slot.zone == "back" else _front_as_bench)(area, x)
+        tokens = [token for dy in (-4, 0, -8, -12, 4, 8) for dx in (0, -1, 1, -2, 2, -3, 3)
                   if (token := signature(aligned[25 + dy:86 + dy, 16 + dx:76 + dx]))]
         if not tokens:
             return None
@@ -618,7 +633,7 @@ class Roster:
         threshold = max(48, best + 24)
         slots = None
         for other, _ in self.entries.values():
-            if other.slot == key or not other.portrait:
+            if other.slot == unit.slot or not other.portrait:
                 continue
             dist = min((int(t, 16) ^ int(other.portrait, 16)).bit_count() for t in tokens)
             if dist <= threshold:
@@ -631,7 +646,7 @@ class Roster:
                         or frame.card_stars(other_slot, separate_glow=True) != other.stars
                         or frame.card_equipment(other_slot) != other.gear):
                     return None
-        return unit
+        return replace(unit, slot=key, sale=None) if source else unit
 
     def identify(self, frame, slot):
         if not slot.occupied or self.stage != frame.stage:
@@ -655,7 +670,7 @@ class Roster:
         if not matches and key in self.entries:
             if slot.zone == "bench":
                 return self._restored_bench(frame, slot, stars)
-            return self._restored_back(frame, slot, stars)
+            return self._restored_field(frame, slot, stars)
         if len({u.name for u in matches}) > 1 and hasattr(frame, "card_cost"):
             cost = frame.card_cost(slot)
             if cost is not None:

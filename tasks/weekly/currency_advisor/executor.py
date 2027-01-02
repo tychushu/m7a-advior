@@ -802,6 +802,23 @@ def recover(game: Backend, journal: Journal, match: str, check: Check, wait=Wait
         status = _recover_one(game, journal, match, check, wait, emit=emit)
     if not swap or status == "unknown":
         return status
+    # 第二步核销后可能在解除换人锁前重启。用已验证的新格位建立肖像索引，
+    # 仍须重新读取两帧，并与原始换人意图逐格比对。
+    if isinstance(game, Restoration) and swap["before"].get("page") == "BOARD":
+        second = _back_swap_second(journal, swap) or _front_swap_second(journal, swap)
+        if (second and second.status == "verified" and second.after
+                and second.after.get("page") == "BOARD" and second.after.get("stage") == swap["stage"]):
+            # 局部移动回执可缺少未动格。只补其未变占用对应的肖像参照，
+            # 不把参照当作当前识别结果，也不向账本回填旧卡。
+            refs = {p["slot"]: p for p in second.after["pieces"]}
+            prior = _occupancy(second.before.get("occupied"))
+            now = _occupancy(second.after.get("occupied"))
+            for piece in second.before["pieces"]:
+                key = piece["slot"]
+                if (key not in second.action["mv"] and key not in refs and piece.get("portrait")
+                        and key in prior and prior[key] == now.get(key) == (piece["stars"], piece["gear"])):
+                    refs[key] = piece
+            game.restore(dict(second.after, pieces=list(refs.values())))
     check()
     state = game.read()
     check()
@@ -835,6 +852,10 @@ def recover(game: Backend, journal: Journal, match: str, check: Check, wait=Wait
     if positions == actual and swap["incoming"] in state.empty:
         journal.end_swap()
         return "verified"
+    for slot in sorted(positions.keys() | actual.keys()):
+        if positions.get(slot) != actual.get(slot):
+            emit("replan", stage=state.stage, page=state.page, slot=slot,
+                 trigger="swap_identity_missing" if slot not in actual else "swap_identity_conflict")
     return "unknown"
 
 
