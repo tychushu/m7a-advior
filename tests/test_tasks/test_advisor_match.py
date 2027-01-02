@@ -1042,3 +1042,35 @@ def test_neutral_node_result_does_not_invent_a_win_or_loss(titles, expected):
     driver = EdgeMatch(Lease.acquire(PauseController(), 30))
     driver._next = SimpleNamespace(page=ui.Page.NODE_RESULT, stage="1-9", has=lambda name, **kw: name in titles)
     assert driver.observe().node_result == expected
+
+
+def test_edge_battle_progress_extends_in_process_with_telemetry(monkeypatch):
+    import json
+    from tasks.weekly.currency_advisor.telemetry import Stats
+
+    clock = [0]
+    monkeypatch.setattr(cw, "time", SimpleNamespace(
+        monotonic=lambda: clock[0], sleep=lambda dt: clock.__setitem__(0, clock[0] + dt)))
+    driver = EdgeMatch(Lease.acquire(PauseController(), 1200))
+    driver.reset("normal", None, Mock())
+    lines = []
+    driver.emit = Stats(lines.append)
+    driver._tap = Mock()
+    driver.frame = SimpleNamespace(page=ui.Page.BATTLE, auto_off=False, battle_progress=("3-7", 82))
+    result = SimpleNamespace(page=ui.Page.MATCH_RESULT)
+
+    def observe():
+        if clock[0] >= 673:
+            return result
+        progress = 82 if clock[0] < 550 else 83 if clock[0] < 620 else 84
+        return SimpleNamespace(page=ui.Page.BATTLE, auto_off=False, battle_progress=("3-7", progress))
+
+    driver._observe = observe
+    driver.advance_page("BATTLE")
+    assert driver._next is result
+    driver._tap.assert_not_called()
+    events = [json.loads(line) for line in lines]
+    assert [e["status"] for e in events] == ["baseline", "advanced", "extended", "advanced", "ended"]
+    assert all(e["event"] == "battle_wait" and e["stage"] == "3-7" for e in events)
+    assert events[2]["window_seconds"] == 780 and events[2]["elapsed_ms"] == 600000
+    assert events[-1]["progress"] == 84 and events[-1]["extensions"] == 1

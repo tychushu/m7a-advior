@@ -32,7 +32,7 @@ class Stats:
         for key in ("popup_seen", "popup_readable", "recipe_matched"):
             if type(values.get(key)) is bool:
                 fields[key] = values[key]
-        for key in ("attempts", "polls", "scanned", "reused", "equipped_reused", "tx", "input_chars", "timeout_ms",
+        for key in ("progress", "extensions", "window_seconds", "attempts", "polls", "scanned", "reused", "equipped_reused", "tx", "input_chars", "timeout_ms",
                     "refresh_cost", "free_refreshes", "rolls", "targets", "gold", "gear_before", "gear_now", "item_delta", "ms", "rg", "op_count",
                     "src_x", "src_y", "dst_x", "dst_y", "src_index", "dst_index"):
             if type(values.get(key)) is int:

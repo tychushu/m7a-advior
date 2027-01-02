@@ -12584,3 +12584,78 @@ def test_default_swap_history_preserves_new_deployments(monkeypatch, world, chan
                      "新角色" if change == "new_card" else "云璃")
     assert state.frame.cards[outgoing] == expected_name
     assert not state.clicks and not state.keys
+
+
+@pytest.mark.parametrize("hud,expected", [
+    ((("3-7", 722, 26), ("83%", 786, 27), ("40%", 912, 129)), ("3-7", 83)),
+    ((("3-784%", 754, 26),), ("3-7", 84)),
+    ((("1-9100％", 754, 26),), ("1-9", 100)),
+    ((("2-70%", 754, 26),), ("2-7", 0)),
+    ((("3-7", 722, 26), ("83%", 786, 27), ("82%", 790, 28)), None),
+    ((("3-7101%", 754, 26),), None),
+    ((("3-7", 722, 26), ("83%", 786, 51)), None),
+    ((("3-7", 722, 26), ("40%", 912, 129), ("99%", 837, 984)), None),
+])
+def test_battle_progress_reads_only_unique_top_hud(hud, expected):
+    assert Frame(CANVAS, labels(*hud)).battle_progress == expected
+
+
+def watch_progress(monkeypatch, world, reading, finish=None):
+    events = []
+    world.war.emit = lambda name, **fields: events.append((name, fields))
+    def capture(state):
+        now = int(world.now[0])
+        state.frame = (page(Page.MATCH_RESULT) if now == finish else
+                       page(Page.BATTLE, auto_off=False, battle_progress=reading(now)))
+    state = drive(monkeypatch, world, battle(True), after_capture=capture)
+    result = world.war._watch_battle(state.frame)
+    assert not state.clicks and not state.keys
+    return result.page, [fields for name, fields in events if name == "battle_wait"]
+
+
+def test_live12_boss_continues_past_ten_minutes_to_result(monkeypatch, world):
+    def reading(t):
+        if t == 600:  # 动画短暂遮挡，前面的推进仍有效
+            return None
+        return "3-7", 82 if t < 580 else 83 if t < 620 else 84
+    end, events = watch_progress(monkeypatch, world, reading, 673)
+    assert end == Page.MATCH_RESULT and world.now[0] == 673
+    extended, = [e for e in events if e["status"] == "extended"]
+    assert (extended["progress"], extended["window_seconds"], extended["extensions"]) == (83, 780, 1)
+    assert events[-1]["status"] == "ended"
+
+
+@pytest.mark.parametrize("reading", [
+    lambda t: None,
+    lambda t: ("3-7", 83),
+    lambda t: ("3-7", 84 if t == 599 else 83),
+    lambda t: ("3-7", 83 if t < 500 else 80 + t % 4),
+    lambda t: ("3-7", 82 if t < 100 else 83),
+    lambda t: ("3-7", 82) if t < 500 else ("3-6", 89),
+])
+def test_battle_does_not_extend_on_stale_noise_or_different_node(monkeypatch, world, reading):
+    end, events = watch_progress(monkeypatch, world, reading)
+    assert end == Page.BATTLE and world.now[0] == 600
+    assert events[-1]["trigger"] == "no_progress" and not events[-1]["extensions"]
+
+
+def test_each_extension_requires_fresh_advance(monkeypatch, world):
+    end, events = watch_progress(monkeypatch, world, lambda t: ("3-7", 50 + (t >= 599) + (t >= 735)))
+    assert end == Page.BATTLE and world.now[0] == 960
+    assert [e["window_seconds"] for e in events if e["status"] == "extended"] == [780, 960]
+
+
+def test_battle_hard_limit_and_result_at_boundary(monkeypatch, world):
+    end, events = watch_progress(monkeypatch, world, lambda t: ("3-7", t // 30))
+    assert end == Page.BATTLE and world.now[0] == 1800
+    assert events[-1]["trigger"] == "hard_limit"
+    world.now[0] = 0
+    end, events = watch_progress(monkeypatch, world, lambda t: ("3-7", 75), 600)
+    assert end == Page.MATCH_RESULT and events[-1]["status"] == "ended"
+
+
+def test_battle_extension_obeys_task_deadline(monkeypatch, world):
+    world.war.deadline = 612
+    with pytest.raises(task.CurrencyWarsBudgetExceeded):
+        watch_progress(monkeypatch, world, lambda t: ("3-7", t // 15))
+    assert world.now[0] == 612

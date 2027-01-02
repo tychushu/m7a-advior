@@ -49,6 +49,9 @@ CAPTURE_SECONDS = 3
 MATCH_UNIDENTIFIED_SECONDS = 60
 STALLED_LAYOUT_SECONDS = 18
 BATTLE_SECONDS = 10 * 60
+# 单场观察窗口。续期不延长整局任务、控制租约或自动战斗点击预算。
+BATTLE_EXTENSION_SECONDS = 3 * 60
+BATTLE_MAX_SECONDS = 30 * 60
 MAX_AUTO_ATTEMPTS = 2
 AUTO_RETRY_SECONDS = 12
 MAX_PREPARATION_FALLBACKS = 3
@@ -4482,10 +4485,47 @@ class CurrencyWars:
             self.battle_auto_attempts += 1
             self.battle_auto_retry_at = time.monotonic() + AUTO_RETRY_SECONDS
 
-        # 游戏开着自动且战斗 HUD 始终存活时，仍有整局和单场的有界超时。
-        while time.monotonic() - started < BATTLE_SECONDS:
+        window = BATTLE_SECONDS
+        stage = high = pending = last_gain = None
+        extensions = 0
+
+        def report(status, elapsed, trigger):
+            emit = getattr(self, "emit", None)
+            if emit:
+                emit("battle_wait", status=status, stage=stage, progress=high, trigger=trigger,
+                     elapsed_ms=round(elapsed * 1000), window_seconds=window, extensions=extensions)
+
+        while True:
+            elapsed = time.monotonic() - started
             if frame.page in (Page.NODE_RESULT, Page.MATCH_RESULT):
+                report("ended", elapsed, frame.page.name)
                 break
+            reading = getattr(frame, "battle_progress", None) if frame.page == Page.BATTLE else None
+            if not reading or (stage and reading[0] != stage):
+                pending = None
+            else:
+                # 两次连续观测的较低值作为已确认进度，既容许快速上升，也排除单帧尖峰。
+                if pending and pending[0] == reading[0]:
+                    value = min(pending[1], reading[1])
+                    if high is None:
+                        stage, high = reading[0], value
+                        report("baseline", elapsed, "hud")
+                    elif value > high:
+                        high, last_gain = value, elapsed
+                        report("advanced", elapsed, "hud")
+                pending = reading
+            if elapsed >= window:
+                recent = last_gain is not None and elapsed - last_gain <= BATTLE_EXTENSION_SECONDS
+                if (elapsed >= BATTLE_MAX_SECONDS or not recent or frame.page != Page.BATTLE
+                        or (reading and reading[0] != stage)):
+                    report("timeout", elapsed, "hard_limit" if elapsed >= BATTLE_MAX_SECONDS else "no_progress")
+                    log.warning("当前战斗耗时较长，重新读取战斗与结算画面")
+                    return frame
+                window = min(BATTLE_MAX_SECONDS, int(elapsed) + BATTLE_EXTENSION_SECONDS)
+                extensions += 1
+                last_gain = None  # 一次推进只能延期一次，下一窗口需要再次刷新最高值。
+                report("extended", elapsed, "hud_progress")
+                log.info(f"战斗 {stage} 总进度已推进到 {high}%，单场等待延至 {window:.0f} 秒")
             if frame.page != Page.BATTLE:
                 off_frames = 0
                 current = frame.action_context if frame.page in ACTIVE_PAGES | {Page.HOME} else None
@@ -4510,9 +4550,6 @@ class CurrencyWars:
                 off_frames = 0
             time.sleep(1)
             frame = self._observe()
-        else:
-            log.warning("当前战斗耗时较长，重新读取战斗与结算画面")
-            return frame
         self.battle_auto_attempts = 0
         self.battle_auto_retry_at = None
         return frame

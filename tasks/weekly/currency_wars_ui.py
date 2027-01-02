@@ -666,6 +666,25 @@ class Frame:
         return cards
 
     @cached_property
+    def battle_progress(self) -> tuple[str, int] | None:
+        """仅取 S2 顶栏的节点和总进度。其余百分比可能是敌方生命或角色能量。"""
+        hud = self.texts(BATTLE_HUD)
+        node = r"[1-3]-[1-9]"
+        percent = r"(100|[1-9]?[0-9])[%％]"
+        pairs = set()
+        for label in hud:
+            # 已知布局的节点序号为一位；3-784% 表示 3-7、84%。
+            if match := re.fullmatch(f"({node}){percent}", label.text):
+                pairs.add((match[1], int(match[2])))
+            elif re.fullmatch(node, label.text):
+                for value in hud:
+                    if (0 < value.point[0] - label.point[0] <= 125
+                            and abs(value.point[1] - label.point[1]) <= 14
+                            and (match := re.fullmatch(percent, value.text))):
+                        pairs.add((label.text, int(match[1])))
+        return next(iter(pairs)) if len(pairs) == 1 else None
+
+    @cached_property
     def combat_progress(self) -> bool:
         labels = self.texts(BATTLE_HUD)
         progress = r"(?:100|\d{1,2})[%％]"
