@@ -3873,7 +3873,7 @@ def test_r12_black_market_move_never_replays_or_verifies_by_dismissal(game, case
     assert screen.events == ([(1550, 700)] if case == "live" else [])
 
 
-@pytest.mark.parametrize("case", ["ok", "stage", "gold", "level", "exp", "bench", "source", "blocked", "blank", "page", "record"])
+@pytest.mark.parametrize("case", ["ok", "max", "missing", "one_missing", "stage", "gold", "level", "exp", "bench", "source", "blocked", "blank", "page", "record"])
 def test_live12_market_recovery_requires_two_matching_frames(game, case):
     from tasks.weekly.currency_advisor.executor import _observe
     from tasks.weekly.currency_advisor.protocol import Op
@@ -3900,12 +3900,17 @@ def test_live12_market_recovery_requires_two_matching_frames(game, case):
     before = dict(stage="3-4", page="BOARD", gold=40, level=9, exp=[6,84],
                   occupied=[["bench", i, None if i == 8 else 1, 0] for i in occupied | {3}],
                   pieces=[dict(slot="B3", name="翡翠")], empty=["R4","B5","B7","B9"])
+    if case in ("max", "missing", "one_missing"):
+        before["level"] = screen.level = second.level = 9 if case == "missing" else 10
+        before["exp"] = screen.experience = None
+        if case != "one_missing":
+            second.experience = None
     frames = iter([screen, screen, second] + [screen]*5)
     backend = EdgeBackend(screen, frames.__next__)
     with pytest.raises(AdvisorError, match="保留交易锁"):
         _observe(backend, Op("mv", ("B3", "R4")), before, lambda: None, Wait(0, 0, 4),
                  recovery_stage="3-5" if case == "record" else "3-4")
-    assert screen.events == ([(1550, 700)] if case == "ok" else [])
+    assert screen.events == ([(1550, 700)] if case in ("ok", "max") else [])
 
 
 @pytest.mark.parametrize("entry", ["preview", "halo_empty", "halo_other_hero", "halo_filled"])
@@ -4244,7 +4249,7 @@ def test_encounter_pick_black_market_recover(game, mode):
         assert outcome == "unknown" and db.pending().id == tx
 
 
-@pytest.mark.parametrize("fault", ["none", "restart", "partial_restart", "identity", "other_close", "lift", "gold",
+@pytest.mark.parametrize("fault", ["none", "max", "missing_exp", "restart", "partial_restart", "identity", "other_close", "lift", "gold",
                                    "other_slot", "cost", "gear", "role", "source", "missing_stationary"])
 def test_recover_swap_after_bench_deployment_with_lifted_target(tmp_path, monkeypatch, fault):
     """真实账本状态机，模拟备席视角的前台原位摘要、上抬后台和已撤回的旧成员。"""
@@ -4268,6 +4273,8 @@ def test_recover_swap_after_bench_deployment_with_lifted_target(tmp_path, monkey
     original = Snapshot("3-4", 40, 47, 9, (6, 84), (2, 2),
                         (("front", 3, 1, 0), ("back", 4, 1, 1), ("bench", 3, 1, 0)), None, None,
                         pieces=(fixed, incoming, outgoing), empty=("B2",), page="BOARD")
+    if fault in ("max", "missing_exp"):
+        original = replace(original, level=10 if fault == "max" else 9, exp=None)
     spare = replace(outgoing, slot="B2")
     mid = replace(original, pieces=(fixed, incoming, spare), capacity=(1, 2), empty=("R4",),
                   occupied=(("front", 3, 1, 0), ("bench", 2, 1, 1), ("bench", 3, 1, 0)))
@@ -4310,7 +4317,7 @@ def test_recover_swap_after_bench_deployment_with_lifted_target(tmp_path, monkey
         game = EdgeBackend(None, lambda: frame)
         result = recover(game, journal, "m", lambda: None, Wait(0, 0, 4))
         assert len(journal.history("m", "3-4")) == 2
-        if fault in ("none", "restart", "partial_restart"):
+        if fault in ("none", "max", "restart", "partial_restart"):
             assert result == "verified" and not journal.pending() and not journal.interrupted_swap()
             assert {p.slot: p.name for p in game.read().pieces} == {"R4": "翡翠", "F3": "雪衣", "B2": "桂乃芬"}
         else:

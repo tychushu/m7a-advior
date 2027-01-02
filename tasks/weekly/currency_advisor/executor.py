@@ -230,6 +230,16 @@ def _occupancy(rows):
     return {prefix.get(zone, "?") + str(index): (stars, gear) for zone, index, stars, gear in rows or ()}
 
 
+def _move_level_matches(before, level, exp):
+    """满级不显示经验。其余等级需要两边都有相同的经验读数。"""
+    if not level or level != before.get("level"):
+        return False
+    prior = before.get("exp")
+    if prior is None or exp is None:
+        return level == 10 and prior is None and exp is None
+    return len(prior) == 2 and tuple(prior) == tuple(exp)
+
+
 def _move_occupancy_matches(op, before, state):
     """mv 在同节点 BOARD 下逐格占用、星级、装备与容量均吻合，但目标位肖像尚未被识别时为真。"""
     if state is None or op.code != "mv" or before.get("page") != "BOARD" or state.page != "BOARD":
@@ -240,10 +250,8 @@ def _move_occupancy_matches(op, before, state):
     old = next((p for p in before["pieces"] if p["slot"] == src), None)
     if not old or src not in state.empty or dst in state.empty or any(p.slot == dst for p in state.pieces):
         return False
-    if None in (state.gold, state.level, state.exp, before.get("gold"), before.get("level"), before.get("exp")):
-        return False
-    if (state.gold != before["gold"] or state.level != before["level"]
-            or list(state.exp) != list(before["exp"])):
+    if (state.gold is None or state.gold != before.get("gold")
+            or not _move_level_matches(before, state.level, state.exp)):
         return False
     capacity = before.get("capacity")
     delta = int(src[0] == "B") - int(dst[0] == "B")

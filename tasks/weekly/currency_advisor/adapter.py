@@ -13,7 +13,7 @@ from .preparation import PreparationViews, switch_panel
 from . import AdvisorError, UnstableFrame, ViewChanged, detail, investment, step
 from . import edge_board, edge_choices, edge_events, edge_items
 from .backend import Binding, BoundBackend, economic_receipt
-from .executor import DispatchChanged, NotSent, _move_occupancy_matches
+from .executor import DispatchChanged, NotSent, _move_level_matches, _move_occupancy_matches
 from .perception import repair_experience, verify_hp
 from .snapshot import Piece, Snapshot
 from .telemetry import silent
@@ -677,7 +677,6 @@ class EdgeBackend(BoundBackend):
             empty = set(before.get("empty", ()))
             if (src not in bench or bench & empty or not dst.startswith(("F", "R")) or dst not in empty
                     or not any(p["slot"] == src for p in before.get("pieces", ()))
-                    or not before.get("level") or not before.get("exp")
                     or bench | {s for s in empty if s.startswith("B")} != {f"B{i}" for i in range(1, 10)}):
                 return
             expected = bench - {src}
@@ -688,7 +687,7 @@ class EdgeBackend(BoundBackend):
             if expected is None:
                 return True
             slots = frame.bench_slots()
-            return (frame.level == before["level"] and frame.experience == tuple(before["exp"])
+            return (_move_level_matches(before, frame.level, frame.experience)
                     and len(slots) == 9 and not any(s.blocked for s in slots)
                     and {f"B{s.index+1}" for s in slots if s.occupied} == expected)
 
