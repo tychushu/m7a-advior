@@ -1509,6 +1509,19 @@ class Frame:
             _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(toolbar, mark, cv2.TM_CCOEFF_NORMED))
             if score > best[0]:
                 best = (score, (left + x + width // 2, top + y + height // 2))
+        # 云游戏重采样会令原尺寸冶金炉落在相邻像素之间。仅在常规匹配
+        # 失败后以半像素步长复核，不放宽原图阈值，也不从账本推断次数。
+        if best[1] is None and asset == "s2_furnace.png":
+            enlarged = cv2.resize(toolbar, None, fx=2, fy=2, interpolation=cv2.INTER_LINEAR)
+            mark = cv2.resize(art, None, fx=2, fy=2, interpolation=cv2.INTER_LINEAR)
+            scores = cv2.matchTemplate(enlarged, mark, cv2.TM_CCOEFF_NORMED)
+            _, score, _, (x, y) = cv2.minMaxLoc(scores)
+            if score >= 0.90:
+                # 另一处独立候选同样通过时不猜测目标。
+                h, w = art.shape[:2]
+                scores[max(0, y-h):y+h+1, max(0, x-w):x+w+1] = 0
+                if scores.max() < 0.90:
+                    return left + (x + w) // 2, top + (y + h) // 2
         return best[1]
 
     @cached_property

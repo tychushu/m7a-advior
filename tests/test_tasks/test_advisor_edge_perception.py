@@ -997,3 +997,30 @@ def test_reward_ignores_extended_toolbar_and_unsafe_sweep(monkeypatch, opening):
     assert read() == ((1360, 224), (1550, 275), (1500, 370))
     circles = circles[:, :4]
     assert read() == ()
+
+
+@pytest.mark.parametrize("centers,charges", [([1614], 4), ([1460], 3), ([1614, 1844], 4), ([], 4)])
+def test_reconnected_toolbar_subpixel_furnace_requires_unique_match(centers, charges):
+    import cv2
+    import numpy as np
+    from tasks.weekly.currency_advisor.edge_items import _tools
+    from tasks.weekly.currency_wars_ui import template
+
+    art = template("screen/currency_wars/s2_furnace.png")
+    tile = np.full((84, 84, 3), 64, np.uint8)
+    tile[18:66, 18:66] = art
+    tile = cv2.warpAffine(tile, np.float32([[1, 0, .5], [0, 1, .5]]), (84, 84))
+    noise = np.random.default_rng(16).normal(0, 25, tile.shape)
+    tile = np.clip(tile + noise, 0, 255).astype(np.uint8)
+    assert cv2.matchTemplate(tile, art, cv2.TM_CCOEFF_NORMED).max() < .85
+    image = Image.new("RGB", (1920, 1080), (50, 47, 83))
+    for x in centers:
+        image.paste(Image.fromarray(tile), (x - 42, 120))
+    frame = Frame(image, tuple(Label(str(charges), (x + 25, 185)) for x in centers))
+    frame.__dict__["page"] = Page.BOARD
+    if len(centers) == 1:
+        assert frame.reforge_tool() == (centers[0], 162)
+        assert _tools(frame)["冶金炉"][2] == charges
+    else:
+        assert frame.reforge_tool() is None
+        assert "冶金炉" not in _tools(frame)
